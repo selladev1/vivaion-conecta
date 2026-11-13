@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
+from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import (
@@ -13,6 +14,7 @@ from sqlalchemy import (
     Index,
     Integer,
     JSON,
+    Numeric,
     String,
     UniqueConstraint,
     Uuid,
@@ -277,6 +279,27 @@ class ProviderEvent(Base):
     )
 
 
+class StudentCourseCompletion(Base):
+    __tablename__ = "student_course_completions"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    account_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("accounts.id", ondelete="CASCADE"), nullable=False)
+    provider: Mapped[str] = mapped_column(String(40), nullable=False)
+    source_reference: Mapped[str] = mapped_column(String(64), nullable=False)
+    product_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    completed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    source_changed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    last_event_id: Mapped[str] = mapped_column(String(160), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        UniqueConstraint("provider", "source_reference", name="uq_student_course_completion_source"),
+        CheckConstraint("provider = 'vivaion_student'", name="ck_student_course_completion_provider"),
+        CheckConstraint("product_type IN ('pos_graduacao','formacao','curso_livre','mentoria','evento','imersao','seminario','outro')", name="ck_student_course_completion_type"),
+        Index("ix_student_course_completion_account", "account_id", "completed_at"),
+    )
+
+
 class AuditEvent(Base):
     __tablename__ = "audit_events"
 
@@ -299,6 +322,8 @@ class StudentProductBenefit(Base):
     product_type: Mapped[str] = mapped_column(String(32), nullable=False)
     status: Mapped[str] = mapped_column(String(16), nullable=False)
     purchased_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    access_released_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    benefit_fraction: Mapped[Decimal] = mapped_column(Numeric(6, 5), nullable=False, default=Decimal("1"))
     source_changed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     last_event_id: Mapped[str] = mapped_column(String(160), nullable=False)
     benefit_months: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -309,8 +334,9 @@ class StudentProductBenefit(Base):
     __table_args__ = (
         UniqueConstraint("provider", "source_reference", name="uq_student_benefit_source"),
         CheckConstraint("provider = 'vivaion_student'", name="ck_student_benefit_provider"),
-        CheckConstraint("product_type IN ('pos_graduacao','formacao','curso_livre')", name="ck_student_benefit_product_type"),
+        CheckConstraint("product_type IN ('pos_graduacao','formacao','curso_livre','mentoria','evento','imersao','seminario','outro')", name="ck_student_benefit_product_type"),
+        CheckConstraint("benefit_fraction > 0 AND benefit_fraction <= 1", name="ck_student_benefit_fraction"),
         CheckConstraint("status IN ('active','revoked')", name="ck_student_benefit_status"),
         CheckConstraint("benefit_months > 0", name="ck_student_benefit_months_positive"),
-        Index("ix_student_benefit_account_status", "account_id", "status", "purchased_at"),
+        Index("ix_student_benefit_account_release", "account_id", "status", "access_released_at"),
     )

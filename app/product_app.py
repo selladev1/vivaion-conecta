@@ -1,6 +1,7 @@
 """Isolated product API. The existing demo app remains a separate application."""
 from collections import defaultdict, deque
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation
 import hashlib
 import hmac
 import json
@@ -29,7 +30,7 @@ from app.db.session import create_product_engine, create_session_factory
 from app.db.models import (
     Account, AccountCredential, AuditEvent, CommercialEntitlement, ExternalIdentity, PasswordSetupToken,
     ProfessionalDocument, ProfessionalProfile, ProfileVersion, ProviderEvent, StaffMembership,
-    StudentAffiliation, StudentProductBenefit,
+    StudentAffiliation, StudentCourseCompletion, StudentProductBenefit,
 )
 from app.taxonomy import PROFESSIONS, AUDIENCES, TOPICS
 from app.search import search_catalog
@@ -416,21 +417,43 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 raise HTTPException(422, "Evento de adesão inválido")
             source_changed_at = source_changed_at.astimezone(timezone.utc)
         elif event_type in {"student.conecta.product_granted", "student.conecta.product_revoked"}:
-            allowed = {"event_id", "event_type", "issuer", "subject", "source_reference", "product_type", "purchased_at", "changed_at"}
+            base_fields = {"event_id", "event_type", "issuer", "subject", "source_reference", "product_type", "changed_at"}
+            if set(event) not in (base_fields | {"access_released_at"}, base_fields | {"purchased_at"}, base_fields | {"access_released_at", "benefit_fraction"}, base_fields | {"purchased_at", "benefit_fraction"}):
+                raise HTTPException(422, "Evento de produto inválido")
+            source_reference = str(event.get("source_reference", ""))
+            product_type = event.get("product_type")
+            released_text = event.get("access_released_at", event.get("purchased_at", ""))
+            try:
+                access_released_at = datetime.fromisoformat(str(released_text).replace("Z", "+00:00"))
+                source_changed_at = datetime.fromisoformat(str(event.get("changed_at", "")).replace("Z", "+00:00"))
+                benefit_fraction = Decimal(str(event.get("benefit_fraction", "1")))
+            except (ValueError, InvalidOperation):
+                raise HTTPException(422, "Evento de produto inválido") from None
+            if (not re.fullmatch(r"[a-f0-9]{64}", source_reference)
+                    or not isinstance(product_type, str)
+                    or product_type not in {"pos_graduacao", "formacao", "curso_livre", "mentoria", "evento", "imersao", "seminario", "outro"}
+                    or access_released_at.tzinfo is None or source_changed_at.tzinfo is None
+                    or not benefit_fraction.is_finite() or benefit_fraction <= 0 or benefit_fraction > 1):
+                raise HTTPException(422, "Evento de produto inválido")
+            access_released_at = access_released_at.astimezone(timezone.utc)
+            source_changed_at = source_changed_at.astimezone(timezone.utc)
+            email = None
+        elif event_type == "student.conecta.course_completed":
+            allowed = {"event_id", "event_type", "issuer", "subject", "source_reference", "product_type", "completed_at", "changed_at"}
             source_reference = str(event.get("source_reference", ""))
             product_type = event.get("product_type")
             try:
-                purchased_at = datetime.fromisoformat(str(event.get("purchased_at", "")).replace("Z", "+00:00"))
+                completed_at = datetime.fromisoformat(str(event.get("completed_at", "")).replace("Z", "+00:00"))
                 source_changed_at = datetime.fromisoformat(str(event.get("changed_at", "")).replace("Z", "+00:00"))
             except ValueError:
-                raise HTTPException(422, "Evento de produto inválido") from None
+                raise HTTPException(422, "Evento de conclusão inválido") from None
             if (set(event) != allowed
                     or not re.fullmatch(r"[a-f0-9]{64}", source_reference)
                     or not isinstance(product_type, str)
-                    or product_type not in {"pos_graduacao", "formacao", "curso_livre"}
-                    or purchased_at.tzinfo is None or source_changed_at.tzinfo is None):
-                raise HTTPException(422, "Evento de produto inválido")
-            purchased_at = purchased_at.astimezone(timezone.utc)
+                    or product_type not in {"pos_graduacao", "formacao", "curso_livre", "mentoria", "evento", "imersao", "seminario", "outro"}
+                    or completed_at.tzinfo is None or source_changed_at.tzinfo is None):
+                raise HTTPException(422, "Evento de conclusão inválido")
+            completed_at = completed_at.astimezone(timezone.utc)
             source_changed_at = source_changed_at.astimezone(timezone.utc)
             email = None
         elif event_type == "student.conecta.revoked":
@@ -518,12 +541,45 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                         outcome = apply_student_product_event(
                             db, account_id=account.id, event_id=event_id,
                             source_reference=source_reference, product_type=product_type,
-                            purchased_at=purchased_at, changed_at=source_changed_at,
+                            access_released_at=access_released_at, changed_at=source_changed_at,
                             active=event_type == "student.conecta.product_granted",
+                            benefit_fraction=benefit_fraction,
                         )
                     except ValueError:
                         raise HTTPException(422, "Evento de produto inválido") from None
                     stored.processing_status = "ignored" if outcome.startswith("ignored") else "processed"
+                stored.processed_at = datetime.now(timezone.utc)
+            elif event_type == "student.conecta.course_completed":
+                account = db.get(Account, identity.account_id) if identity is not None else None
+                affiliation = db.get(StudentAffiliation, identity.account_id) if identity is not None else None
+                if account is None or affiliation is None or affiliation.status != "active":
+                    stored.processing_status = "ignored"
+                    stored.normalized_data = {**stored.normalized_data, "reason": "no_active_student_link"}
+                    outcome = "ignored_no_active_student_link"
+                else:
+                    completion = db.scalar(select(StudentCourseCompletion).where(
+                        StudentCourseCompletion.provider == "vivaion_student",
+                        StudentCourseCompletion.source_reference == source_reference,
+                    ).with_for_update())
+                    if completion is not None and completion.account_id != account.id:
+                        raise HTTPException(409, "Referência de conclusão já vinculada")
+                    previous_change = completion.source_changed_at if completion is not None else None
+                    if previous_change is not None and previous_change.tzinfo is None:
+                        previous_change = previous_change.replace(tzinfo=timezone.utc)
+                    if completion is None:
+                        db.add(StudentCourseCompletion(
+                            id=uuid.uuid4(), account_id=account.id, provider="vivaion_student",
+                            source_reference=source_reference, product_type=product_type,
+                            completed_at=completed_at, source_changed_at=source_changed_at,
+                            last_event_id=event_id,
+                        ))
+                    elif previous_change is None or source_changed_at >= previous_change:
+                        completion.product_type = product_type
+                        completion.completed_at = completed_at
+                        completion.source_changed_at = source_changed_at
+                        completion.last_event_id = event_id
+                    stored.processing_status = "processed"
+                    outcome = "course_completion_recorded"
                 stored.processed_at = datetime.now(timezone.utc)
             else:
                 account = db.get(Account, identity.account_id) if identity is not None else None
@@ -735,9 +791,21 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 CommercialEntitlement.professional_id == profile.id,
                 CommercialEntitlement.status.in_(["subscription_active", "exemption_active", "payment_pending"]),
             ).order_by(CommercialEntitlement.created_at.desc()).limit(1))
+            course_completions = db.scalars(
+                select(StudentCourseCompletion).where(
+                    StudentCourseCompletion.account_id == account.id,
+                    StudentCourseCompletion.provider == "vivaion_student",
+                ).order_by(StudentCourseCompletion.completed_at.desc(), StudentCourseCompletion.source_reference)
+                .limit(100)
+            ).all()
             return {
                 "professional_id": str(profile.id),
                 "professional_status": profile.professional_status,
+                "completed_course_seals": [{
+                    "nature": item.product_type,
+                    "status": "completed",
+                    "completed_at": item.completed_at.isoformat(),
+                } for item in course_completions],
                 "suspended": profile.suspended,
                 "commercial_status": entitlement.status if entitlement else "unconfigured",
                 "commercial_expires_at": entitlement.expires_at.isoformat() if entitlement and entitlement.expires_at else None,

@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 import calendar
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation
 import uuid
 
 from sqlalchemy import select
@@ -13,7 +14,7 @@ from app.db.models import (
     StudentAffiliation, StudentProductBenefit,
 )
 
-PRODUCT_TYPES = {"pos_graduacao", "formacao", "curso_livre"}
+PRODUCT_TYPES = {"pos_graduacao", "formacao", "curso_livre", "mentoria", "evento", "imersao", "seminario", "outro"}
 BUNDLE_REFERENCE_PREFIX = "student-benefits:"
 
 
@@ -34,15 +35,20 @@ def add_calendar_months(value: datetime, months: int) -> datetime:
 
 
 def benefit_rule_for(session: Session, product_type: str) -> BenefitRule | None:
+    references = [product_type]
+    if product_type not in {"pos_graduacao", "formacao", "curso_livre"}:
+        references.append("outro")
     rules = session.scalars(
         select(BenefitRule).where(
             BenefitRule.provider == "vivaion_student",
-            BenefitRule.product_reference == product_type,
+            BenefitRule.product_reference.in_(references),
             BenefitRule.benefit_type == "exemption",
             BenefitRule.active.is_(True),
         ).order_by(BenefitRule.version.desc())
     ).all()
-    return rules[0] if rules else None
+    if not rules:
+        return None
+    return next((rule for rule in rules if rule.product_reference == product_type), rules[0])
 
 
 def refresh_student_benefit_entitlement(session: Session, account_id: uuid.UUID,
@@ -61,7 +67,7 @@ def refresh_student_benefit_entitlement(session: Session, account_id: uuid.UUID,
             StudentProductBenefit.account_id == account_id,
             StudentProductBenefit.provider == "vivaion_student",
             StudentProductBenefit.status == "active",
-        ).order_by(StudentProductBenefit.purchased_at, StudentProductBenefit.benefit_months.desc(), StudentProductBenefit.source_reference).with_for_update()
+        ).order_by(StudentProductBenefit.access_released_at, StudentProductBenefit.benefit_months.desc(), StudentProductBenefit.source_reference).with_for_update()
     ).all()
 
     starts_at: datetime | None = None
@@ -69,10 +75,12 @@ def refresh_student_benefit_entitlement(session: Session, account_id: uuid.UUID,
     max_rule_version = 0
     if affiliation is not None and affiliation.status == "active":
         for purchase in active_purchases:
-            purchased_at = _utc(purchase.purchased_at)
-            base = purchased_at if expires_at is None else max(purchased_at, expires_at)
-            expires_at = add_calendar_months(base, purchase.benefit_months)
-            starts_at = purchased_at if starts_at is None else min(starts_at, purchased_at)
+            released_at = _utc(purchase.access_released_at)
+            base = released_at if expires_at is None else max(released_at, expires_at)
+            full_end = add_calendar_months(base, purchase.benefit_months)
+            fraction = Decimal(str(purchase.benefit_fraction))
+            expires_at = base + timedelta(seconds=(full_end - base).total_seconds() * float(fraction))
+            starts_at = released_at if starts_at is None else min(starts_at, released_at)
             max_rule_version = max(max_rule_version, purchase.rule_version)
 
     if profile is None:
@@ -108,8 +116,9 @@ def refresh_student_benefit_entitlement(session: Session, account_id: uuid.UUID,
 
 def apply_student_product_event(session: Session, *, account_id: uuid.UUID,
                                 event_id: str, source_reference: str,
-                                product_type: str, purchased_at: datetime,
-                                changed_at: datetime, active: bool) -> str:
+                                product_type: str, access_released_at: datetime,
+                                changed_at: datetime, active: bool,
+                                benefit_fraction: Decimal | float | str = Decimal("1")) -> str:
     """Apply a grant/revocation from a trusted, opted-in Vivaion Student source."""
     if product_type not in PRODUCT_TYPES:
         raise ValueError("Unsupported Vivaion product type")
@@ -122,7 +131,15 @@ def apply_student_product_event(session: Session, *, account_id: uuid.UUID,
         return "ignored_no_active_student_link"
 
     source_changed_at = _utc(changed_at)
-    purchased_at = _utc(purchased_at)
+    access_released_at = _utc(access_released_at)
+    try:
+        fraction = Decimal(str(benefit_fraction))
+    except (InvalidOperation, ValueError):
+        raise ValueError("Invalid benefit fraction") from None
+    if not fraction.is_finite() or fraction <= 0 or fraction > 1:
+        raise ValueError("Invalid benefit fraction")
+    if not active:
+        fraction = Decimal("1")
     row = session.scalar(select(StudentProductBenefit).where(
         StudentProductBenefit.provider == "vivaion_student",
         StudentProductBenefit.source_reference == source_reference,
@@ -136,7 +153,9 @@ def apply_student_product_event(session: Session, *, account_id: uuid.UUID,
         if row.product_type != product_type:
             raise ValueError("Purchase reference product type changed")
         row.status = "active" if active else "revoked"
-        row.purchased_at = purchased_at
+        row.purchased_at = access_released_at
+        row.access_released_at = access_released_at
+        row.benefit_fraction = fraction
         row.source_changed_at = source_changed_at
         row.last_event_id = event_id
         row.benefit_months = rule.duration_months
@@ -145,8 +164,9 @@ def apply_student_product_event(session: Session, *, account_id: uuid.UUID,
         row = StudentProductBenefit(
             id=uuid.uuid4(), account_id=account_id, provider="vivaion_student",
             source_reference=source_reference, product_type=product_type,
-            status="active" if active else "revoked", purchased_at=purchased_at,
-            source_changed_at=source_changed_at, last_event_id=event_id,
+            status="active" if active else "revoked", purchased_at=access_released_at,
+            access_released_at=access_released_at,
+            benefit_fraction=fraction, source_changed_at=source_changed_at, last_event_id=event_id,
             benefit_months=rule.duration_months, rule_version=rule.version,
         )
         session.add(row)
