@@ -1,0 +1,74 @@
+/* Vivaion brand layer: official palette and lockup assets. */
+:root {
+  --ink: #102530;
+  --green: #052a3b;
+  --accent: #0b5880;
+  --cream: #fffbf3;
+  --line: #e8e1d5;
+  --muted: #536b77;
+  --orange: #b87945;
+  --light: #f4eadb;
+  --white: #fff;
+  --radius: 18px;
+  --brand-navy: #003254;
+  --brand-blue: #0b5880;
+  --brand-sky: #639cbf;
+  --brand-gold: #ffbe7e;
+}
+body { background: var(--cream); }
+.demo-bar { background: var(--brand-navy); color: #fff8ed; }
+.demo-dot { background: var(--brand-gold); }
+.brand strong { color: var(--brand-navy); }
+.brand-sub { color: var(--brand-navy); }
+.brand-dot { color: var(--brand-gold); }
+.brand img { width: 42px; height: 36px; object-fit: contain; }
+.header nav a:hover, .text-button:hover { color: var(--brand-blue); }
+.button-primary { background: var(--brand-navy); }
+.button-primary:hover { background: var(--brand-blue); }
+.button-outline { border-color: #b5c7d0; }
+.button-outline:hover { background: #edf4f6; }
+.button-light { background: var(--brand-gold); color: var(--brand-navy); }
+.eyebrow, .hero .eyebrow, .eyebrow > span { color: var(--brand-blue); }
+.eyebrow > span { background: var(--brand-gold); }
+h1 em { color: var(--brand-blue); }
+.hero-notes, .tiny-icon { color: var(--brand-blue); }
+.connection-art { background: radial-gradient(ellipse at center, #f0e4d3 0, #f8f2e9 46%, transparent 74%); }
+.orbit { border-color: #e4d2bc; }
+.art-center { color: var(--brand-navy); }
+.art-center img { width: 70px; height: 58px; object-fit: contain; box-shadow: none; border-radius: 0; }
+.art-label { border-color: #ebe3d8; box-shadow: 0 5px 18px #052a3b0a; }
+.art-dot { border-color: var(--brand-sky); }
+.art-dot.orange { border-color: #c58b54; }
+.art-spark { color: #b87945; }
+.search-shell { border-color: #e8e1d5; box-shadow: 0 12px 32px #052a3b0a; }
+.query-row svg { color: var(--brand-blue); }
+.query-row input::placeholder, .search-location select { color: #71858e; }
+.mode-button.active, .chip:hover { background: #edf4f6; color: var(--brand-navy); }
+.chip { border-color: #d7e1e4; }
+.chip span { color: var(--brand-blue); }
+.discovery-intro span { color: var(--brand-blue); }
+.profile-card { border-color: #e8e1d5; }
+.profile-card:hover { border-color: #b7ccd5; }
+.tag { background: #edf4f6; color: var(--brand-navy); }
+.profession-label, .detail-label, .step-number { color: var(--brand-blue); }
+.filter-note { background: #f4eadb; }
+.how-section { background: #f7f1e8; }
+.how-heading .eyebrow, .professional-cta .eyebrow { color: var(--brand-gold); }
+.professional-cta { background: linear-gradient(120deg, var(--brand-navy), #052a3b); }
+.professional-cta:after { content: ""; position: absolute; width: 220px; height: 220px; right: 24%; top: -150px; border: 1px solid #ffbe7e55; border-radius: 50%; box-shadow: 0 0 0 22px #ffbe7e0d, 0 0 0 44px #ffbe7e0a; pointer-events: none; }
+.footer { width: 100%; max-width: none; padding: 26px max(40px, calc((100% - 1224px) / 2)); margin: 48px 0 0; background: var(--brand-navy); color: #fff8ed; }
+.footer-brand { min-width: 0; }
+.footer-signature { display: block; width: min(250px, 56vw); height: auto; object-fit: contain; object-position: left center; }
+.footer-product { display: block; margin-top: -3px; color: #fff8ed; font-size: 18px; font-weight: 600; letter-spacing: -.6px; }
+.footer-product span { color: var(--brand-gold); }
+.footer-brand p, .footer-info p { color: #d6e0e3; }
+.footer .text-button { color: #fff8ed; }
+.footer .text-button:hover { color: var(--brand-gold); }
+.footer-info { text-align: right; }
+:focus-visible { outline-color: var(--brand-gold); }
+@media (max-width: 760px) {
+  .brand img { width: 36px; height: 31px; }
+  .footer { padding: 24px 16px; margin-top: 28px; }
+  .footer-info { text-align: left; margin-top: 14px; }
+  .footer-signature { width: min(210px, 62vw); }
+}

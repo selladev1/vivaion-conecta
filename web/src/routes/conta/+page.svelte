@@ -1,0 +1,81 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+
+  let mode: 'login' | 'register' = $state('login');
+  let email = $state('');
+  let password = $state('');
+  let busy = $state(false);
+  let message = $state('');
+  let error = $state('');
+
+  function requestHeaders() {
+    return { 'Content-Type': 'application/json', 'X-Conecta-Request': 'product' };
+  }
+
+  onMount(async () => {
+    try {
+      const response = await fetch('/api/v1/auth/me', { credentials: 'same-origin' });
+      if (response.ok) window.location.replace('/profissional/rascunho');
+    } catch {
+      // Keep the form available if the product API is temporarily unreachable.
+    }
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('mode') === 'register') mode = 'register';
+  });
+
+  async function submit(event: SubmitEvent) {
+    event.preventDefault();
+    busy = true;
+    error = '';
+    message = '';
+    try {
+      const response = await fetch(`/api/v1/auth/${mode === 'register' ? 'register' : 'login'}`, {
+        method: 'POST',
+        headers: requestHeaders(),
+        credentials: 'same-origin',
+        body: JSON.stringify({ email, password })
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.detail ?? 'Não foi possível concluir agora. Tente novamente.');
+      if (mode === 'register') {
+        message = 'Se o endereço puder ser cadastrado, enviaremos instruções para confirmar o e-mail. Depois, entre para continuar.';
+        password = '';
+      } else {
+        window.location.assign('/profissional/rascunho');
+      }
+    } catch (cause) {
+      error = cause instanceof Error ? cause.message : 'Serviço indisponível. Tente novamente.';
+    } finally {
+      busy = false;
+    }
+  }
+</script>
+
+<svelte:head>
+  <title>{mode === 'login' ? 'Entrar' : 'Criar conta'} — Vivaion Conecta</title>
+  <meta name="description" content="Acesse sua conta Vivaion Conecta." />
+</svelte:head>
+
+<div class="top-line"></div>
+<header><a class="brand" href="/" aria-label="Vivaion Conecta início"><img src="/vivaion-mark.svg" alt="" width="40" height="40" /><span><small>VIVAION</small><strong>conecta<span>.</span></strong></span></a><a href="/">Voltar à busca</a></header>
+<main>
+  <section class="panel">
+    <p class="eyebrow">SUA CONTA CONECTA</p>
+    <h1>{mode === 'login' ? 'Que bom ter você de volta.' : 'Comece seu cadastro.'}</h1>
+    <p class="intro">{mode === 'login' ? 'Entre para continuar seu cadastro profissional.' : 'Crie uma conta para preparar seu perfil profissional.'}</p>
+    <form onsubmit={submit}>
+      <label>E-mail<input bind:value={email} type="email" autocomplete="email" required maxlength="320" /></label>
+      <label>Senha<input bind:value={password} type="password" autocomplete={mode === 'login' ? 'current-password' : 'new-password'} required minlength="12" maxlength="128" /><small>Use pelo menos 12 caracteres.</small></label>
+      <button disabled={busy}>{busy ? 'Aguarde…' : mode === 'login' ? 'Entrar' : 'Criar conta'} <span aria-hidden="true">→</span></button>
+    </form>
+    {#if error}<p class="alert" role="alert">{error}</p>{/if}
+    {#if message}<p class="success" role="status">{message}</p>{/if}
+    <p class="switch">{mode === 'login' ? 'Ainda não tem conta?' : 'Já tem conta?'} <button class="text-button" type="button" onclick={() => { mode = mode === 'login' ? 'register' : 'login'; message = ''; error = ''; }}> {mode === 'login' ? 'Criar cadastro' : 'Entrar'}</button></p>
+    <p class="privacy">Seu perfil permanece privado enquanto estiver em rascunho. A publicação depende de análise humana e das condições comerciais aplicáveis.</p>
+  </section>
+</main>
+<footer>VIVAION <strong>conecta.</strong></footer>
+
+<style>
+  .top-line{height:18px;background:var(--color-vivaion-navy)}header{max-width:1120px;margin:auto;padding:24px 26px;display:flex;align-items:center;justify-content:space-between}header>a:last-child{color:#31556d;text-decoration:none;font-size:14px;font-weight:650}.brand{display:flex;gap:9px;align-items:center;text-decoration:none;color:var(--color-vivaion-navy)}.brand img{object-fit:contain}.brand span{display:grid}.brand small{font-size:9px;font-weight:800;letter-spacing:.24em}.brand strong{font-size:23px;letter-spacing:-.06em}.brand strong span,footer strong{color:var(--color-vivaion-orange)}main{min-height:calc(100vh - 150px);padding:40px 20px 80px;display:grid;place-items:start center}.panel{width:min(100%,540px);background:white;border:1px solid #e8e5dc;border-radius:16px;padding:clamp(25px,6vw,48px);box-shadow:0 12px 40px #193b5010}.eyebrow{font-size:10px;font-weight:800;letter-spacing:.18em;color:#39728c}h1{font-size:clamp(32px,7vw,47px);letter-spacing:-.055em;line-height:1.02;color:var(--color-vivaion-navy);margin:15px 0}.intro{color:#536671;line-height:1.6;margin-bottom:28px}form{display:grid;gap:18px}label{display:grid;gap:8px;font-size:13px;font-weight:700;color:#334e5e}input{height:48px;border:1px solid #cbd2d6;border-radius:7px;padding:0 13px;color:#102530;background:white}label small{font-weight:400;color:#697984}form button{height:48px;border:0;border-radius:7px;background:var(--color-vivaion-navy);color:white;font-weight:750;cursor:pointer}form button:disabled{opacity:.65}.alert,.success{padding:13px;border-radius:8px;line-height:1.5;font-size:13px}.alert{background:#fff1e8;color:#803d16}.success{background:#edf6ef;color:#245937}.switch{margin:24px 0;color:#536671;font-size:13px}.text-button{border:0;padding:0;background:none;color:#0b5880;text-decoration:underline;font:inherit;font-weight:700;cursor:pointer}.privacy{border-top:1px solid #edf0ed;padding-top:18px;color:#72808a;font-size:12px;line-height:1.55}footer{max-width:1120px;margin:auto;padding:20px 26px;color:#61717b;font-size:12px}footer strong{color:var(--color-vivaion-navy)}
+</style>

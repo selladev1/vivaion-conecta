@@ -1,0 +1,207 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+
+  type Document = { document_id: string; scan_status: string; media_type: string; size_bytes: number };
+  type Draft = { version_id: string; profession_code: string; content: { display_name?: string; headline?: string; city?: string; state?: string; about?: string } };
+  const professions = [
+    { code: 'fono', label: 'Fonoaudiologia' }, { code: 'psi', label: 'Psicologia' },
+    { code: 'to', label: 'Terapia ocupacional' }, { code: 'nutri', label: 'Nutrição' },
+    { code: 'fisio', label: 'Fisioterapia' }
+  ];
+  let profession = $state('fono');
+  let displayName = $state('');
+  let headline = $state('');
+  let city = $state('');
+  let region = $state('');
+  let about = $state('');
+  let busy = $state(true);
+  let saving = $state(false);
+  let error = $state('');
+  let notice = $state('');
+  let logoutError = $state('');
+  let versionId = $state('');
+  let documents = $state<Document[]>([]);
+  let uploading = $state(false);
+  let submitting = $state(false);
+  let fileInput = $state<HTMLInputElement>();
+  let reviewStatus = $state('');
+
+  function csrfToken() {
+    const token = document.cookie.split('; ').find((part) => part.startsWith('conecta_csrf='))?.split('=').slice(1).join('=');
+    return token ? decodeURIComponent(token) : '';
+  }
+
+  async function logout() {
+    logoutError = '';
+    try {
+      const response = await fetch('/api/v1/auth/logout', {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', 'X-Conecta-Request': 'product', 'X-CSRF-Token': csrfToken() },
+        body: JSON.stringify({})
+      });
+      if (!response.ok) throw new Error('Não foi possível encerrar a sessão. Tente novamente.');
+      window.location.assign('/');
+    } catch (cause) {
+      logoutError = cause instanceof Error ? cause.message : 'Serviço indisponível.';
+    }
+  }
+
+  onMount(async () => {
+    try {
+      const session = await fetch('/api/v1/auth/me', { credentials: 'same-origin' });
+      if (!session.ok) { window.location.replace('/conta?next=/profissional/rascunho'); return; }
+      const response = await fetch('/api/v1/professionals/draft', { credentials: 'same-origin' });
+      if (response.ok) {
+        const draft: Draft = await response.json();
+        versionId = draft.version_id;
+        profession = draft.profession_code;
+        displayName = draft.content.display_name ?? '';
+        headline = draft.content.headline ?? '';
+        city = draft.content.city ?? '';
+        region = draft.content.state ?? '';
+        about = draft.content.about ?? '';
+        await loadDocuments();
+      } else if (response.status !== 404) {
+        throw new Error('Não foi possível carregar seu rascunho. Tente novamente.');
+      }
+      const statusResponse = await fetch('/api/v1/professionals/status', { credentials: 'same-origin' });
+      if (statusResponse.ok) {
+        const status = await statusResponse.json();
+        reviewStatus = status.versions?.some((item: { status: string }) => item.status === 'pending_review') ? 'pending_review' : (status.professional_status ?? '');
+      }
+    } catch (cause) {
+      error = cause instanceof Error ? cause.message : 'Serviço indisponível.';
+    } finally {
+      busy = false;
+    }
+  });
+
+
+  async function loadDocuments() {
+    const response = await fetch('/api/v1/professionals/status', { credentials: 'same-origin' });
+    if (!response.ok) throw new Error('Não foi possível carregar o estado dos documentos.');
+    const status = await response.json();
+    const current = status.versions?.find((item: { version_id: string }) => item.version_id === versionId);
+    documents = current?.documents ?? [];
+    reviewStatus = status.versions?.some((item: { status: string }) => item.status === 'pending_review') ? 'pending_review' : (status.professional_status ?? '');
+  }
+
+  async function uploadDocument(event: SubmitEvent) {
+    event.preventDefault();
+    error = ''; notice = '';
+    const file = fileInput?.files?.[0];
+    if (!file || !versionId) { error = 'Salve o rascunho antes de enviar um documento.'; return; }
+    if (file.size > 8 * 1024 * 1024) { error = 'O arquivo precisa ter até 8 MB.'; return; }
+    uploading = true;
+    try {
+      const response = await fetch('/api/v1/professionals/documents?version_id=' + encodeURIComponent(versionId), {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/octet-stream', 'X-Conecta-Request': 'product', 'X-CSRF-Token': csrfToken() },
+        body: file
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.detail ?? 'Não foi possível enviar o documento.');
+      notice = result.message ?? 'Documento recebido.';
+      if (fileInput) fileInput.value = '';
+      await loadDocuments();
+    } catch (cause) {
+      error = cause instanceof Error ? cause.message : 'Serviço indisponível.';
+    } finally { uploading = false; }
+  }
+
+  async function deleteDocument(documentId: string) {
+    error = ''; notice = '';
+    try {
+      const response = await fetch('/api/v1/professionals/documents/' + encodeURIComponent(documentId), {
+        method: 'DELETE', credentials: 'same-origin',
+        headers: { 'X-Conecta-Request': 'product', 'X-CSRF-Token': csrfToken() }
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.detail ?? 'Não foi possível remover o documento.');
+      await loadDocuments();
+      notice = 'Documento removido do rascunho.';
+    } catch (cause) {
+      error = cause instanceof Error ? cause.message : 'Serviço indisponível.';
+    }
+  }
+
+  async function submitForReview() {
+    error = ''; notice = ''; submitting = true;
+    try {
+      const response = await fetch('/api/v1/professionals/submit', {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', 'X-Conecta-Request': 'product', 'X-CSRF-Token': csrfToken() },
+        body: JSON.stringify({})
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.detail ?? 'Não foi possível enviar para avaliação.');
+      notice = 'Perfil enviado à equipe Vivaion para avaliação humana.';
+      await loadDocuments();
+      versionId = '';
+    } catch (cause) {
+      error = cause instanceof Error ? cause.message : 'Serviço indisponível.';
+    } finally { submitting = false; }
+  }
+
+  async function save(event: SubmitEvent) {
+    event.preventDefault(); saving = true; error = ''; notice = '';
+    try {
+      const response = await fetch('/api/v1/professionals/draft', {
+        method: 'PUT', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', 'X-Conecta-Request': 'product', 'X-CSRF-Token': csrfToken() },
+        body: JSON.stringify({ profession_code: profession, display_name: displayName, headline, city, state: region.toUpperCase(), about })
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.detail ?? 'Não foi possível salvar agora.');
+      versionId = result.version_id;
+      notice = 'Rascunho salvo. Ele continua privado e ainda não foi enviado para avaliação.';
+      await loadDocuments();
+    } catch (cause) {
+      error = cause instanceof Error ? cause.message : 'Serviço indisponível. Tente novamente.';
+    } finally { saving = false; }
+  }
+</script>
+
+<svelte:head><title>Rascunho profissional — Vivaion Conecta</title><meta name="description" content="Prepare seu perfil profissional Vivaion Conecta." /></svelte:head>
+<div class="top-line"></div>
+<header><a class="brand" href="/" aria-label="Vivaion Conecta início"><img src="/vivaion-mark.svg" alt="" width="40" height="40" /><span><small>VIVAION</small><strong>conecta<span>.</span></strong></span></a><nav><a href="/">Busca</a><button class="logout" type="button" onclick={logout}>Sair</button></nav></header>
+<main>
+  <div class="intro"><p class="eyebrow">CADASTRO PROFISSIONAL · ETAPA 1</p><h1>Prepare seu perfil.</h1><p>Preencha as informações iniciais. Seu perfil fica privado enquanto estiver em rascunho.</p></div>
+  <section class="private-note"><span aria-hidden="true">◌</span><p><strong>Salvar não publica seu perfil.</strong> A publicação depende de documentos verificados, aprovação humana e condição comercial ativa ou isenção vigente.</p></section>
+  {#if busy}<p class="status">Carregando…</p>{:else}
+    {#if reviewStatus !== 'pending_review'}
+    <form onsubmit={save}>
+      <label>Nome profissional<input bind:value={displayName} required minlength="2" maxlength="100" autocomplete="name" placeholder="Como deseja aparecer no perfil" /></label>
+      <label>Profissão<select bind:value={profession}>{#each professions as item}<option value={item.code}>{item.label}</option>{/each}</select><small>Alterar a profissão depois poderá exigir nova avaliação.</small></label>
+      <label>Frase de apresentação<input bind:value={headline} required minlength="8" maxlength="160" placeholder="Ex.: Cuidado em linguagem e comunicação" /></label>
+      <div class="row"><label>Cidade<input bind:value={city} required minlength="2" maxlength="100" autocomplete="address-level2" /></label><label>Estado (UF)<input bind:value={region} required minlength="2" maxlength="2" autocomplete="address-level1" placeholder="SP" oninput={(event) => region = event.currentTarget.value.toUpperCase()} /></label></div>
+      <label>Sobre seu trabalho<textarea bind:value={about} required minlength="20" maxlength="1200" rows="6" placeholder="Conte brevemente sua abordagem e as pessoas que atende."></textarea></label>
+      <p class="count">{about.length}/1200 caracteres</p>
+      {#if error}<p class="alert" role="alert">{error}</p>{/if}{#if notice}<p class="success" role="status">{notice}</p>{/if}{#if logoutError}<p class="alert" role="alert">{logoutError}</p>{/if}
+      <button disabled={saving}>{saving ? 'Salvando…' : 'Salvar rascunho'} <span aria-hidden="true">→</span></button>
+    </form>
+    {#if versionId}
+      <section class="documents">
+        <h2>Documentos profissionais</h2>
+        <p>Envie diploma, registro profissional ou certificados em PDF, JPG ou PNG. Arquivos de até 8 MB ficam privados e só a equipe autorizada pode acessá-los.</p>
+        <form class="upload" onsubmit={uploadDocument}>
+          <label>Escolha um documento<input bind:this={fileInput} type="file" accept="application/pdf,image/jpeg,image/png" required /></label>
+          <button disabled={uploading}>{uploading ? 'Enviando…' : 'Enviar documento'}</button>
+        </form>
+        {#if documents.length}
+          <ul>{#each documents as document}
+            <li><span>{document.media_type} · {(document.size_bytes / 1024).toFixed(0)} KB · {document.scan_status === 'clean' ? 'Verificado' : document.scan_status === 'rejected' ? 'Rejeitado pela verificação' : 'Em quarentena'}</span><button class="remove" type="button" onclick={() => deleteDocument(document.document_id)}>Remover</button></li>
+          {/each}</ul>
+        {:else}<p class="empty">Nenhum documento enviado para este rascunho.</p>{/if}
+        <button class="submit" type="button" disabled={submitting || !documents.length || documents.some((doc) => doc.scan_status !== 'clean')} onclick={submitForReview}>{submitting ? 'Enviando…' : 'Enviar perfil para avaliação humana'}</button>
+        {#if documents.some((doc) => doc.scan_status !== 'clean')}<p class="hint">O envio à equipe fica bloqueado até que todos os arquivos passem pela verificação antivírus.</p>{/if}
+      </section>
+    {/if}
+    {/if}
+    {#if reviewStatus === 'pending_review'}<p class="review-state">Seu perfil está aguardando avaliação humana da equipe Vivaion.</p>{:else if reviewStatus === 'approved' || reviewStatus === 'rejected' || reviewStatus === 'suspended'}<p class="review-state">Situação profissional: {reviewStatus === 'approved' ? 'aprovado' : reviewStatus === 'rejected' ? 'reprovado' : 'suspenso'}.</p>{/if}
+  {/if}
+</main>
+<footer>VIVAION <strong>conecta.</strong></footer>
+<style>
+ .top-line{height:18px;background:var(--color-vivaion-navy)}header{max-width:1120px;margin:auto;padding:24px 26px;display:flex;align-items:center;justify-content:space-between}.brand{display:flex;gap:9px;align-items:center;text-decoration:none;color:var(--color-vivaion-navy)}.brand img{object-fit:contain}.brand span{display:grid}.brand small{font-size:9px;font-weight:800;letter-spacing:.24em}.brand strong{font-size:23px;letter-spacing:-.06em}.brand strong span,footer strong{color:var(--color-vivaion-orange)}nav{display:flex;align-items:center;gap:22px}nav a,.logout{color:#31556d;text-decoration:none;font-size:14px;font-weight:650}.logout{border:0;background:none;padding:8px 0;cursor:pointer;font-family:inherit}main{max-width:790px;margin:35px auto 80px;padding:0 22px}.intro .eyebrow{font-size:10px;font-weight:800;letter-spacing:.18em;color:#39728c}.intro h1{font-size:clamp(38px,8vw,60px);letter-spacing:-.06em;line-height:1;color:var(--color-vivaion-navy);margin:14px 0}.intro>p:last-child{color:#536671;line-height:1.6}.private-note{display:flex;gap:13px;padding:17px 19px;background:#fff2df;border:1px solid #f4dfc3;border-radius:10px;margin:27px 0 30px;color:#664c30}.private-note>span{font-size:22px;color:#bc7841}.private-note p{margin:0;font-size:13px;line-height:1.55}.private-note strong{color:#46351f}form{background:white;border:1px solid #e8e5dc;border-radius:14px;padding:clamp(20px,5vw,34px);display:grid;gap:19px}.documents{background:white;border:1px solid #e8e5dc;border-radius:14px;padding:clamp(20px,5vw,34px);margin-top:22px}.documents h2{margin:0 0 8px;color:var(--color-vivaion-navy);font-size:23px}.documents>p{color:#536671;line-height:1.55;font-size:13px}.documents .upload{border:0;padding:15px 0;display:grid;grid-template-columns:1fr auto;align-items:end;gap:12px}.upload input{height:auto;padding:11px}.documents .upload button,.documents .submit{padding:0 18px}.documents ul{list-style:none;padding:0;margin:8px 0 18px}.documents li{display:flex;gap:12px;align-items:center;justify-content:space-between;padding:12px 0;border-top:1px solid #edf0ed;font-size:12px}.documents .remove{height:auto;background:none;color:#8a4022;border:1px solid #ead0c2;padding:7px 10px}.documents .submit{width:100%}.hint,.empty,.review-state{font-size:12px;color:#65747c}.review-state{padding:13px;background:#edf6ef;border-radius:8px}label{display:grid;gap:8px;font-size:13px;font-weight:700;color:#334e5e}input,select,textarea{width:100%;border:1px solid #cbd2d6;border-radius:7px;padding:12px;color:#102530;background:white;font:inherit}input,select{height:47px;padding-top:0;padding-bottom:0}textarea{resize:vertical;line-height:1.55}label small{font-weight:400;color:#697984}.row{display:grid;grid-template-columns:1fr 115px;gap:15px}.count{margin:-14px 0 0;text-align:right;font-size:11px;color:#72808a}button{height:49px;border:0;border-radius:7px;background:var(--color-vivaion-navy);color:white;font-weight:750;cursor:pointer}button:disabled{opacity:.65}.alert,.success{padding:13px;border-radius:8px;font-size:13px;line-height:1.5}.alert{background:#fff1e8;color:#803d16}.success{background:#edf6ef;color:#245937}.status{color:#536671}footer{max-width:1120px;margin:auto;padding:20px 26px;color:#61717b;font-size:12px}footer strong{color:var(--color-vivaion-navy)}@media(max-width:550px){header{padding:18px 20px}nav{gap:12px}nav a{font-size:12px}.row{grid-template-columns:1fr 90px}main{margin-top:25px}.documents .upload{grid-template-columns:1fr}.documents li{align-items:flex-start;flex-direction:column}}
+</style>

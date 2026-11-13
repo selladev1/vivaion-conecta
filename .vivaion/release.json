@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "dependencies": "none",
+  "check": [
+    ["python3", "tools/bootstrap_offline.py", "--target", ".wheel-env-check", "--", "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests"],
+    ["python3", "tools/bootstrap_offline.py", "--target", ".wheel-env-static", "--", "-m", "compileall", "-q", "app", "tools"]
+  ],
+  "build": [
+    ["python3", "tools/bootstrap_offline.py", "--target", ".wheel-env-build", "--", "tools/build_release.py"],
+    ["python3", "tools/bootstrap_offline.py", "--target", ".wheel-env-verify", "--", "tools/verify_release.py", "release-output"]
+  ]
+}

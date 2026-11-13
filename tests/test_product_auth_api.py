@@ -1,0 +1,821 @@
+from datetime import datetime, timedelta, timezone
+import hashlib
+import hmac
+import json
+import time
+import uuid
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import Session
+from sqlalchemy.pool import StaticPool
+
+from app.db.models import (
+    Account, AccountCredential, AccountSession, Base, BenefitRule, CommercialEntitlement, EmailVerificationToken,
+    ExternalIdentity, PasswordSetupToken, ProfessionalProfile, ProfileVersion,
+    ProviderEvent, StudentAffiliation, StudentProductBenefit, ProfessionalDocument,
+    StaffMembership, AuditEvent,
+)
+from app.product_app import MailerUnavailable, create_product_app
+from app.services.auth import _DUMMY_PASSWORD_HASH, authenticate, create_session, get_session, verify_email, verify_password
+
+ORIGIN = "http://testserver"
+WRITE_HEADERS = {"Origin": ORIGIN, "X-Conecta-Request": "product"}
+
+
+class FakeMailer:
+    def __init__(self, fail=False):
+        self.sent = []
+        self.password_setup = []
+        self.fail = fail
+
+    def send_verification(self, email, token):
+        if self.fail:
+            raise MailerUnavailable
+        self.sent.append((email, token))
+
+    def send_password_setup(self, email, token):
+        if self.fail:
+            raise MailerUnavailable
+        self.password_setup.append((email, token))
+
+
+def signed_student_event(client, payload, *, secret, timestamp=None, signature_override=None):
+    timestamp_text = str(timestamp if timestamp is not None else int(time.time()))
+    body = json.dumps(payload, separators=(",", ":")).encode()
+    signature = hmac.new(secret.encode(), timestamp_text.encode() + b"." + body, hashlib.sha256).hexdigest()
+    return client.post(
+        "/api/v1/integrations/vivaion/events", content=body,
+        headers={
+            "Content-Type": "application/json",
+            "X-Vivaion-Timestamp": timestamp_text,
+            "X-Vivaion-Signature": "v1=" + (signature_override or signature),
+        },
+    )
+
+
+@pytest.fixture
+def setup_api():
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(engine)
+    mailer = FakeMailer()
+    app = create_product_app(
+        engine=engine, mailer=mailer, allowed_origins={ORIGIN}, environment="test",
+    )
+    with TestClient(app, base_url=ORIGIN) as client:
+        yield engine, mailer, client
+    engine.dispose()
+
+
+def test_registration_requires_email_confirmation_then_uses_secure_opaque_session(setup_api):
+    engine, mailer, client = setup_api
+    payload = {"email": " Person@Example.Test ", "password": "a-long-password-for-testing"}
+    response = client.post("/api/v1/auth/register", json=payload, headers=WRITE_HEADERS)
+    assert response.status_code == 202
+    assert "email" not in response.json()
+    assert client.post("/api/v1/auth/login", json=payload, headers=WRITE_HEADERS).status_code == 401
+
+    with Session(engine) as db:
+        account = db.scalar(select(Account).where(Account.email_normalized == "person@example.test"))
+        credential = db.get(AccountCredential, account.id)
+        verification = db.scalar(select(EmailVerificationToken).where(EmailVerificationToken.account_id == account.id))
+        assert account.status == "pending_verification"
+        assert mailer.sent[0][1] not in credential.password_hash
+        assert mailer.sent[0][1] != verification.token_hash
+        assert len(verification.token_hash) == 64
+
+    confirmed = client.post(
+        "/api/v1/auth/verify-email", json={"token": mailer.sent[0][1]}, headers=WRITE_HEADERS,
+    )
+    assert confirmed.status_code == 200
+    assert client.post(
+        "/api/v1/auth/verify-email", json={"token": mailer.sent[0][1]}, headers=WRITE_HEADERS,
+    ).status_code == 400
+
+    login = client.post("/api/v1/auth/login", json=payload, headers=WRITE_HEADERS)
+    assert login.status_code == 200
+    cookies = login.headers.get_list("set-cookie")
+    assert any("conecta_session=" in c and "HttpOnly" in c and "SameSite=lax" in c for c in cookies)
+    assert any("conecta_csrf=" in c and "HttpOnly" not in c for c in cookies)
+    assert client.get("/api/v1/auth/me").json()["email"] == "person@example.test"
+
+    with Session(engine) as db:
+        session_row = db.scalar(select(AccountSession))
+        assert session_row.token_hash != client.cookies["conecta_session"]
+        assert session_row.csrf_hash != client.cookies["conecta_csrf"]
+
+    assert client.post("/api/v1/auth/logout", json={}, headers=WRITE_HEADERS).status_code == 403
+    csrf = client.cookies["conecta_csrf"]
+    logout = client.post(
+        "/api/v1/auth/logout", json={},
+        headers={**WRITE_HEADERS, "X-CSRF-Token": csrf},
+    )
+    assert logout.status_code == 200
+    assert client.get("/api/v1/auth/me").status_code == 401
+
+
+def test_registration_is_generic_for_duplicate_email_and_rolls_back_if_mail_fails(setup_api):
+    _engine, mailer, client = setup_api
+    payload = {"email": "same@example.test", "password": "a-long-password-for-testing"}
+    first = client.post("/api/v1/auth/register", json=payload, headers=WRITE_HEADERS)
+    second = client.post("/api/v1/auth/register", json=payload, headers=WRITE_HEADERS)
+    assert first.status_code == second.status_code == 202
+    assert first.json() == second.json()
+    assert len(mailer.sent) == 1
+
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    failed_app = create_product_app(
+        engine=engine, mailer=FakeMailer(fail=True), allowed_origins={ORIGIN}, environment="test",
+    )
+    with TestClient(failed_app, base_url=ORIGIN, headers=WRITE_HEADERS) as failed_client:
+        failed = failed_client.post("/api/v1/auth/register", json={
+            "email": "rollback@example.test", "password": "a-long-password-for-testing",
+        })
+    assert failed.status_code == 503
+    with Session(engine) as db:
+        assert db.scalar(select(Account).where(Account.email_normalized == "rollback@example.test")) is None
+    engine.dispose()
+
+
+def test_unverified_or_wrong_password_login_is_generic(setup_api):
+    _engine, _mailer, client = setup_api
+    payload = {"email": "not-yet@example.test", "password": "a-long-password-for-testing"}
+    client.post("/api/v1/auth/register", json=payload, headers=WRITE_HEADERS)
+    wrong = client.post("/api/v1/auth/login", json={**payload, "password": "another-long-password"}, headers=WRITE_HEADERS)
+    unverified = client.post("/api/v1/auth/login", json=payload, headers=WRITE_HEADERS)
+    assert wrong.status_code == unverified.status_code == 401
+    assert wrong.json() == unverified.json()
+
+
+def test_invalid_input_origin_and_missing_mailer_fail_closed(setup_api):
+    _engine, _mailer, client = setup_api
+    bad = client.post("/api/v1/auth/register", json={
+        "email": "not an email", "password": "tiny",
+    }, headers=WRITE_HEADERS)
+    assert bad.status_code == 422
+    assert "not an email" not in bad.text and "tiny" not in bad.text
+    assert client.post("/api/v1/auth/login", json={}, headers={**WRITE_HEADERS, "Origin": "https://attacker.test"}).status_code == 403
+
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    closed_app = create_product_app(engine=engine, allowed_origins={ORIGIN}, environment="test")
+    with TestClient(closed_app, base_url=ORIGIN, headers=WRITE_HEADERS) as closed_client:
+        response = closed_client.post("/api/v1/auth/register", json={
+            "email": "closed@example.test", "password": "a-long-password-for-testing",
+        })
+    assert response.status_code == 503
+    with Session(engine) as db:
+        assert db.scalar(select(Account)) is None
+    engine.dispose()
+
+
+def test_expired_email_token_cannot_activate_account(setup_api):
+    engine, _mailer, _client = setup_api
+    with Session(engine) as db, db.begin():
+        account = Account(id=uuid.uuid4(), email_normalized="expired@example.test", status="pending_verification")
+        db.add(account)
+        db.flush()
+        from app.services.auth import create_pending_account
+        # Create another pending account through service to get a correctly hashed token row.
+        other, token = create_pending_account(db, "expired-token@example.test", "a-long-password-for-testing")
+        assert not verify_email(db, token, now=datetime.now(timezone.utc) + timedelta(days=2))
+        assert other.status == "pending_verification"
+
+
+def test_dummy_password_hash_is_well_formed_for_nonexistent_accounts():
+    digest = _DUMMY_PASSWORD_HASH.rsplit("$", 1)[1]
+    assert len(digest) == 128
+    assert verify_password("not-a-password", _DUMMY_PASSWORD_HASH) is False
+
+
+def test_staging_api_fails_closed_without_https_and_mailer(setup_api):
+    engine, mailer, _client = setup_api
+    with pytest.raises(RuntimeError, match="HTTPS"):
+        create_product_app(
+            engine=engine, mailer=mailer, allowed_origins={ORIGIN},
+            environment="staging", secure_cookies=True,
+        )
+    with pytest.raises(RuntimeError, match="email delivery"):
+        create_product_app(
+            engine=engine, allowed_origins={"https://conecta-hml.example.test"},
+            environment="staging", secure_cookies=True,
+        )
+    with pytest.raises(RuntimeError, match="not approved for production"):
+        create_product_app(
+            engine=engine, mailer=mailer, allowed_origins={ORIGIN}, environment="production",
+        )
+
+
+def test_login_session_rotation_keeps_new_session_and_caps_old_sessions(setup_api):
+    engine, _mailer, _client = setup_api
+    now = datetime.now(timezone.utc)
+    with Session(engine) as db, db.begin():
+        account = Account(id=uuid.uuid4(), email_normalized="sessions@example.test", status="active")
+        db.add(account)
+        db.flush()
+        created = []
+        for i in range(7):
+            raw_session, _csrf, row = create_session(
+                db, account.id, now=now + timedelta(seconds=i),
+            )
+            created.append((raw_session, row.id))
+        db.flush()
+        assert get_session(db, created[-1][0], now=now + timedelta(seconds=8)) is not None
+        active = db.query(AccountSession).filter(AccountSession.revoked_at.is_(None)).all()
+        assert len(active) == 5
+
+
+def test_professional_draft_is_private_owner_scoped_and_never_submitted(setup_api):
+    engine, _mailer, client = setup_api
+    with Session(engine) as db, db.begin():
+        account = Account(id=uuid.uuid4(), email_normalized="professional@example.test", status="active")
+        db.add(account)
+        db.flush()
+        account_id = account.id
+        _session, csrf, _row = create_session(db, account.id)
+    client.cookies.set("conecta_session", _session)
+    client.cookies.set("conecta_csrf", csrf)
+
+    assert client.get("/api/v1/professionals/draft").status_code == 404
+    payload = {
+        "profession_code": "fono",
+        "display_name": "Dra. Exemplo",
+        "headline": "Cuidado em fala e linguagem",
+        "city": "São Paulo",
+        "state": "sp",
+        "about": "Atendimento acolhedor para comunicação e linguagem.",
+    }
+    assert client.put(
+        "/api/v1/professionals/draft", json=payload, headers=WRITE_HEADERS,
+    ).status_code == 403
+    saved = client.put(
+        "/api/v1/professionals/draft", json=payload,
+        headers={**WRITE_HEADERS, "X-CSRF-Token": csrf},
+    )
+    assert saved.status_code == 200
+    assert saved.json()["status"] == "draft"
+    assert saved.json()["content"]["state"] == "SP"
+    assert client.get("/api/v1/professionals/draft").json() == saved.json()
+
+    with Session(engine) as db:
+        profile = db.scalar(select(ProfessionalProfile))
+        version = db.scalar(select(ProfileVersion))
+        assert profile.account_id == account_id
+        assert profile.professional_status == "pending"
+        assert version.status == "draft"
+        assert version.submitted_at is None
+
+    with Session(engine) as db, db.begin():
+        other = Account(id=uuid.uuid4(), email_normalized="other@example.test", status="active")
+        db.add(other)
+        db.flush()
+        other_session, _other_csrf, _row = create_session(db, other.id)
+    client.cookies.set("conecta_session", other_session)
+    client.cookies.delete("conecta_csrf")
+    assert client.get("/api/v1/professionals/draft").status_code == 404
+    client.cookies.clear()
+    assert client.get("/api/v1/professionals/draft").status_code == 401
+
+
+def test_signed_student_opt_in_creates_local_account_and_password_setup(setup_api, monkeypatch):
+    engine, mailer, client = setup_api
+    secret = "test-vivaion-webhook-secret-at-least-32-chars"
+    monkeypatch.setenv("VIVAION_WEBHOOK_SECRET", secret)
+    event_id, subject = str(uuid.uuid4()), str(uuid.uuid4())
+    payload = {
+        "event_id": event_id,
+        "event_type": "student.conecta.opted_in",
+        "issuer": "https://student.vivaion.com.br",
+        "subject": subject,
+        "email": "student@example.test",
+        "email_verified": True,
+        "consent_version": "consent-v1",
+        "consented_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+    response = signed_student_event(client, payload, secret=secret)
+    assert response.status_code == 202
+    assert response.json() == {"accepted": True, "outcome": "accepted"}
+    assert mailer.password_setup[0][0] == "student@example.test"
+    raw_token = mailer.password_setup[0][1]
+
+    with Session(engine) as db:
+        account = db.scalar(select(Account).where(Account.email_normalized == "student@example.test"))
+        assert account is not None and account.status == "pending_verification"
+        assert db.get(AccountCredential, account.id) is None
+        assert db.scalar(select(ExternalIdentity).where(ExternalIdentity.subject == subject)) is not None
+        affiliation = db.get(StudentAffiliation, account.id)
+        assert affiliation is not None and affiliation.status == "active"
+        token = db.get(PasswordSetupToken, account.id)
+        assert token is not None and token.token_hash == hashlib.sha256(raw_token.encode()).hexdigest()
+        assert raw_token != token.token_hash
+        assert db.scalar(select(ProviderEvent).where(ProviderEvent.provider_event_id == event_id)) is not None
+
+    password = "student-created-a-strong-password"
+    configured = client.post(
+        "/api/v1/auth/set-password", json={"token": raw_token, "password": password}, headers=WRITE_HEADERS,
+    )
+    assert configured.status_code == 200
+    login = client.post(
+        "/api/v1/auth/login", json={"email": "student@example.test", "password": password}, headers=WRITE_HEADERS,
+    )
+    assert login.status_code == 200
+    assert signed_student_event(client, payload, secret=secret).status_code == 202
+    assert len(mailer.password_setup) == 1
+    with Session(engine) as db:
+        account = db.scalar(select(Account).where(Account.email_normalized == "student@example.test"))
+        assert account.status == "active"
+        assert db.get(PasswordSetupToken, account.id).consumed_at is not None
+
+
+def test_signed_student_event_rejects_bad_or_expired_signature(setup_api, monkeypatch):
+    engine, _mailer, client = setup_api
+    secret = "test-vivaion-webhook-secret-at-least-32-chars"
+    monkeypatch.setenv("VIVAION_WEBHOOK_SECRET", secret)
+    payload = {
+        "event_id": str(uuid.uuid4()), "event_type": "student.conecta.opted_in",
+        "issuer": "https://student.vivaion.com.br", "subject": str(uuid.uuid4()),
+        "email": "student@example.test", "email_verified": True,
+        "consent_version": "consent-v1", "consented_at": datetime.now(timezone.utc).isoformat(),
+    }
+    assert signed_student_event(client, payload, secret=secret, signature_override="0" * 64).status_code == 401
+    assert signed_student_event(client, payload, secret=secret, timestamp=int(time.time()) - 301).status_code == 401
+    with Session(engine) as db:
+        assert db.scalar(select(ProviderEvent)) is None
+        assert db.scalar(select(Account)) is None
+
+
+def test_signed_student_event_does_not_link_an_existing_account_by_email(setup_api, monkeypatch):
+    engine, mailer, client = setup_api
+    secret = "test-vivaion-webhook-secret-at-least-32-chars"
+    monkeypatch.setenv("VIVAION_WEBHOOK_SECRET", secret)
+    with Session(engine) as db, db.begin():
+        existing = Account(id=uuid.uuid4(), email_normalized="already@example.test", status="active")
+        db.add(existing)
+    payload = {
+        "event_id": str(uuid.uuid4()), "event_type": "student.conecta.opted_in",
+        "issuer": "https://student.vivaion.com.br", "subject": str(uuid.uuid4()),
+        "email": "already@example.test", "email_verified": True,
+        "consent_version": "consent-v1", "consented_at": datetime.now(timezone.utc).isoformat(),
+    }
+    response = signed_student_event(client, payload, secret=secret)
+    assert response.status_code == 202
+    assert response.json()["outcome"] == "manual_link_required"
+    assert mailer.password_setup == []
+    with Session(engine) as db:
+        assert db.scalar(select(ExternalIdentity).where(ExternalIdentity.subject == payload["subject"])) is None
+        assert db.scalar(select(StudentAffiliation)) is None
+
+
+def test_revocation_wins_over_stale_student_opt_in(setup_api, monkeypatch):
+    engine, mailer, client = setup_api
+    secret = "test-vivaion-webhook-secret-at-least-32-chars"
+    monkeypatch.setenv("VIVAION_WEBHOOK_SECRET", secret)
+    changed_at = datetime.now(timezone.utc)
+    subject = str(uuid.uuid4())
+    opted_in = {
+        "event_id": str(uuid.uuid4()), "event_type": "student.conecta.opted_in",
+        "issuer": "https://student.vivaion.com.br", "subject": subject,
+        "email": "revoked@example.test", "email_verified": True,
+        "consent_version": "consent-v1", "consented_at": changed_at.isoformat(),
+    }
+    assert signed_student_event(client, opted_in, secret=secret).status_code == 202
+    revoked_at = changed_at + timedelta(minutes=2)
+    revoked = {
+        "event_id": str(uuid.uuid4()), "event_type": "student.conecta.revoked",
+        "issuer": "https://student.vivaion.com.br", "subject": subject,
+        "revoked_at": revoked_at.isoformat(),
+    }
+    assert signed_student_event(client, revoked, secret=secret).status_code == 202
+    stale_opt_in = {**opted_in, "event_id": str(uuid.uuid4())}
+    assert signed_student_event(client, stale_opt_in, secret=secret).status_code == 202
+    assert len(mailer.password_setup) == 1
+    with Session(engine) as db:
+        affiliation = db.scalar(select(StudentAffiliation))
+        assert affiliation.status == "revoked"
+        account = db.get(Account, affiliation.account_id)
+        assert db.get(PasswordSetupToken, account.id) is not None
+
+
+def test_public_search_exposes_only_approved_and_financially_active_profiles(setup_api):
+    engine, _mailer, client = setup_api
+    now = datetime.now(timezone.utc)
+    with Session(engine) as db, db.begin():
+        account = Account(id=uuid.uuid4(), email_normalized="approved@example.test", status="active")
+        profile = ProfessionalProfile(
+            id=uuid.uuid4(), account_id=account.id, profession_code="fono",
+            professional_status="approved", suspended=False,
+        )
+        version = ProfileVersion(
+            id=uuid.uuid4(), professional_id=profile.id, version_number=1,
+            status="approved", content={
+                "display_name": "Ana Fono", "headline": "Fonoaudiologia infantil",
+                "about": "Atendimento para desenvolvimento da fala.",
+                "city": "Campinas", "state": "SP", "topics": ["linguagem"],
+            },
+        )
+        db.add_all([account, profile, version])
+        db.flush()
+        profile.approved_version_id = version.id
+        db.add(CommercialEntitlement(
+            id=uuid.uuid4(), professional_id=profile.id,
+            status="subscription_active", source="subscription",
+            starts_at=now - timedelta(minutes=1), expires_at=now + timedelta(days=1),
+        ))
+
+        hidden_account = Account(id=uuid.uuid4(), email_normalized="pending@example.test", status="active")
+        hidden_profile = ProfessionalProfile(
+            id=uuid.uuid4(), account_id=hidden_account.id, profession_code="fono",
+            professional_status="pending", suspended=False,
+        )
+        db.add_all([hidden_account, hidden_profile])
+
+    catalog = client.get("/api/v1/public/catalog")
+    assert catalog.status_code == 200
+    assert catalog.json()["cities"] == ["Campinas / SP"]
+    result = client.post(
+        "/api/v1/public/search", json={"query": "meu filho precisa aprender a falar"},
+        headers=WRITE_HEADERS,
+    )
+    assert result.status_code == 200
+    assert result.json()["total"] == 1
+    public = result.json()["items"][0]
+    assert public["name"] == "Ana Fono"
+    assert public["is_vivaion_student"] is False
+    assert "email" not in public and "about" not in public
+    assert public["bio"] == "Atendimento para desenvolvimento da fala."
+
+
+def test_public_student_badge_requires_active_link_and_product_entitlement(setup_api):
+    engine, _mailer, client = setup_api
+    now = datetime.now(timezone.utc)
+    with Session(engine) as db, db.begin():
+        account = Account(id=uuid.uuid4(), email_normalized="student@example.test", status="active")
+        profile = ProfessionalProfile(
+            id=uuid.uuid4(), account_id=account.id, profession_code="fono",
+            professional_status="approved", suspended=False,
+        )
+        version = ProfileVersion(
+            id=uuid.uuid4(), professional_id=profile.id, version_number=1,
+            status="approved", content={
+                "display_name": "Pessoa Vivaion", "headline": "Fonoaudiologia",
+                "about": "Apoio à comunicação e linguagem.", "city": "São Paulo", "state": "SP",
+            },
+        )
+        db.add_all([account, profile, version])
+        db.flush()
+        profile.approved_version_id = version.id
+        db.add(StudentAffiliation(
+            account_id=account.id, issuer="https://student.vivaion.com.br",
+            subject=str(uuid.uuid4()), status="active", last_event_id=str(uuid.uuid4()),
+            source_changed_at=now,
+        ))
+        db.add(CommercialEntitlement(
+            id=uuid.uuid4(), professional_id=profile.id, status="exemption_active",
+            source="student_link", starts_at=now - timedelta(minutes=1),
+            expires_at=now + timedelta(days=30),
+        ))
+    result = client.post("/api/v1/public/search", json={}, headers=WRITE_HEADERS)
+    assert result.status_code == 200
+    assert result.json()["items"][0]["is_vivaion_student"] is True
+
+
+def product_event_payload(*, event_type, subject, source_reference, product_type, purchased_at, changed_at, event_id=None):
+    return {
+        "event_id": str(event_id or uuid.uuid4()),
+        "event_type": event_type,
+        "issuer": "https://student.vivaion.com.br",
+        "subject": str(subject),
+        "source_reference": source_reference,
+        "product_type": product_type,
+        "purchased_at": purchased_at.isoformat(),
+        "changed_at": changed_at.isoformat(),
+    }
+
+
+def test_student_product_benefits_sum_calendar_months_idempotently_and_revoke(setup_api, monkeypatch):
+    engine, mailer, client = setup_api
+    subject = uuid.uuid4()
+    account_id = uuid.uuid4()
+    profile_id = uuid.uuid4()
+    purchased_at = datetime(2026, 1, 31, 10, 0, tzinfo=timezone.utc)
+    with Session(engine) as db, db.begin():
+        account = Account(id=account_id, email_normalized="stacking@example.test", status="active")
+        profile = ProfessionalProfile(
+            id=profile_id, account_id=account_id, profession_code="fono",
+            professional_status="approved", suspended=False,
+        )
+        version = ProfileVersion(
+            id=uuid.uuid4(), professional_id=profile_id, version_number=1,
+            status="approved", content={
+                "display_name": "Aluno Vivaion", "headline": "Fonoaudiologia",
+                "about": "Atendimento de linguagem.", "city": "Campinas", "state": "SP",
+            },
+        )
+        db.add_all([account, profile, version])
+        db.flush()
+        profile.approved_version_id = version.id
+        db.add_all([
+            ExternalIdentity(
+                id=uuid.uuid4(), account_id=account_id,
+                issuer="https://student.vivaion.com.br", subject=str(subject),
+                provider="vivaion_student",
+            ),
+            StudentAffiliation(
+                account_id=account_id, issuer="https://student.vivaion.com.br",
+                subject=str(subject), status="active", last_event_id=str(uuid.uuid4()),
+                source_changed_at=purchased_at,
+            ),
+            BenefitRule(
+                id=uuid.uuid4(), provider="vivaion_student",
+                product_reference="pos_graduacao", benefit_type="exemption",
+                duration_months=12, version=1, active=True,
+            ),
+            BenefitRule(
+                id=uuid.uuid4(), provider="vivaion_student",
+                product_reference="formacao", benefit_type="exemption",
+                duration_months=6, version=1, active=True,
+            ),
+            BenefitRule(
+                id=uuid.uuid4(), provider="vivaion_student",
+                product_reference="curso_livre", benefit_type="exemption",
+                duration_months=3, version=1, active=True,
+            ),
+        ])
+
+    secret = "s" * 40
+    monkeypatch.setenv("VIVAION_WEBHOOK_SECRET", secret)
+    refs = [hashlib.sha256(f"purchase-{i}".encode()).hexdigest() for i in range(3)]
+    product_types = ["pos_graduacao", "formacao", "curso_livre"]
+    event_ids = [uuid.uuid4() for _ in refs]
+    changed_at = purchased_at + timedelta(minutes=1)
+    for ref, product_type, event_id in zip(refs, product_types, event_ids):
+        response = signed_student_event(client, product_event_payload(
+            event_type="student.conecta.product_granted", subject=subject,
+            source_reference=ref, product_type=product_type,
+            purchased_at=purchased_at, changed_at=changed_at, event_id=event_id,
+        ), secret=secret)
+        assert response.status_code == 202
+        assert response.json()["outcome"] == "accepted" or response.json()["outcome"] == "benefit_updated"
+
+    with Session(engine) as db:
+        entitlement = db.scalar(select(CommercialEntitlement).where(
+            CommercialEntitlement.professional_id == profile_id,
+            CommercialEntitlement.source == "student_link",
+        ))
+        assert entitlement is not None
+        assert entitlement.expires_at.replace(tzinfo=timezone.utc) == datetime(2027, 10, 31, 10, 0, tzinfo=timezone.utc)
+        assert db.query(StudentProductBenefit).filter_by(account_id=account_id, status="active").count() == 3
+
+    duplicate = signed_student_event(client, product_event_payload(
+        event_type="student.conecta.product_granted", subject=subject,
+        source_reference=refs[0], product_type=product_types[0],
+        purchased_at=purchased_at, changed_at=changed_at, event_id=event_ids[0],
+    ), secret=secret)
+    assert duplicate.status_code == 202
+    with Session(engine) as db:
+        assert db.scalar(select(CommercialEntitlement).where(
+            CommercialEntitlement.professional_id == profile_id,
+            CommercialEntitlement.source == "student_link",
+        )).expires_at.replace(tzinfo=timezone.utc) == datetime(2027, 10, 31, 10, 0, tzinfo=timezone.utc)
+
+    revoked_at = changed_at + timedelta(days=1)
+    revoke = signed_student_event(client, product_event_payload(
+        event_type="student.conecta.product_revoked", subject=subject,
+        source_reference=refs[1], product_type=product_types[1],
+        purchased_at=purchased_at, changed_at=revoked_at,
+    ), secret=secret)
+    assert revoke.status_code == 202
+    assert revoke.json()["outcome"] == "benefit_updated"
+    with Session(engine) as db:
+        remaining = db.scalar(select(CommercialEntitlement).where(
+            CommercialEntitlement.professional_id == profile_id,
+            CommercialEntitlement.source == "student_link",
+        ))
+        assert remaining.expires_at.replace(tzinfo=timezone.utc) == datetime(2027, 4, 30, 10, 0, tzinfo=timezone.utc)
+        assert db.query(StudentProductBenefit).filter_by(account_id=account_id, status="active").count() == 2
+
+
+def test_student_product_events_ignore_unlinked_and_out_of_order_updates(setup_api, monkeypatch):
+    engine, _mailer, client = setup_api
+    secret = "s" * 40
+    monkeypatch.setenv("VIVAION_WEBHOOK_SECRET", secret)
+    subject = uuid.uuid4()
+    purchased_at = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    changed_at = purchased_at + timedelta(days=1)
+    ref = hashlib.sha256(b"unlinked-purchase").hexdigest()
+    with Session(engine) as db, db.begin():
+        db.add(BenefitRule(
+            id=uuid.uuid4(), provider="vivaion_student",
+            product_reference="curso_livre", benefit_type="exemption",
+            duration_months=3, version=1, active=True,
+        ))
+    response = signed_student_event(client, product_event_payload(
+        event_type="student.conecta.product_granted", subject=subject,
+        source_reference=ref, product_type="curso_livre",
+        purchased_at=purchased_at, changed_at=changed_at,
+    ), secret=secret)
+    assert response.status_code == 202
+    assert response.json()["outcome"] == "ignored_no_active_student_link"
+    with Session(engine) as db:
+        assert db.scalar(select(StudentProductBenefit)) is None
+
+
+def test_student_product_stale_event_cannot_reverse_a_newer_purchase_state(setup_api, monkeypatch):
+    engine, _mailer, client = setup_api
+    secret = "s" * 40
+    monkeypatch.setenv("VIVAION_WEBHOOK_SECRET", secret)
+    subject = uuid.uuid4()
+    account_id = uuid.uuid4()
+    purchased_at = datetime(2026, 2, 1, tzinfo=timezone.utc)
+    changed_at = purchased_at + timedelta(days=4)
+    reference = hashlib.sha256(b"stale-event-purchase").hexdigest()
+    with Session(engine) as db, db.begin():
+        account = Account(id=account_id, email_normalized="stale@example.test", status="active")
+        db.add_all([
+            account,
+            ExternalIdentity(
+                id=uuid.uuid4(), account_id=account_id,
+                issuer="https://student.vivaion.com.br", subject=str(subject),
+                provider="vivaion_student",
+            ),
+            StudentAffiliation(
+                account_id=account_id, issuer="https://student.vivaion.com.br",
+                subject=str(subject), status="active", last_event_id=str(uuid.uuid4()),
+                source_changed_at=purchased_at,
+            ),
+            BenefitRule(
+                id=uuid.uuid4(), provider="vivaion_student",
+                product_reference="curso_livre", benefit_type="exemption",
+                duration_months=3, version=1, active=True,
+            ),
+        ])
+    grant = signed_student_event(client, product_event_payload(
+        event_type="student.conecta.product_granted", subject=subject,
+        source_reference=reference, product_type="curso_livre",
+        purchased_at=purchased_at, changed_at=changed_at,
+    ), secret=secret)
+    assert grant.json()["outcome"] == "benefit_updated"
+    stale_revoke = signed_student_event(client, product_event_payload(
+        event_type="student.conecta.product_revoked", subject=subject,
+        source_reference=reference, product_type="curso_livre",
+        purchased_at=purchased_at, changed_at=changed_at - timedelta(days=1),
+    ), secret=secret)
+    assert stale_revoke.json()["outcome"] == "ignored_stale_event"
+    with Session(engine) as db:
+        row = db.scalar(select(StudentProductBenefit).where(
+            StudentProductBenefit.source_reference == reference,
+        ))
+        assert row.status == "active"
+        assert row.source_changed_at.replace(tzinfo=timezone.utc) == changed_at
+
+
+def test_document_upload_stays_quarantined_and_submission_is_blocked_without_scanner(setup_api, tmp_path, monkeypatch):
+    import app.services.documents as documents_service
+    engine, _mailer, client = setup_api
+    monkeypatch.setattr("app.services.documents.shutil.which", lambda _name: None)
+    monkeypatch.setenv("CONECTA_DOCUMENT_STORAGE", str(tmp_path / "private"))
+    with Session(engine) as db, db.begin():
+        account = Account(id=uuid.uuid4(), email_normalized="quarantine@example.test", status="active")
+        db.add(account)
+        db.flush()
+        session_token, csrf, _row = create_session(db, account.id)
+    client.cookies.set("conecta_session", session_token)
+    client.cookies.set("conecta_csrf", csrf)
+    draft = client.put("/api/v1/professionals/draft", json={
+        "profession_code": "fono", "display_name": "Dra. Exemplo",
+        "headline": "Cuidado em fala e linguagem", "city": "São Paulo", "state": "SP",
+        "about": "Atendimento acolhedor para comunicação e linguagem.",
+    }, headers={**WRITE_HEADERS, "X-CSRF-Token": csrf})
+    assert draft.status_code == 200
+    version_id = draft.json()["version_id"]
+    uploaded = client.post(
+        f"/api/v1/professionals/documents?version_id={version_id}",
+        content=b"%PDF-1.4\nfile",
+        headers={**WRITE_HEADERS, "X-CSRF-Token": csrf, "Content-Type": "application/octet-stream"},
+    )
+    assert uploaded.status_code == 202
+    assert uploaded.json()["scan_status"] == "quarantined"
+    assert client.post("/api/v1/professionals/submit", json={}, headers={
+        **WRITE_HEADERS, "X-CSRF-Token": csrf,
+    }).status_code == 409
+    with Session(engine) as db:
+        doc = db.scalar(select(ProfessionalDocument))
+        assert doc.scan_status == "quarantined"
+        assert (tmp_path / "private" / doc.object_key).is_file()
+    assert client.get(f"/api/v1/admin/documents/{doc.id}").status_code == 403
+
+
+def test_clean_document_human_review_and_commercial_publication_gate(setup_api, tmp_path, monkeypatch):
+    import app.product_app as product_app
+    import app.services.documents as documents_service
+    engine, _mailer, client = setup_api
+    storage = tmp_path / "private"
+    monkeypatch.setenv("CONECTA_DOCUMENT_STORAGE", str(storage))
+    original_store = documents_service.store_private_document
+    monkeypatch.setattr(product_app, "store_private_document", lambda data, *, storage_root:
+        original_store(data, storage_root=storage_root, scanner=lambda _path: "clean"))
+    with Session(engine) as db, db.begin():
+        account = Account(id=uuid.uuid4(), email_normalized="professional-clean@example.test", status="active")
+        db.add(account)
+        db.flush()
+        session_token, csrf, _row = create_session(db, account.id)
+    client.cookies.set("conecta_session", session_token)
+    client.cookies.set("conecta_csrf", csrf)
+    draft = client.put("/api/v1/professionals/draft", json={
+        "profession_code": "fono", "display_name": "Dra. Exemplo",
+        "headline": "Cuidado em fala e linguagem", "city": "São Paulo", "state": "SP",
+        "about": "Atendimento acolhedor para comunicação e linguagem.",
+    }, headers={**WRITE_HEADERS, "X-CSRF-Token": csrf})
+    version_id = draft.json()["version_id"]
+    uploaded = client.post(
+        f"/api/v1/professionals/documents?version_id={version_id}",
+        content=b"%PDF-1.4\nfile",
+        headers={**WRITE_HEADERS, "X-CSRF-Token": csrf, "Content-Type": "application/octet-stream"},
+    )
+    assert uploaded.status_code == 202 and uploaded.json()["scan_status"] == "clean"
+    submitted = client.post("/api/v1/professionals/submit", json={}, headers={
+        **WRITE_HEADERS, "X-CSRF-Token": csrf,
+    })
+    assert submitted.status_code == 202 and submitted.json()["status"] == "pending_review"
+    pending_id = submitted.json()["version_id"]
+    with Session(engine) as db:
+        doc = db.scalar(select(ProfessionalDocument))
+        assert str(doc.profile_version_id) == pending_id
+        doc_id = doc.id
+    assert client.get("/api/v1/admin/reviews").status_code == 403
+
+    with Session(engine) as db, db.begin():
+        reviewer = Account(id=uuid.uuid4(), email_normalized="reviewer@example.test", status="active")
+        db.add(reviewer)
+        db.flush()
+        db.add(StaffMembership(account_id=reviewer.id, role="reviewer", active=True))
+        reviewer_token, reviewer_csrf, _row = create_session(db, reviewer.id)
+    client.cookies.set("conecta_session", reviewer_token)
+    client.cookies.set("conecta_csrf", reviewer_csrf)
+    queue = client.get("/api/v1/admin/reviews")
+    assert queue.status_code == 200 and queue.json()["items"][0]["version_id"] == pending_id
+    download = client.get(f"/api/v1/admin/documents/{doc_id}")
+    assert download.status_code == 200 and download.content.startswith(b"%PDF-")
+    decision = client.post("/api/v1/admin/reviews/decision", json={
+        "professional_id": queue.json()["items"][0]["professional_id"],
+        "version_id": pending_id, "decision": "approved",
+        "reason": "Documentação conferida pela equipe.",
+    }, headers={**WRITE_HEADERS, "X-CSRF-Token": reviewer_csrf})
+    assert decision.status_code == 200 and decision.json()["status"] == "approved"
+    # Professional approval alone never bypasses the independent commercial gate.
+    search = client.post("/api/v1/public/search", json={"query": "fono"}, headers=WRITE_HEADERS)
+    assert search.status_code == 200 and search.json()["items"] == []
+    with Session(engine) as db:
+        assert db.scalar(select(AuditEvent).where(
+            AuditEvent.action == "professional.review_decided"
+        )) is not None
+
+
+def test_private_document_removal_refuses_symlink_targets(tmp_path):
+    from app.services.documents import remove_private_document
+    root = tmp_path / "private"
+    root.mkdir(mode=0o700)
+    victim = root / ("a" * 32)
+    victim.write_bytes(b"private")
+    link = root / ("b" * 32)
+    link.symlink_to(victim)
+    remove_private_document(root, link.name)
+    assert link.is_symlink()
+    assert victim.read_bytes() == b"private"
+
+
+@pytest.mark.parametrize(("return_code", "expected"), [(0, "clean"), (1, "rejected"), (2, "quarantined")])
+def test_clamav_exit_status_fails_closed(monkeypatch, tmp_path, return_code, expected):
+    import subprocess
+    from app.services.documents import scan_private_file
+    monkeypatch.setattr("app.services.documents.shutil.which", lambda name: "/usr/bin/clamscan" if name == "clamscan" else None)
+    captured = {}
+    def run(command, **kwargs):
+        captured["command"] = command
+        captured["kwargs"] = kwargs
+        return subprocess.CompletedProcess(command, return_code, b"", b"")
+    monkeypatch.setattr("app.services.documents.subprocess.run", run)
+    assert scan_private_file(tmp_path / "document") == expected
+    assert captured["command"][0] == "/usr/bin/clamscan"
+    assert "--max-filesize=9M" in captured["command"]
+    assert captured["kwargs"]["timeout"] == 30
+
+
+def test_clamdscan_passes_private_file_descriptor(monkeypatch, tmp_path):
+    import subprocess
+    from app.services.documents import scan_private_file
+    monkeypatch.setattr("app.services.documents.shutil.which", lambda name: "/usr/bin/clamdscan" if name == "clamdscan" else "/usr/bin/clamscan" if name == "clamscan" else None)
+    captured = {}
+    def run(command, **kwargs):
+        captured["command"] = command
+        return subprocess.CompletedProcess(command, 0, b"", b"")
+    monkeypatch.setattr("app.services.documents.subprocess.run", run)
+    assert scan_private_file(tmp_path / "private-document") == "clean"
+    assert "--fdpass" in captured["command"]

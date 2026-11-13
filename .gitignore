@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+.pytest_cache/
+*.py[cod]
+.env
+.env.*
+!.env.example
+var/
+*.sqlite3*
+artifacts/
+release-output/
+node_modules/

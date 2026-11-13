@@ -1,0 +1,156 @@
+"""Calendar-month product benefits for explicitly linked Vivaion Student accounts."""
+from __future__ import annotations
+
+import calendar
+from datetime import datetime, timezone
+import uuid
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.db.models import (
+    Account, BenefitRule, CommercialEntitlement, ProfessionalProfile,
+    StudentAffiliation, StudentProductBenefit,
+)
+
+PRODUCT_TYPES = {"pos_graduacao", "formacao", "curso_livre"}
+BUNDLE_REFERENCE_PREFIX = "student-benefits:"
+
+
+def _utc(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
+def add_calendar_months(value: datetime, months: int) -> datetime:
+    """Add whole calendar months, clamping the day to the target month."""
+    value = _utc(value)
+    target = value.year * 12 + (value.month - 1) + months
+    year, month0 = divmod(target, 12)
+    month = month0 + 1
+    day = min(value.day, calendar.monthrange(year, month)[1])
+    return value.replace(year=year, month=month, day=day)
+
+
+def benefit_rule_for(session: Session, product_type: str) -> BenefitRule | None:
+    rules = session.scalars(
+        select(BenefitRule).where(
+            BenefitRule.provider == "vivaion_student",
+            BenefitRule.product_reference == product_type,
+            BenefitRule.benefit_type == "exemption",
+            BenefitRule.active.is_(True),
+        ).order_by(BenefitRule.version.desc())
+    ).all()
+    return rules[0] if rules else None
+
+
+def refresh_student_benefit_entitlement(session: Session, account_id: uuid.UUID,
+                                        *, now: datetime | None = None) -> datetime | None:
+    """Recompute one aggregate entitlement from idempotent active purchase rows."""
+    now = _utc(now or datetime.now(timezone.utc))
+    account = session.scalar(select(Account).where(Account.id == account_id).with_for_update())
+    if account is None:
+        return None
+    affiliation = session.get(StudentAffiliation, account_id)
+    profile = session.scalar(select(ProfessionalProfile).where(
+        ProfessionalProfile.account_id == account_id
+    ).with_for_update())
+    active_purchases = session.scalars(
+        select(StudentProductBenefit).where(
+            StudentProductBenefit.account_id == account_id,
+            StudentProductBenefit.provider == "vivaion_student",
+            StudentProductBenefit.status == "active",
+        ).order_by(StudentProductBenefit.purchased_at, StudentProductBenefit.benefit_months.desc(), StudentProductBenefit.source_reference).with_for_update()
+    ).all()
+
+    starts_at: datetime | None = None
+    expires_at: datetime | None = None
+    max_rule_version = 0
+    if affiliation is not None and affiliation.status == "active":
+        for purchase in active_purchases:
+            purchased_at = _utc(purchase.purchased_at)
+            base = purchased_at if expires_at is None else max(purchased_at, expires_at)
+            expires_at = add_calendar_months(base, purchase.benefit_months)
+            starts_at = purchased_at if starts_at is None else min(starts_at, purchased_at)
+            max_rule_version = max(max_rule_version, purchase.rule_version)
+
+    if profile is None:
+        return expires_at
+
+    reference = f"student-benefits:{account_id}"
+    entitlement = session.scalar(select(CommercialEntitlement).where(
+        CommercialEntitlement.professional_id == profile.id,
+        CommercialEntitlement.source == "student_link",
+        CommercialEntitlement.source_reference == reference,
+    ).with_for_update())
+    if expires_at is None or starts_at is None:
+        if entitlement is not None and entitlement.status == "exemption_active":
+            entitlement.status = "revoked"
+        return None
+
+    if entitlement is None:
+        entitlement = CommercialEntitlement(
+            id=uuid.uuid4(), professional_id=profile.id,
+            source="student_link", source_reference=reference,
+            status="exemption_active", starts_at=starts_at, expires_at=expires_at,
+            rule_version=max_rule_version,
+        )
+        session.add(entitlement)
+    else:
+        entitlement.status = "exemption_active"
+        entitlement.starts_at = starts_at
+        entitlement.expires_at = expires_at
+        entitlement.rule_version = max_rule_version
+    session.flush()
+    return expires_at
+
+
+def apply_student_product_event(session: Session, *, account_id: uuid.UUID,
+                                event_id: str, source_reference: str,
+                                product_type: str, purchased_at: datetime,
+                                changed_at: datetime, active: bool) -> str:
+    """Apply a grant/revocation from a trusted, opted-in Vivaion Student source."""
+    if product_type not in PRODUCT_TYPES:
+        raise ValueError("Unsupported Vivaion product type")
+    rule = benefit_rule_for(session, product_type)
+    if rule is None or rule.duration_months is None:
+        raise ValueError("No active calendar-month rule for product")
+    account = session.scalar(select(Account).where(Account.id == account_id).with_for_update())
+    affiliation = session.get(StudentAffiliation, account_id)
+    if account is None or affiliation is None or affiliation.status != "active":
+        return "ignored_no_active_student_link"
+
+    source_changed_at = _utc(changed_at)
+    purchased_at = _utc(purchased_at)
+    row = session.scalar(select(StudentProductBenefit).where(
+        StudentProductBenefit.provider == "vivaion_student",
+        StudentProductBenefit.source_reference == source_reference,
+    ).with_for_update())
+    if row is not None and row.account_id != account_id:
+        raise ValueError("Purchase reference belongs to another account")
+    if row is not None:
+        previous = _utc(row.source_changed_at)
+        if source_changed_at < previous:
+            return "ignored_stale_event"
+        if row.product_type != product_type:
+            raise ValueError("Purchase reference product type changed")
+        row.status = "active" if active else "revoked"
+        row.purchased_at = purchased_at
+        row.source_changed_at = source_changed_at
+        row.last_event_id = event_id
+        row.benefit_months = rule.duration_months
+        row.rule_version = rule.version
+    else:
+        row = StudentProductBenefit(
+            id=uuid.uuid4(), account_id=account_id, provider="vivaion_student",
+            source_reference=source_reference, product_type=product_type,
+            status="active" if active else "revoked", purchased_at=purchased_at,
+            source_changed_at=source_changed_at, last_event_id=event_id,
+            benefit_months=rule.duration_months, rule_version=rule.version,
+        )
+        session.add(row)
+        session.flush()
+    session.flush()
+    refresh_student_benefit_entitlement(session, account_id)
+    return "benefit_updated"

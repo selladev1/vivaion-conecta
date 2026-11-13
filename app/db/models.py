@@ -1,0 +1,316 @@
+"""SQLAlchemy schema for the Conecta product database (not the demo SQLite)."""
+from __future__ import annotations
+
+import uuid
+from datetime import datetime
+from typing import Any
+
+from sqlalchemy import (
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    ForeignKeyConstraint,
+    Index,
+    Integer,
+    JSON,
+    String,
+    UniqueConstraint,
+    Uuid,
+    func,
+)
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class Account(Base):
+    __tablename__ = "accounts"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    email_normalized: Mapped[str] = mapped_column(String(320), unique=True, nullable=False)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="pending_verification")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    identities: Mapped[list[ExternalIdentity]] = relationship(back_populates="account")
+    staff_membership: Mapped[StaffMembership | None] = relationship(back_populates="account", uselist=False)
+    professional: Mapped[ProfessionalProfile | None] = relationship(back_populates="account", uselist=False)
+
+    __table_args__ = (CheckConstraint("status IN ('pending_verification','active','blocked','closed')", name="ck_accounts_status"),)
+
+
+class AccountCredential(Base):
+    __tablename__ = "account_credentials"
+
+    account_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("accounts.id", ondelete="CASCADE"), primary_key=True)
+    password_hash: Mapped[str] = mapped_column(String(256), nullable=False)
+    changed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class EmailVerificationToken(Base):
+    __tablename__ = "email_verification_tokens"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    account_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("accounts.id", ondelete="CASCADE"), nullable=False)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (Index("ix_email_verification_account", "account_id", "expires_at"),)
+
+
+class PasswordSetupToken(Base):
+    __tablename__ = "password_setup_tokens"
+
+    account_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("accounts.id", ondelete="CASCADE"), primary_key=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (Index("ix_password_setup_expiry", "expires_at"),)
+
+
+class AccountSession(Base):
+    __tablename__ = "account_sessions"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    account_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("accounts.id", ondelete="CASCADE"), nullable=False)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    csrf_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (Index("ix_account_sessions_account", "account_id", "expires_at"),)
+
+
+class StaffMembership(Base):
+    __tablename__ = "staff_memberships"
+
+    account_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("accounts.id", ondelete="RESTRICT"), primary_key=True)
+    role: Mapped[str] = mapped_column(String(24), nullable=False)
+    active: Mapped[bool] = mapped_column(nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    account: Mapped[Account] = relationship(back_populates="staff_membership")
+    __table_args__ = (CheckConstraint("role IN ('reviewer','admin')", name="ck_staff_membership_role"),)
+
+
+class ExternalIdentity(Base):
+    __tablename__ = "external_identities"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    account_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("accounts.id", ondelete="CASCADE"), nullable=False)
+    issuer: Mapped[str] = mapped_column(String(500), nullable=False)
+    subject: Mapped[str] = mapped_column(String(500), nullable=False)
+    provider: Mapped[str] = mapped_column(String(40), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    account: Mapped[Account] = relationship(back_populates="identities")
+    __table_args__ = (UniqueConstraint("issuer", "subject", name="uq_external_identity_issuer_subject"),)
+
+
+class StudentAffiliation(Base):
+    __tablename__ = "student_affiliations"
+
+    account_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("accounts.id", ondelete="CASCADE"), primary_key=True)
+    issuer: Mapped[str] = mapped_column(String(500), nullable=False)
+    subject: Mapped[str] = mapped_column(String(500), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="active")
+    last_event_id: Mapped[str] = mapped_column(String(160), nullable=False)
+    source_changed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+    __table_args__ = (
+        UniqueConstraint("issuer", "subject", name="uq_student_affiliation_issuer_subject"),
+        CheckConstraint("status IN ('active','revoked')", name="ck_student_affiliation_status"),
+        Index("ix_student_affiliation_status", "status"),
+    )
+
+
+class ProfessionalProfile(Base):
+    __tablename__ = "professional_profiles"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    account_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("accounts.id", ondelete="RESTRICT"), unique=True, nullable=False)
+    profession_code: Mapped[str] = mapped_column(String(32), nullable=False)
+    professional_status: Mapped[str] = mapped_column(String(24), nullable=False, default="pending")
+    suspended: Mapped[bool] = mapped_column(nullable=False, default=False)
+    approved_version_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+    account: Mapped[Account] = relationship(back_populates="professional")
+    versions: Mapped[list[ProfileVersion]] = relationship(back_populates="professional", foreign_keys="ProfileVersion.professional_id")
+    entitlements: Mapped[list[CommercialEntitlement]] = relationship(back_populates="professional")
+
+    __table_args__ = (
+        ForeignKeyConstraint(["approved_version_id", "id"], ["profile_versions.id", "profile_versions.professional_id"], name="fk_professional_approved_version"),
+        CheckConstraint("professional_status IN ('pending','approved','rejected','suspended')", name="ck_professional_status"),
+        Index("ix_professional_publication", "professional_status", "suspended"),
+    )
+
+
+class ProfileVersion(Base):
+    __tablename__ = "profile_versions"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    professional_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("professional_profiles.id", ondelete="CASCADE"), nullable=False)
+    version_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    content: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="draft")
+    submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    professional: Mapped[ProfessionalProfile] = relationship(back_populates="versions", foreign_keys=[professional_id])
+    decision: Mapped[ReviewDecision | None] = relationship(back_populates="version", uselist=False)
+    documents: Mapped[list[ProfessionalDocument]] = relationship(back_populates="version")
+
+    __table_args__ = (
+        UniqueConstraint("professional_id", "version_number", name="uq_profile_version_number"),
+        UniqueConstraint("id", "professional_id", name="uq_profile_version_owner"),
+        CheckConstraint("version_number > 0", name="ck_profile_version_positive"),
+        CheckConstraint("status IN ('draft','pending_review','approved','rejected')", name="ck_profile_version_status"),
+    )
+
+
+class ReviewDecision(Base):
+    __tablename__ = "review_decisions"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    profile_version_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("profile_versions.id", ondelete="RESTRICT"), unique=True, nullable=False)
+    reviewer_account_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("accounts.id", ondelete="RESTRICT"), nullable=False)
+    reviewer_role: Mapped[str] = mapped_column(String(24), nullable=False)
+    decision: Mapped[str] = mapped_column(String(24), nullable=False)
+    reason: Mapped[str] = mapped_column(String(2000), nullable=False)
+    decided_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    version: Mapped[ProfileVersion] = relationship(back_populates="decision")
+    __table_args__ = (
+        CheckConstraint("reviewer_role IN ('reviewer','admin')", name="ck_review_human_role"),
+        CheckConstraint("decision IN ('approved','rejected','changes_requested')", name="ck_review_decision"),
+    )
+
+
+class ProfessionalDocument(Base):
+    __tablename__ = "professional_documents"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    profile_version_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("profile_versions.id", ondelete="RESTRICT"), nullable=False)
+    object_key: Mapped[str] = mapped_column(String(512), unique=True, nullable=False)
+    sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    media_type: Mapped[str] = mapped_column(String(120), nullable=False)
+    size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
+    scan_status: Mapped[str] = mapped_column(String(24), nullable=False, default="quarantined")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    version: Mapped[ProfileVersion] = relationship(back_populates="documents")
+    __table_args__ = (
+        CheckConstraint("size_bytes > 0", name="ck_document_size_positive"),
+        CheckConstraint("scan_status IN ('quarantined','clean','rejected')", name="ck_document_scan_status"),
+    )
+
+
+class CommercialEntitlement(Base):
+    __tablename__ = "commercial_entitlements"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    professional_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("professional_profiles.id", ondelete="RESTRICT"), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False)
+    source: Mapped[str] = mapped_column(String(32), nullable=False)
+    source_reference: Mapped[str | None] = mapped_column(String(160))
+    starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    rule_version: Mapped[int | None] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    professional: Mapped[ProfessionalProfile] = relationship(back_populates="entitlements")
+    __table_args__ = (
+        CheckConstraint("status IN ('subscription_active','exemption_active','payment_pending','expired','revoked')", name="ck_entitlement_status"),
+        CheckConstraint("source IN ('subscription','student_link','purchase','manual')", name="ck_entitlement_source"),
+        Index("ix_entitlement_active_window", "professional_id", "status", "starts_at", "expires_at"),
+    )
+
+
+class BenefitRule(Base):
+    __tablename__ = "benefit_rules"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    provider: Mapped[str] = mapped_column(String(40), nullable=False)
+    product_reference: Mapped[str] = mapped_column(String(160), nullable=False)
+    benefit_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    duration_days: Mapped[int | None] = mapped_column(Integer)
+    duration_months: Mapped[int | None] = mapped_column(Integer)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    active: Mapped[bool] = mapped_column(nullable=False, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        UniqueConstraint("provider", "product_reference", "version", name="uq_benefit_rule_version"),
+        CheckConstraint("benefit_type IN ('exemption','subscription_credit')", name="ck_benefit_type"),
+        CheckConstraint("duration_days IS NULL OR duration_days > 0", name="ck_benefit_duration"),
+        CheckConstraint("duration_months IS NULL OR duration_months > 0", name="ck_benefit_months"),
+        CheckConstraint("duration_days IS NULL OR duration_months IS NULL", name="ck_benefit_single_duration_unit"),
+        CheckConstraint("benefit_type <> 'exemption' OR duration_days IS NOT NULL OR duration_months IS NOT NULL", name="ck_exemption_duration_configured"),
+    )
+
+
+class ProviderEvent(Base):
+    __tablename__ = "provider_events"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    provider: Mapped[str] = mapped_column(String(40), nullable=False)
+    provider_event_id: Mapped[str] = mapped_column(String(160), nullable=False)
+    payload_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    normalized_data: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    processing_status: Mapped[str] = mapped_column(String(24), nullable=False, default="received")
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    processed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (
+        UniqueConstraint("provider", "provider_event_id", name="uq_provider_event"),
+        CheckConstraint("processing_status IN ('received','processed','ignored','failed')", name="ck_provider_event_status"),
+    )
+
+
+class AuditEvent(Base):
+    __tablename__ = "audit_events"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    actor_account_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("accounts.id", ondelete="RESTRICT"))
+    action: Mapped[str] = mapped_column(String(100), nullable=False)
+    target_type: Mapped[str] = mapped_column(String(80), nullable=False)
+    target_id: Mapped[str] = mapped_column(String(160), nullable=False)
+    details: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class StudentProductBenefit(Base):
+    __tablename__ = "student_product_benefits"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    account_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("accounts.id", ondelete="CASCADE"), nullable=False)
+    provider: Mapped[str] = mapped_column(String(40), nullable=False)
+    source_reference: Mapped[str] = mapped_column(String(64), nullable=False)
+    product_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    purchased_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    source_changed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    last_event_id: Mapped[str] = mapped_column(String(160), nullable=False)
+    benefit_months: Mapped[int] = mapped_column(Integer, nullable=False)
+    rule_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+    __table_args__ = (
+        UniqueConstraint("provider", "source_reference", name="uq_student_benefit_source"),
+        CheckConstraint("provider = 'vivaion_student'", name="ck_student_benefit_provider"),
+        CheckConstraint("product_type IN ('pos_graduacao','formacao','curso_livre')", name="ck_student_benefit_product_type"),
+        CheckConstraint("status IN ('active','revoked')", name="ck_student_benefit_status"),
+        CheckConstraint("benefit_months > 0", name="ck_student_benefit_months_positive"),
+        Index("ix_student_benefit_account_status", "account_id", "status", "purchased_at"),
+    )

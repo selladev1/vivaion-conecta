@@ -1,0 +1,19 @@
+# Candidate only. Install after DB, SMTP, Student webhook and both services pass preflight.
+# The existing HML demo vhost is not changed by this file.
+<VirtualHost *:443>
+    ServerName conecta-hml.vivaion.com.br
+    SSLEngine on
+    SSLCertificateFile /etc/letsencrypt/live/conecta-hml.vivaion.com.br/fullchain.pem
+    SSLCertificateKeyFile /etc/letsencrypt/live/conecta-hml.vivaion.com.br/privkey.pem
+    ProxyRequests Off
+    ProxyPreserveHost On
+    RequestHeader set X-Forwarded-Proto "https"
+    ProxyPass /api/v1/ http://127.0.0.1:8089/api/v1/ connectiontimeout=3 timeout=35
+    ProxyPassReverse /api/v1/ http://127.0.0.1:8089/api/v1/
+    ProxyPass / http://127.0.0.1:8087/ connectiontimeout=3 timeout=20
+    ProxyPassReverse / http://127.0.0.1:8087/
+    Header always set X-Robots-Tag "noindex, nofollow, noarchive"
+    LimitRequestBody 9437184
+    ErrorLog ${APACHE_LOG_DIR}/conecta-hml-product-error.log
+    CustomLog ${APACHE_LOG_DIR}/conecta-hml-product-access.log "%t %m %U %>s %D"
+</VirtualHost>

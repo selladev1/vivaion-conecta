@@ -1,0 +1,1037 @@
+"""Isolated product API. The existing demo app remains a separate application."""
+from collections import defaultdict, deque
+from datetime import datetime, timedelta, timezone
+import hashlib
+import hmac
+import json
+import os
+import secrets
+import uuid
+from email.utils import parseaddr
+import re
+import threading
+import time
+from typing import Protocol
+from urllib.parse import urlparse
+
+from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse
+from pathlib import Path
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+from sqlalchemy import select, and_, or_, func, text
+from sqlalchemy.engine import Engine
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+from starlette.middleware.base import BaseHTTPMiddleware
+
+from app.db.session import create_product_engine, create_session_factory
+from app.db.models import (
+    Account, AccountCredential, AuditEvent, CommercialEntitlement, ExternalIdentity, PasswordSetupToken,
+    ProfessionalDocument, ProfessionalProfile, ProfileVersion, ProviderEvent, StaffMembership,
+    StudentAffiliation, StudentProductBenefit,
+)
+from app.taxonomy import PROFESSIONS, AUDIENCES, TOPICS
+from app.search import search_catalog
+from app.services.profile_drafts import get_profile_draft, save_profile_draft
+from app.services.student_benefits import apply_student_product_event, refresh_student_benefit_entitlement
+from app.services.documents import MAX_DOCUMENT_BYTES, remove_private_document, store_private_document
+from app.services.professionals import decide_profile_version, submit_profile_version
+from app.services.auth import (
+    authenticate,
+    check_csrf,
+    create_pending_account,
+    create_session,
+    get_session,
+    hash_password,
+    verify_email,
+)
+
+
+class VerificationMailer(Protocol):
+    def send_verification(self, email: str, token: str) -> None: ...
+    def send_password_setup(self, email: str, token: str) -> None: ...
+
+
+class MailerUnavailable(RuntimeError):
+    pass
+
+
+class StrictModel(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class RegistrationInput(StrictModel):
+    email: str = Field(min_length=5, max_length=320)
+    password: str = Field(min_length=12, max_length=128)
+
+    @field_validator("email")
+    @classmethod
+    def valid_email_shape(cls, value: str) -> str:
+        value = value.strip()
+        parsed = parseaddr(value)[1]
+        if parsed != value or not re.fullmatch(r"[^@\s]{1,64}@[^@\s.]+(?:\.[^@\s.]+)+", value):
+            raise ValueError("Invalid email")
+        return value.casefold()
+
+
+class LoginInput(StrictModel):
+    email: str = Field(min_length=5, max_length=320)
+    password: str = Field(min_length=1, max_length=128)
+
+
+class VerifyInput(StrictModel):
+    token: str = Field(min_length=32, max_length=128)
+
+
+class SetPasswordInput(StrictModel):
+    token: str = Field(min_length=32, max_length=128)
+    password: str = Field(min_length=12, max_length=128)
+
+
+class ProfessionalDraftInput(StrictModel):
+    profession_code: str
+    display_name: str = Field(min_length=2, max_length=100)
+    headline: str = Field(min_length=8, max_length=160)
+    city: str = Field(min_length=2, max_length=100)
+    state: str = Field(min_length=2, max_length=2)
+    about: str = Field(min_length=20, max_length=1200)
+
+    @field_validator("profession_code")
+    @classmethod
+    def known_profession(cls, value: str) -> str:
+        if value not in PROFESSIONS:
+            raise ValueError("Unknown profession")
+        return value
+
+    @field_validator("display_name", "headline", "city", "state", "about")
+    @classmethod
+    def normalized_text(cls, value: str) -> str:
+        value = " ".join(value.split())
+        if not value:
+            raise ValueError("Value is required")
+        return value
+
+    @field_validator("state")
+    @classmethod
+    def state_code(cls, value: str) -> str:
+        value = value.upper()
+        if not re.fullmatch(r"[A-Z]{2}", value):
+            raise ValueError("Use the two-letter state code")
+        return value
+
+
+class ReviewDecisionInput(StrictModel):
+    professional_id: str
+    version_id: str
+    decision: str
+    reason: str = Field(min_length=5, max_length=2000)
+
+    @field_validator("professional_id", "version_id")
+    @classmethod
+    def uuid_fields(cls, value: str) -> str:
+        return str(uuid.UUID(value))
+
+
+class PublicSearchInput(StrictModel):
+    query: str = Field(default="", max_length=600)
+    profession: str = Field(default="", max_length=32)
+    city: str = Field(default="", max_length=120)
+    page: int = Field(default=1, ge=1, le=1000)
+    page_size: int = Field(default=12, ge=1, le=24)
+
+    @field_validator("profession")
+    @classmethod
+    def known_profession_or_empty(cls, value: str) -> str:
+        if value and value not in PROFESSIONS:
+            raise ValueError("Unknown profession")
+        return value
+
+
+class RequestLimiter:
+    """Small development guard; production requires a shared rate limiter."""
+    def __init__(self, max_clients: int = 2048):
+        self.max_clients = max_clients
+        self.events: dict[tuple[str, str], deque[float]] = defaultdict(deque)
+        self.lock = threading.Lock()
+
+    def allow(self, client: str, route: str, limit: int) -> bool:
+        now = time.monotonic()
+        key = (client, route)
+        with self.lock:
+            if key not in self.events and len(self.events) >= self.max_clients:
+                for old_key in [k for k, values in self.events.items()
+                                if not values or values[-1] <= now - 60]:
+                    self.events.pop(old_key, None)
+                if len(self.events) >= self.max_clients:
+                    return False
+            bucket = self.events[key]
+            while bucket and bucket[0] <= now - 60:
+                bucket.popleft()
+            if len(bucket) >= limit:
+                return False
+            bucket.append(now)
+            return True
+
+
+class ProductRequestGuard(BaseHTTPMiddleware):
+    def __init__(self, app, *, origins: set[str], limiter: RequestLimiter, secure: bool):
+        super().__init__(app)
+        self.origins = origins
+        self.limiter = limiter
+        self.secure = secure
+
+    async def dispatch(self, request: Request, call_next):
+        if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
+            signed_student_event = request.method == "POST" and request.url.path == "/api/v1/integrations/vivaion/events"
+            document_upload = request.method == "POST" and request.url.path == "/api/v1/professionals/documents"
+            if not signed_student_event and request.headers.get("origin") not in self.origins:
+                return JSONResponse({"detail": "Origem não autorizada"}, 403, headers={"Cache-Control": "no-store"})
+            if not signed_student_event and request.headers.get("x-conecta-request") != "product":
+                return JSONResponse({"detail": "Cabeçalho de requisição ausente"}, 403)
+            content_type = request.headers.get("content-type", "").split(";")[0].strip().lower()
+            if document_upload:
+                if content_type != "application/octet-stream":
+                    return JSONResponse({"detail": "Envie o documento como application/octet-stream"}, 415)
+                max_body_size = MAX_DOCUMENT_BYTES
+            else:
+                if content_type != "application/json":
+                    return JSONResponse({"detail": "Use application/json"}, 415)
+                max_body_size = 16384
+            size = 0
+            chunks = []
+            async for chunk in request.stream():
+                size += len(chunk)
+                if size > max_body_size:
+                    return JSONResponse({"detail": "Corpo muito grande"}, 413)
+                chunks.append(chunk)
+            request._body = b"".join(chunks)
+
+        if request.url.path.startswith("/api/v1/"):
+            client = request.client.host if request.client else "unknown"
+            route = request.url.path.rsplit("/", 1)[-1]
+            limits = {"register": 5, "login": 10, "verify-email": 10, "set-password": 5, "events": 60, "draft": 30, "logout": 30, "search": 60, "documents": 8, "submit": 5, "decision": 30}
+            if request.method in {"POST", "PUT"} and route in limits and not self.limiter.allow(client, route, limits[route]):
+                return JSONResponse({"detail": "Muitas tentativas. Tente novamente em um minuto."}, 429,
+                                    headers={"Retry-After": "60", "Cache-Control": "no-store"})
+
+        response = await call_next(request)
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Content-Security-Policy"] = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'"
+        if request.url.path.startswith("/api/"):
+            response.headers["X-Robots-Tag"] = "noindex, nofollow, noarchive"
+        if self.secure:
+            response.headers["Strict-Transport-Security"] = "max-age=31536000"
+        return response
+
+
+def _origins(values: set[str] | list[str] | tuple[str, ...] | None) -> set[str]:
+    if values is None:
+        values = [v.strip() for v in os.getenv("APP_ORIGINS", "").split(",") if v.strip()]
+    normalized = {v.rstrip("/") for v in values}
+    if not normalized or any(
+        urlparse(v).scheme not in {"http", "https"} or not urlparse(v).netloc or
+        urlparse(v).path not in {"", "/"} or urlparse(v).query or urlparse(v).fragment
+        for v in normalized
+    ):
+        raise RuntimeError("Product API requires exact APP_ORIGINS")
+    return normalized
+
+
+def create_product_app(*, engine: Engine | None = None, mailer: VerificationMailer | None = None,
+                       allowed_origins: set[str] | list[str] | tuple[str, ...] | None = None,
+                       environment: str | None = None, secure_cookies: bool | None = None) -> FastAPI:
+    """Create the product API; migrations are operator-run and tables are never auto-created."""
+    import os
+    env = environment or os.getenv("APP_ENV", "development")
+    if env not in {"development", "test", "staging"}:
+        raise RuntimeError("Product API is not approved for production deployment yet")
+    secure = secure_cookies if secure_cookies is not None else env == "staging"
+    if env == "staging" and not secure:
+        raise RuntimeError("Staging requires Secure cookies")
+    origins = _origins(allowed_origins)
+    if env == "staging" and any(urlparse(origin).scheme != "https" for origin in origins):
+        raise RuntimeError("Staging origins must use HTTPS")
+    if env == "staging" and mailer is None:
+        raise RuntimeError("Staging requires a configured email delivery adapter")
+    product_engine = engine or create_product_engine()
+    session_factory = create_session_factory(product_engine)
+
+    app = FastAPI(title="Vivaion Conecta Product API", docs_url=None, redoc_url=None, openapi_url=None)
+    app.state.engine = product_engine
+    app.state.session_factory = session_factory
+    app.state.mailer = mailer
+    app.state.secure_cookies = secure
+    app.state.limiter = RequestLimiter()
+    app.add_middleware(ProductRequestGuard, origins=origins, limiter=app.state.limiter, secure=secure)
+
+    @app.get("/api/v1/healthz", include_in_schema=False)
+    def healthz():
+        try:
+            with product_engine.connect() as connection:
+                connection.execute(text("SELECT 1"))
+        except Exception:
+            return JSONResponse({"status": "unavailable"}, status_code=503, headers={"Cache-Control": "no-store"})
+        return {"status": "ok"}
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(_request, _exc):
+        return JSONResponse({"detail": "Confira os campos enviados."}, 422, headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/v1/public/catalog")
+    def public_catalog():
+        now = datetime.now(timezone.utc)
+        active_entitlement = select(CommercialEntitlement.id).where(
+            CommercialEntitlement.professional_id == ProfessionalProfile.id,
+            CommercialEntitlement.status.in_(["subscription_active", "exemption_active"]),
+            CommercialEntitlement.starts_at <= now,
+            or_(CommercialEntitlement.expires_at.is_(None), CommercialEntitlement.expires_at > now),
+        ).exists()
+        stmt = select(ProfileVersion.content).join(
+            ProfessionalProfile,
+            and_(ProfessionalProfile.approved_version_id == ProfileVersion.id,
+                 ProfessionalProfile.id == ProfileVersion.professional_id),
+        ).join(Account, Account.id == ProfessionalProfile.account_id).where(
+            ProfessionalProfile.professional_status == "approved",
+            ProfessionalProfile.suspended.is_(False),
+            Account.status == "active",
+            ProfileVersion.status == "approved",
+            active_entitlement,
+        )
+        with session_factory() as db:
+            rows = db.scalars(stmt.limit(5001)).all()
+        if len(rows) > 5000:
+            raise HTTPException(503, "Catálogo temporariamente indisponível")
+        cities = sorted({
+            f"{row.get('city', '').strip()} / {row.get('state', '').strip().upper()}"
+            for row in rows if isinstance(row, dict) and row.get("city") and row.get("state")
+        })
+        return {"professions": PROFESSIONS, "audiences": AUDIENCES, "cities": cities}
+
+    @app.post("/api/v1/public/search")
+    def public_search(data: PublicSearchInput):
+        now = datetime.now(timezone.utc)
+        active_entitlement = select(CommercialEntitlement.id).where(
+            CommercialEntitlement.professional_id == ProfessionalProfile.id,
+            CommercialEntitlement.status.in_(["subscription_active", "exemption_active"]),
+            CommercialEntitlement.starts_at <= now,
+            or_(CommercialEntitlement.expires_at.is_(None), CommercialEntitlement.expires_at > now),
+        ).exists()
+        student_eligible = select(CommercialEntitlement.id).where(
+            CommercialEntitlement.professional_id == ProfessionalProfile.id,
+            CommercialEntitlement.source == "student_link",
+            CommercialEntitlement.status == "exemption_active",
+            CommercialEntitlement.starts_at <= now,
+            or_(CommercialEntitlement.expires_at.is_(None), CommercialEntitlement.expires_at > now),
+        ).exists()
+        stmt = select(ProfessionalProfile, ProfileVersion, StudentAffiliation, student_eligible).join(
+            ProfileVersion,
+            and_(ProfessionalProfile.approved_version_id == ProfileVersion.id,
+                 ProfessionalProfile.id == ProfileVersion.professional_id),
+        ).join(Account, Account.id == ProfessionalProfile.account_id).outerjoin(
+            StudentAffiliation,
+            and_(StudentAffiliation.account_id == Account.id, StudentAffiliation.status == "active"),
+        ).where(
+            ProfessionalProfile.professional_status == "approved",
+            ProfessionalProfile.suspended.is_(False),
+            Account.status == "active",
+            ProfileVersion.status == "approved",
+            active_entitlement,
+        ).order_by(ProfessionalProfile.id).limit(5001)
+        with session_factory() as db:
+            rows = db.execute(stmt).all()
+        if len(rows) > 5000:
+            raise HTTPException(503, "Busca temporariamente indisponível")
+
+        profiles = []
+        for professional, version, affiliation, has_student_entitlement in rows:
+            content = version.content if isinstance(version.content, dict) else {}
+            profiles.append({
+                "id": str(professional.id),
+                "name": str(content.get("display_name", ""))[:100],
+                "profession": professional.profession_code,
+                "headline": str(content.get("headline", ""))[:160],
+                "bio": str(content.get("about", ""))[:1200],
+                "city": str(content.get("city", ""))[:100],
+                "state": str(content.get("state", ""))[:2].upper(),
+                "modes": [v for v in content.get("modes", []) if v in {"online", "presencial", "hibrido"}] if isinstance(content.get("modes", []), list) else [],
+                "audiences": [v for v in content.get("audiences", []) if v in AUDIENCES] if isinstance(content.get("audiences", []), list) else [],
+                "topics": [v for v in content.get("topics", []) if v in TOPICS] if isinstance(content.get("topics", []), list) else [],
+                "accepting": bool(content.get("accepting", False)),
+                "is_vivaion_student": bool(affiliation and has_student_entitlement),
+            })
+        return search_catalog(
+            profiles, query=data.query, profession=data.profession,
+            city=data.city, page=data.page, page_size=data.page_size,
+        )
+
+    @app.post("/api/v1/integrations/vivaion/events", status_code=202)
+    async def receive_vivaion_event(request: Request):
+        secret = os.getenv("VIVAION_WEBHOOK_SECRET", "")
+        if len(secret) < 32:
+            raise HTTPException(503, "Integração temporariamente indisponível")
+        raw_body = await request.body()
+        timestamp_text = request.headers.get("x-vivaion-timestamp", "")
+        signature_header = request.headers.get("x-vivaion-signature", "")
+        try:
+            timestamp = int(timestamp_text)
+        except ValueError:
+            raise HTTPException(401, "Assinatura inválida") from None
+        if abs(int(time.time()) - timestamp) > 300:
+            raise HTTPException(401, "Assinatura expirada")
+        expected = hmac.new(secret.encode(), timestamp_text.encode() + b"." + raw_body, hashlib.sha256).hexdigest()
+        if not signature_header.startswith("v1=") or len(signature_header) != 67:
+            raise HTTPException(401, "Assinatura inválida")
+        supplied = signature_header[3:]
+        if not hmac.compare_digest(expected, supplied):
+            raise HTTPException(401, "Assinatura inválida")
+        try:
+            event = json.loads(raw_body)
+            event_id = str(uuid.UUID(str(event["event_id"])))
+            event_type = event["event_type"]
+            issuer = event["issuer"]
+            subject = str(uuid.UUID(str(event["subject"])))
+        except (ValueError, TypeError, KeyError, json.JSONDecodeError):
+            raise HTTPException(422, "Evento inválido") from None
+        if not isinstance(event_type, str):
+            raise HTTPException(422, "Tipo de evento inválido")
+        expected_issuer = os.getenv("VIVAION_STUDENT_ISSUER", "https://student.vivaion.com.br").strip()
+        if issuer != expected_issuer:
+            raise HTTPException(401, "Emissor inválido")
+        if event_type == "student.conecta.opted_in":
+            allowed = {"event_id", "event_type", "issuer", "subject", "email", "email_verified", "consent_version", "consented_at"}
+            email = str(event.get("email", "")).strip().casefold()
+            try:
+                source_changed_at = datetime.fromisoformat(str(event.get("consented_at", "")).replace("Z", "+00:00"))
+            except ValueError:
+                raise HTTPException(422, "Evento de adesão inválido") from None
+            if (set(event) != allowed or event.get("email_verified") is not True
+                    or not re.fullmatch(r"[^@\s]{1,64}@[^@\s.]+(?:\.[^@\s.]+)+", email)
+                    or not isinstance(event.get("consent_version"), str)
+                    or not event["consent_version"] or len(event["consent_version"]) > 64
+                    or source_changed_at.tzinfo is None):
+                raise HTTPException(422, "Evento de adesão inválido")
+            source_changed_at = source_changed_at.astimezone(timezone.utc)
+        elif event_type in {"student.conecta.product_granted", "student.conecta.product_revoked"}:
+            allowed = {"event_id", "event_type", "issuer", "subject", "source_reference", "product_type", "purchased_at", "changed_at"}
+            source_reference = str(event.get("source_reference", ""))
+            product_type = event.get("product_type")
+            try:
+                purchased_at = datetime.fromisoformat(str(event.get("purchased_at", "")).replace("Z", "+00:00"))
+                source_changed_at = datetime.fromisoformat(str(event.get("changed_at", "")).replace("Z", "+00:00"))
+            except ValueError:
+                raise HTTPException(422, "Evento de produto inválido") from None
+            if (set(event) != allowed
+                    or not re.fullmatch(r"[a-f0-9]{64}", source_reference)
+                    or not isinstance(product_type, str)
+                    or product_type not in {"pos_graduacao", "formacao", "curso_livre"}
+                    or purchased_at.tzinfo is None or source_changed_at.tzinfo is None):
+                raise HTTPException(422, "Evento de produto inválido")
+            purchased_at = purchased_at.astimezone(timezone.utc)
+            source_changed_at = source_changed_at.astimezone(timezone.utc)
+            email = None
+        elif event_type == "student.conecta.revoked":
+            if set(event) != {"event_id", "event_type", "issuer", "subject", "revoked_at"}:
+                raise HTTPException(422, "Evento de revogação inválido")
+            try:
+                source_changed_at = datetime.fromisoformat(str(event["revoked_at"]).replace("Z", "+00:00"))
+            except ValueError:
+                raise HTTPException(422, "Evento de revogação inválido") from None
+            if source_changed_at.tzinfo is None:
+                raise HTTPException(422, "Evento de revogação inválido")
+            source_changed_at = source_changed_at.astimezone(timezone.utc)
+            email = None
+        else:
+            raise HTTPException(422, "Tipo de evento inválido")
+
+        digest = hashlib.sha256(raw_body).hexdigest()
+        raw_setup_token = None
+        setup_email = None
+        outcome = "accepted"
+        with session_factory() as db, db.begin():
+            stored = db.scalar(select(ProviderEvent).where(
+                ProviderEvent.provider == "vivaion_student",
+                ProviderEvent.provider_event_id == event_id,
+            ).with_for_update())
+            duplicate = stored is not None
+            if stored is not None and not hmac.compare_digest(stored.payload_sha256, digest):
+                raise HTTPException(409, "Identificador de evento reutilizado")
+            if stored is None:
+                stored = ProviderEvent(
+                    id=uuid.uuid4(), provider="vivaion_student", provider_event_id=event_id,
+                    payload_sha256=digest,
+                    normalized_data={"event_type": event_type, "issuer": issuer, "subject": subject},
+                    processing_status="received",
+                )
+                db.add(stored)
+                db.flush()
+
+            identity = db.scalar(select(ExternalIdentity).where(
+                ExternalIdentity.issuer == issuer,
+                ExternalIdentity.subject == subject,
+            ).with_for_update())
+            if event_type == "student.conecta.revoked":
+                if identity is not None:
+                    affiliation = db.get(StudentAffiliation, identity.account_id)
+                    previous_change = affiliation.source_changed_at if affiliation is not None else None
+                    if previous_change is not None and previous_change.tzinfo is None:
+                        previous_change = previous_change.replace(tzinfo=timezone.utc)
+                    if affiliation is not None and (previous_change is None or source_changed_at >= previous_change):
+                        affiliation.status = "revoked"
+                        affiliation.last_event_id = event_id
+                        affiliation.source_changed_at = source_changed_at
+                    if affiliation is not None and affiliation.status == "revoked":
+                        db.query(StudentProductBenefit).filter(
+                            StudentProductBenefit.account_id == identity.account_id,
+                            StudentProductBenefit.status == "active",
+                        ).update({
+                            StudentProductBenefit.status: "revoked",
+                            StudentProductBenefit.source_changed_at: source_changed_at,
+                            StudentProductBenefit.last_event_id: event_id,
+                        }, synchronize_session=False)
+                        refresh_student_benefit_entitlement(db, identity.account_id)
+                        db.query(CommercialEntitlement).filter(
+                            CommercialEntitlement.professional_id.in_(
+                                select(ProfessionalProfile.id).where(ProfessionalProfile.account_id == identity.account_id)
+                            ),
+                            CommercialEntitlement.source == "student_link",
+                            CommercialEntitlement.status == "exemption_active",
+                        ).update({CommercialEntitlement.status: "revoked"}, synchronize_session=False)
+                stored.processing_status = "processed"
+                stored.processed_at = datetime.now(timezone.utc)
+            elif event_type in {"student.conecta.product_granted", "student.conecta.product_revoked"}:
+                account = db.get(Account, identity.account_id) if identity is not None else None
+                affiliation = db.get(StudentAffiliation, identity.account_id) if identity is not None else None
+                if account is None or affiliation is None or affiliation.status != "active":
+                    stored.processing_status = "ignored"
+                    stored.normalized_data = {**stored.normalized_data, "reason": "no_active_student_link"}
+                    outcome = "ignored_no_active_student_link"
+                else:
+                    try:
+                        outcome = apply_student_product_event(
+                            db, account_id=account.id, event_id=event_id,
+                            source_reference=source_reference, product_type=product_type,
+                            purchased_at=purchased_at, changed_at=source_changed_at,
+                            active=event_type == "student.conecta.product_granted",
+                        )
+                    except ValueError:
+                        raise HTTPException(422, "Evento de produto inválido") from None
+                    stored.processing_status = "ignored" if outcome.startswith("ignored") else "processed"
+                stored.processed_at = datetime.now(timezone.utc)
+            else:
+                account = db.get(Account, identity.account_id) if identity is not None else None
+                if account is None:
+                    account = db.scalar(select(Account).where(Account.email_normalized == email).with_for_update())
+                    if account is not None:
+                        stored.processing_status = "ignored"
+                        stored.normalized_data = {**stored.normalized_data, "reason": "existing_account_requires_explicit_link"}
+                        stored.processed_at = datetime.now(timezone.utc)
+                        outcome = "manual_link_required"
+                        account = None
+                    else:
+                        account = Account(id=uuid.uuid4(), email_normalized=email, status="pending_verification")
+                        db.add(account)
+                        db.flush()
+                        db.add(ExternalIdentity(
+                            id=uuid.uuid4(), account_id=account.id, issuer=issuer,
+                            subject=subject, provider="vivaion_student",
+                        ))
+                if account is not None:
+                    affiliation = db.get(StudentAffiliation, account.id)
+                    if affiliation is None:
+                        affiliation = StudentAffiliation(
+                            account_id=account.id, issuer=issuer, subject=subject,
+                            status="active", last_event_id=event_id,
+                            source_changed_at=source_changed_at,
+                        )
+                        db.add(affiliation)
+                    else:
+                        previous_change = affiliation.source_changed_at
+                        if previous_change.tzinfo is None:
+                            previous_change = previous_change.replace(tzinfo=timezone.utc)
+                        if source_changed_at >= previous_change:
+                            affiliation.status = "active"
+                            affiliation.last_event_id = event_id
+                            affiliation.source_changed_at = source_changed_at
+                    stored.processing_status = "processed"
+                    stored.processed_at = datetime.now(timezone.utc)
+                    credential = db.get(AccountCredential, account.id)
+                    if account.status == "pending_verification" and credential is None and affiliation.status == "active":
+                        raw_setup_token = secrets.token_urlsafe(32)
+                        setup_hash = hashlib.sha256(raw_setup_token.encode()).hexdigest()
+                        expires = datetime.now(timezone.utc) + timedelta(hours=24)
+                        db.merge(PasswordSetupToken(
+                            account_id=account.id, token_hash=setup_hash,
+                            expires_at=expires, consumed_at=None,
+                        ))
+                        setup_email = account.email_normalized
+            if duplicate and stored.processing_status == "ignored":
+                outcome = "manual_link_required"
+
+        if raw_setup_token is not None:
+            sender = getattr(app.state.mailer, "send_password_setup", None)
+            if not callable(sender):
+                raise HTTPException(503, "Envio de convite indisponível")
+            try:
+                sender(setup_email, raw_setup_token)
+            except Exception:
+                raise HTTPException(503, "Envio de convite indisponível") from None
+        return {"accepted": True, "outcome": outcome}
+
+    @app.post("/api/v1/auth/set-password")
+    def set_password(data: SetPasswordInput):
+        token_hash = hashlib.sha256(data.token.encode()).hexdigest()
+        now = datetime.now(timezone.utc)
+        with session_factory() as db, db.begin():
+            token = db.scalar(select(PasswordSetupToken).where(
+                PasswordSetupToken.token_hash == token_hash,
+            ).with_for_update())
+            expires_at = token.expires_at if token is not None else None
+            if expires_at is not None and expires_at.tzinfo is None:
+                expires_at = expires_at.replace(tzinfo=timezone.utc)
+            if token is None or token.consumed_at is not None or expires_at <= now:
+                raise HTTPException(400, "Link inválido ou expirado")
+            account = db.scalar(select(Account).where(Account.id == token.account_id).with_for_update())
+            if account is None or account.status != "pending_verification" or db.get(AccountCredential, account.id) is not None:
+                raise HTTPException(400, "Link inválido ou expirado")
+            affiliation = db.get(StudentAffiliation, account.id)
+            if affiliation is None or affiliation.status != "active":
+                raise HTTPException(400, "Vínculo Vivaion inativo")
+            db.add(AccountCredential(account_id=account.id, password_hash=hash_password(data.password)))
+            account.status = "active"
+            token.consumed_at = now
+        return {"ok": True, "message": "Senha definida. Agora entre na sua conta Conecta."}
+
+    @app.post("/api/v1/auth/register", status_code=202)
+    def register(data: RegistrationInput):
+        if app.state.mailer is None:
+            raise HTTPException(503, "Cadastro temporariamente indisponível")
+        try:
+            with session_factory() as db, db.begin():
+                account, token = create_pending_account(db, data.email, data.password)
+                try:
+                    app.state.mailer.send_verification(account.email_normalized, token)
+                except Exception:
+                    raise MailerUnavailable from None
+        except IntegrityError:
+            # Keep the response indistinguishable for an already registered address.
+            pass
+        except MailerUnavailable:
+            raise HTTPException(503, "Não foi possível enviar a confirmação") from None
+        return {"message": "Se o endereço puder ser cadastrado, enviaremos instruções de confirmação."}
+
+    @app.post("/api/v1/auth/verify-email")
+    def confirm_email(data: VerifyInput):
+        with session_factory() as db, db.begin():
+            verified = verify_email(db, data.token)
+        if not verified:
+            raise HTTPException(400, "Link de confirmação inválido ou expirado")
+        return {"ok": True, "message": "E-mail confirmado. Entre para continuar."}
+
+    @app.post("/api/v1/auth/login")
+    def login(data: LoginInput, response: Response):
+        with session_factory() as db, db.begin():
+            account = authenticate(db, data.email, data.password)
+            if account is None:
+                raise HTTPException(401, "E-mail ou senha inválidos")
+            raw_session, raw_csrf, _row = create_session(db, account.id)
+            account_id = str(account.id)
+        response.set_cookie(
+            "conecta_session", raw_session, max_age=12 * 60 * 60,
+            httponly=True, secure=secure, samesite="lax", path="/",
+        )
+        response.set_cookie(
+            "conecta_csrf", raw_csrf, max_age=12 * 60 * 60,
+            httponly=False, secure=secure, samesite="lax", path="/",
+        )
+        return {"account_id": account_id}
+
+    @app.get("/api/v1/auth/me")
+    def me(request: Request):
+        raw_session = request.cookies.get("conecta_session", "")
+        with session_factory() as db:
+            result = get_session(db, raw_session) if raw_session else None
+            if result is None:
+                raise HTTPException(401, "Autenticação necessária")
+            _session_row, account = result
+            return {"account_id": str(account.id), "email": account.email_normalized}
+
+    @app.get("/api/v1/professionals/draft")
+    def read_professional_draft(request: Request):
+        raw_session = request.cookies.get("conecta_session", "")
+        with session_factory() as db:
+            result = get_session(db, raw_session) if raw_session else None
+            if result is None:
+                raise HTTPException(401, "Autenticação necessária")
+            _session_row, account = result
+            draft = get_profile_draft(db, account.id)
+            if draft is None:
+                raise HTTPException(404, "Rascunho ainda não iniciado")
+            return draft
+
+    @app.put("/api/v1/professionals/draft")
+    def write_professional_draft(data: ProfessionalDraftInput, request: Request):
+        raw_session = request.cookies.get("conecta_session", "")
+        csrf_cookie = request.cookies.get("conecta_csrf", "")
+        csrf_header = request.headers.get("x-csrf-token", "")
+        with session_factory() as db, db.begin():
+            result = get_session(db, raw_session) if raw_session else None
+            if result is None:
+                raise HTTPException(401, "Autenticação necessária")
+            session_row, account = result
+            if not check_csrf(session_row, csrf_cookie, csrf_header):
+                raise HTTPException(403, "Token CSRF inválido")
+            try:
+                return save_profile_draft(db, account.id, data.model_dump())
+            except LookupError:
+                raise HTTPException(409, "A conta não pode iniciar um rascunho") from None
+            except ValueError as exc:
+                raise HTTPException(409, str(exc)) from None
+
+    @app.get("/api/v1/professionals/status")
+    def professional_status(request: Request):
+        raw_session = request.cookies.get("conecta_session", "")
+        with session_factory() as db:
+            result = get_session(db, raw_session) if raw_session else None
+            if result is None:
+                raise HTTPException(401, "Autenticação necessária")
+            _session_row, account = result
+            profile = db.scalar(select(ProfessionalProfile).where(
+                ProfessionalProfile.account_id == account.id
+            ))
+            if profile is None:
+                return {"professional_status": "not_started", "commercial_status": "unconfigured", "versions": []}
+            versions = db.execute(
+                select(ProfileVersion.id, ProfileVersion.version_number, ProfileVersion.status,
+                       ProfileVersion.submitted_at)
+                .where(ProfileVersion.professional_id == profile.id)
+                .order_by(ProfileVersion.version_number.desc())
+                .limit(100)
+            ).all()
+            version_items = []
+            for row in versions:
+                documents = db.execute(
+                    select(ProfessionalDocument.id, ProfessionalDocument.scan_status,
+                           ProfessionalDocument.media_type, ProfessionalDocument.size_bytes)
+                    .where(ProfessionalDocument.profile_version_id == row.id)
+                    .order_by(ProfessionalDocument.created_at, ProfessionalDocument.id)
+                ).all()
+                version_items.append({
+                    "version_id": str(row.id), "version_number": row.version_number,
+                    "status": row.status, "submitted_at": row.submitted_at.isoformat() if row.submitted_at else None,
+                    "documents": [{
+                        "document_id": str(doc.id), "scan_status": doc.scan_status,
+                        "media_type": doc.media_type, "size_bytes": doc.size_bytes,
+                    } for doc in documents],
+                })
+            entitlement = db.scalar(select(CommercialEntitlement).where(
+                CommercialEntitlement.professional_id == profile.id,
+                CommercialEntitlement.status.in_(["subscription_active", "exemption_active", "payment_pending"]),
+            ).order_by(CommercialEntitlement.created_at.desc()).limit(1))
+            return {
+                "professional_id": str(profile.id),
+                "professional_status": profile.professional_status,
+                "suspended": profile.suspended,
+                "commercial_status": entitlement.status if entitlement else "unconfigured",
+                "commercial_expires_at": entitlement.expires_at.isoformat() if entitlement and entitlement.expires_at else None,
+                "versions": version_items,
+            }
+
+    @app.post("/api/v1/professionals/documents", status_code=202)
+    async def upload_professional_document(request: Request):
+        raw_session = request.cookies.get("conecta_session", "")
+        csrf_cookie = request.cookies.get("conecta_csrf", "")
+        csrf_header = request.headers.get("x-csrf-token", "")
+        try:
+            version_id = uuid.UUID(request.query_params.get("version_id", ""))
+        except ValueError:
+            raise HTTPException(422, "Versão de perfil inválida") from None
+        data = await request.body()
+        if not data or len(data) > MAX_DOCUMENT_BYTES:
+            raise HTTPException(413, "Documento vazio ou acima do limite de 8 MB")
+        storage_root = os.getenv("CONECTA_DOCUMENT_STORAGE", "/var/lib/vivaion-conecta/private-documents")
+        with session_factory() as db, db.begin():
+            result = get_session(db, raw_session) if raw_session else None
+            if result is None:
+                raise HTTPException(401, "Autenticação necessária")
+            session_row, account = result
+            if not check_csrf(session_row, csrf_cookie, csrf_header):
+                raise HTTPException(403, "Token CSRF inválido")
+            owned_version = db.scalar(
+                select(ProfileVersion).join(
+                    ProfessionalProfile, ProfileVersion.professional_id == ProfessionalProfile.id
+                ).where(
+                    ProfileVersion.id == version_id,
+                    ProfileVersion.status == "draft",
+                    ProfessionalProfile.account_id == account.id,
+                ).with_for_update()
+            )
+            if owned_version is None:
+                raise HTTPException(404, "Rascunho não encontrado")
+            try:
+                stored = store_private_document(data, storage_root=storage_root)
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from None
+            document = ProfessionalDocument(
+                id=uuid.uuid4(), profile_version_id=owned_version.id,
+                object_key=str(stored["object_key"]), sha256=str(stored["sha256"]),
+                media_type=str(stored["media_type"]), size_bytes=int(stored["size_bytes"]),
+                scan_status=str(stored["scan_status"]),
+            )
+            db.add(document)
+            db.add(AuditEvent(
+                id=uuid.uuid4(), actor_account_id=account.id,
+                action="professional.document_uploaded", target_type="professional_document",
+                target_id=str(document.id), details={
+                    "media_type": document.media_type, "size_bytes": document.size_bytes,
+                    "scan_status": document.scan_status,
+                },
+            ))
+            try:
+                db.flush()
+            except BaseException:
+                remove_private_document(storage_root, str(stored["object_key"]))
+                raise
+            response = {
+                "document_id": str(document.id), "scan_status": document.scan_status,
+                "message": "Documento recebido em quarentena; ele não pode ser avaliado até a verificação antivírus."
+                    if document.scan_status == "quarantined" else "Documento recebido e verificado.",
+            }
+        return response
+
+    @app.delete("/api/v1/professionals/documents/{document_id}")
+    def delete_professional_document(document_id: str, request: Request):
+        raw_session = request.cookies.get("conecta_session", "")
+        csrf_cookie = request.cookies.get("conecta_csrf", "")
+        csrf_header = request.headers.get("x-csrf-token", "")
+        try:
+            parsed_document_id = uuid.UUID(document_id)
+        except ValueError:
+            raise HTTPException(404, "Documento não encontrado") from None
+        object_key = None
+        with session_factory() as db, db.begin():
+            result = get_session(db, raw_session) if raw_session else None
+            if result is None:
+                raise HTTPException(401, "Autenticação necessária")
+            session_row, account = result
+            if not check_csrf(session_row, csrf_cookie, csrf_header):
+                raise HTTPException(403, "Token CSRF inválido")
+            document = db.scalar(
+                select(ProfessionalDocument).join(
+                    ProfileVersion, ProfessionalDocument.profile_version_id == ProfileVersion.id
+                ).join(
+                    ProfessionalProfile, ProfileVersion.professional_id == ProfessionalProfile.id
+                ).where(
+                    ProfessionalDocument.id == parsed_document_id,
+                    ProfileVersion.status == "draft",
+                    ProfessionalProfile.account_id == account.id,
+                ).with_for_update()
+            )
+            if document is None:
+                raise HTTPException(404, "Documento de rascunho não encontrado")
+            object_key = document.object_key
+            db.delete(document)
+            db.add(AuditEvent(
+                id=uuid.uuid4(), actor_account_id=account.id,
+                action="professional.document_deleted", target_type="professional_document",
+                target_id=str(parsed_document_id), details={},
+            ))
+        if object_key:
+            remove_private_document(
+                os.getenv("CONECTA_DOCUMENT_STORAGE", "/var/lib/vivaion-conecta/private-documents"),
+                object_key,
+            )
+        return {"ok": True}
+
+    @app.post("/api/v1/professionals/submit", status_code=202)
+    def submit_professional_profile(request: Request):
+        raw_session = request.cookies.get("conecta_session", "")
+        csrf_cookie = request.cookies.get("conecta_csrf", "")
+        csrf_header = request.headers.get("x-csrf-token", "")
+        with session_factory() as db, db.begin():
+            result = get_session(db, raw_session) if raw_session else None
+            if result is None:
+                raise HTTPException(401, "Autenticação necessária")
+            session_row, account = result
+            if not check_csrf(session_row, csrf_cookie, csrf_header):
+                raise HTTPException(403, "Token CSRF inválido")
+            profile = db.scalar(select(ProfessionalProfile).where(
+                ProfessionalProfile.account_id == account.id
+            ).with_for_update())
+            if profile is None:
+                raise HTTPException(409, "Salve seu perfil antes de enviá-lo para avaliação")
+            draft = db.scalar(select(ProfileVersion).where(
+                ProfileVersion.professional_id == profile.id,
+                ProfileVersion.status == "draft",
+            ).order_by(ProfileVersion.version_number.desc()).with_for_update())
+            if draft is None:
+                raise HTTPException(409, "Não há rascunho disponível para avaliação")
+            documents = db.scalars(select(ProfessionalDocument).where(
+                ProfessionalDocument.profile_version_id == draft.id
+            ).with_for_update()).all()
+            if not documents or any(document.scan_status != "clean" for document in documents):
+                raise HTTPException(409, "Envie ao menos um documento verificado antes da avaliação")
+            try:
+                version = submit_profile_version(db, profile.id, dict(draft.content))
+            except ValueError as exc:
+                raise HTTPException(409, str(exc)) from None
+            for document in documents:
+                document.profile_version_id = version.id
+            db.add(AuditEvent(
+                id=uuid.uuid4(), actor_account_id=account.id,
+                action="professional.profile_submitted", target_type="profile_version",
+                target_id=str(version.id), details={"version_number": version.version_number},
+            ))
+            db.flush()
+            return {"version_id": str(version.id), "version_number": version.version_number, "status": version.status}
+
+    @app.get("/api/v1/admin/reviews")
+    def list_pending_reviews(request: Request):
+        raw_session = request.cookies.get("conecta_session", "")
+        with session_factory() as db:
+            result = get_session(db, raw_session) if raw_session else None
+            if result is None:
+                raise HTTPException(401, "Autenticação necessária")
+            _session_row, account = result
+            membership = db.scalar(select(StaffMembership).where(
+                StaffMembership.account_id == account.id, StaffMembership.active.is_(True)
+            ))
+            if membership is None:
+                raise HTTPException(403, "Acesso de avaliador necessário")
+            rows = db.execute(
+                select(ProfessionalProfile, ProfileVersion)
+                .join(ProfileVersion, ProfileVersion.professional_id == ProfessionalProfile.id)
+                .where(ProfileVersion.status == "pending_review")
+                .order_by(ProfileVersion.submitted_at, ProfileVersion.id)
+                .limit(100)
+            ).all()
+            results = []
+            for profile, version in rows:
+                docs = db.execute(select(
+                    ProfessionalDocument.id, ProfessionalDocument.scan_status,
+                ).where(
+                    ProfessionalDocument.profile_version_id == version.id
+                ).order_by(ProfessionalDocument.created_at, ProfessionalDocument.id)).all()
+                content = version.content if isinstance(version.content, dict) else {}
+                results.append({
+                    "professional_id": str(profile.id), "version_id": str(version.id),
+                    "version_number": version.version_number, "profession_code": profile.profession_code,
+                    "submitted_at": version.submitted_at.isoformat() if version.submitted_at else None,
+                    "public_profile": {key: content.get(key) for key in (
+                        "display_name", "headline", "city", "state", "about"
+                    ) if key in content},
+                    "documents": {
+                        "count": len(docs),
+                        "scan_statuses": [doc.scan_status for doc in docs],
+                        "items": [{"document_id": str(doc.id), "scan_status": doc.scan_status} for doc in docs],
+                    },
+                })
+            return {"items": results, "limit": 100}
+
+    @app.post("/api/v1/admin/reviews/decision")
+    def decide_pending_review(data: ReviewDecisionInput, request: Request):
+        raw_session = request.cookies.get("conecta_session", "")
+        csrf_cookie = request.cookies.get("conecta_csrf", "")
+        csrf_header = request.headers.get("x-csrf-token", "")
+        professional_id = uuid.UUID(data.professional_id)
+        version_id = uuid.UUID(data.version_id)
+        with session_factory() as db, db.begin():
+            result = get_session(db, raw_session) if raw_session else None
+            if result is None:
+                raise HTTPException(401, "Autenticação necessária")
+            session_row, reviewer = result
+            if not check_csrf(session_row, csrf_cookie, csrf_header):
+                raise HTTPException(403, "Token CSRF inválido")
+            docs = db.scalars(select(ProfessionalDocument.scan_status).where(
+                ProfessionalDocument.profile_version_id == version_id
+            )).all()
+            if data.decision == "approved" and (
+                not docs or any(scan_status != "clean" for scan_status in docs)
+            ):
+                raise HTTPException(409, "Aprovação exige documentos verificados")
+            try:
+                version = decide_profile_version(
+                    db, professional_id=professional_id, version_id=version_id,
+                    reviewer_account_id=reviewer.id, decision=data.decision, reason=data.reason,
+                )
+            except PermissionError:
+                raise HTTPException(403, "Acesso de avaliador necessário") from None
+            except LookupError:
+                raise HTTPException(404, "Versão pendente não encontrada") from None
+            except ValueError as exc:
+                raise HTTPException(409, str(exc)) from None
+            db.add(AuditEvent(
+                id=uuid.uuid4(), actor_account_id=reviewer.id,
+                action="professional.review_decided", target_type="profile_version",
+                target_id=str(version.id), details={
+                    "decision": data.decision, "reviewer_role": "human", "reason": data.reason,
+                },
+            ))
+            return {"version_id": str(version.id), "status": version.status, "decision": data.decision}
+
+    @app.get("/api/v1/admin/documents/{document_id}")
+    def download_review_document(document_id: str, request: Request):
+        raw_session = request.cookies.get("conecta_session", "")
+        try:
+            parsed_document_id = uuid.UUID(document_id)
+        except ValueError:
+            raise HTTPException(404, "Documento não encontrado") from None
+        with session_factory() as db, db.begin():
+            result = get_session(db, raw_session) if raw_session else None
+            if result is None:
+                raise HTTPException(401, "Autenticação necessária")
+            _session_row, reviewer = result
+            membership = db.scalar(select(StaffMembership).where(
+                StaffMembership.account_id == reviewer.id, StaffMembership.active.is_(True)
+            ))
+            if membership is None:
+                raise HTTPException(403, "Acesso de avaliador necessário")
+            document = db.get(ProfessionalDocument, parsed_document_id)
+            if document is None:
+                raise HTTPException(404, "Documento não encontrado")
+            if document.scan_status != "clean":
+                raise HTTPException(409, "Documento ainda não passou pela verificação antivírus")
+            if not re.fullmatch(r"[a-f0-9]{32}", document.object_key):
+                raise HTTPException(404, "Documento não encontrado")
+            root = Path(os.getenv(
+                "CONECTA_DOCUMENT_STORAGE", "/var/lib/vivaion-conecta/private-documents"
+            ))
+            try:
+                resolved_root = root.resolve(strict=True)
+                candidate = resolved_root / document.object_key
+                if candidate.is_symlink():
+                    raise HTTPException(404, "Documento não encontrado")
+                path = candidate.resolve(strict=True)
+            except OSError:
+                raise HTTPException(404, "Documento não encontrado") from None
+            if path != candidate or path.parent != resolved_root or not path.is_file():
+                raise HTTPException(404, "Documento não encontrado")
+            db.add(AuditEvent(
+                id=uuid.uuid4(), actor_account_id=reviewer.id,
+                action="professional.document_downloaded", target_type="professional_document",
+                target_id=str(document.id), details={},
+            ))
+            media_type = document.media_type
+        return FileResponse(path, media_type=media_type, filename=f"documento-{parsed_document_id}.bin")
+
+    @app.post("/api/v1/auth/logout")
+    def logout(request: Request, response: Response):
+        raw_session = request.cookies.get("conecta_session", "")
+        csrf_cookie = request.cookies.get("conecta_csrf", "")
+        csrf_header = request.headers.get("x-csrf-token", "")
+        with session_factory() as db, db.begin():
+            result = get_session(db, raw_session) if raw_session else None
+            if result is None:
+                raise HTTPException(401, "Autenticação necessária")
+            session_row, _account = result
+            if not check_csrf(session_row, csrf_cookie, csrf_header):
+                raise HTTPException(403, "Token CSRF inválido")
+            session_row.revoked_at = session_row.revoked_at or datetime.now(timezone.utc)
+        response.delete_cookie("conecta_session", path="/", httponly=True, secure=secure, samesite="lax")
+        response.delete_cookie("conecta_csrf", path="/", httponly=False, secure=secure, samesite="lax")
+        return {"ok": True}
+
+    return app
