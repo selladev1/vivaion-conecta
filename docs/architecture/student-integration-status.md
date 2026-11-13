@@ -22,11 +22,11 @@ A plataforma Vivaion Student continua sendo autoridade para identidade, consenti
 
 ## Próximas etapas e critérios para ativação
 
-1. HML: migration 0004 e release imutável `8bbfacc` aplicadas; API protegida responde 401 sem sessão, frontend e VirtualHost respondem 200 localmente.
+1. HML: migration 0004 e releases imutáveis aplicadas; a API trata assinatura em `payment_pending` com janela de 60 dias e só libera busca/publicação dentro da janela. Release atual `a12efb9`; health 200, rota protegida 401 sem sessão e frontend/VirtualHost 200 localmente.
 2. Configurar `CONECTA_LAUNCH_EFFECTIVE_AT` somente após Vivaion aprovar a data oficial. Sem esse valor, o Student mantém o backfill pendente.
 3. Completar reconciliação de reembolso parcial, estorno total, chargeback, reativação e alteração de nível; não há fração automática confiável para reembolso parcial até reconciliar montantes cumulativos da Eduzz.
 4. Construir um ambiente Student HML isolado e validar opt-in, revogação, conclusão acadêmica, backfill, retries, colisões de identidade, upload, revisão, expiração e isolamento; só então habilitar o worker nesse ambiente.
-5. Implementar e revisar cobrança, período de carência de 60 dias, avisos 30/7/1 dias, recuperação de conta e administração do Conecta no dashboard, em código isolado e com autorização por recurso.
+5. Implementar cobrança, avisos 30/7/1 dias, recuperação de conta e administração do Conecta no dashboard, em código isolado e com autorização por recurso. A regra de 60 dias já é aplicada na elegibilidade quando o gateway marcar uma assinatura como `payment_pending`.
 6. Antes de produção: concluir catálogo regulatório, política de privacidade/retensão, revisão jurídica, backup/restauração, monitoramento e piloto controlado.
 
 A integração Student deve permanecer desativada em produção até o ambiente Student HML e o receptor HML, banco isolado, HTTPS, segredo, e-mail dedicado e reconciliação financeira estarem instalados e validados em conjunto.
