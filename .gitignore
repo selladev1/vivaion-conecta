@@ -10,3 +10,9 @@ var/
 artifacts/
 release-output/
 node_modules/
+
+# HML build/runtime artifacts
+venv/
+web/build/
+web/.svelte-kit/
+web/node_modules/
