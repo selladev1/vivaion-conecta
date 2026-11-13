@@ -27,6 +27,7 @@ from sqlalchemy.orm import Session
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from app.db.session import create_product_engine, create_session_factory
+from app.commercial_access import commercial_entitlement_accessible
 from app.db.models import (
     Account, AccountCredential, AuditEvent, CommercialEntitlement, ExternalIdentity, PasswordSetupToken,
     ProfessionalDocument, ProfessionalProfile, ProfileVersion, ProviderEvent, StaffMembership,
@@ -287,9 +288,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
         now = datetime.now(timezone.utc)
         active_entitlement = select(CommercialEntitlement.id).where(
             CommercialEntitlement.professional_id == ProfessionalProfile.id,
-            CommercialEntitlement.status.in_(["subscription_active", "exemption_active"]),
-            CommercialEntitlement.starts_at <= now,
-            or_(CommercialEntitlement.expires_at.is_(None), CommercialEntitlement.expires_at > now),
+            commercial_entitlement_accessible(now),
         ).exists()
         stmt = select(ProfileVersion.content).join(
             ProfessionalProfile,
@@ -317,9 +316,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
         now = datetime.now(timezone.utc)
         active_entitlement = select(CommercialEntitlement.id).where(
             CommercialEntitlement.professional_id == ProfessionalProfile.id,
-            CommercialEntitlement.status.in_(["subscription_active", "exemption_active"]),
-            CommercialEntitlement.starts_at <= now,
-            or_(CommercialEntitlement.expires_at.is_(None), CommercialEntitlement.expires_at > now),
+            commercial_entitlement_accessible(now),
         ).exists()
         student_eligible = select(CommercialEntitlement.id).where(
             CommercialEntitlement.professional_id == ProfessionalProfile.id,

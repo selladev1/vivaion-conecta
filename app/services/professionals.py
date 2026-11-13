@@ -6,6 +6,7 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.commercial_access import commercial_entitlement_accessible
 from app.db.models import (
     Account,
     CommercialEntitlement,
@@ -14,9 +15,6 @@ from app.db.models import (
     ReviewDecision,
     StaffMembership,
 )
-
-
-ACTIVE_COMMERCIAL_STATES = {"subscription_active", "exemption_active"}
 
 
 def submit_profile_version(session: Session, professional_id: uuid.UUID,
@@ -130,10 +128,7 @@ def public_profile(session: Session, professional_id: uuid.UUID,
             ProfileVersion.status == "approved",
             select(CommercialEntitlement.id).where(
                 CommercialEntitlement.professional_id == professional_id,
-                CommercialEntitlement.status.in_(ACTIVE_COMMERCIAL_STATES),
-                CommercialEntitlement.starts_at <= now,
-                (CommercialEntitlement.expires_at.is_(None) |
-                 (CommercialEntitlement.expires_at > now)),
+                commercial_entitlement_accessible(now),
             ).exists(),
         )
     ).scalar_one_or_none()
