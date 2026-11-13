@@ -30,7 +30,11 @@ def scan_private_file(path: Path) -> str:
         return "quarantined"
     command = [scanner, "--no-summary"]
     if Path(scanner).name == "clamdscan":
-        command.append("--fdpass")
+        # Documents live in a private directory that the daemon user cannot
+        # traverse. FILDES/--fdpass fails for this API-created path on this
+        # host, while INSTREAM sends bytes through clamd's local socket and
+        # keeps the private storage path inaccessible to the daemon.
+        command.append("--stream")
     else:
         command.extend(["--max-filesize=9M", "--max-scansize=16M", "--max-recursion=8"])
     command.append(str(path))
