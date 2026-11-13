@@ -100,7 +100,15 @@
         body: file
       });
       const result = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(result.detail ?? 'Não foi possível enviar o documento.');
+      if (response.status === 413) {
+        throw new Error('O servidor recusou o arquivo por tamanho. O limite é 8 MB; reduza o arquivo e tente novamente.');
+      }
+      if (response.status === 415) {
+        throw new Error('Formato não aceito. Envie uma imagem JPG ou PNG, ou um documento PDF.');
+      }
+      if (!response.ok) {
+        throw new Error(typeof result.detail === 'string' ? result.detail : 'Não foi possível enviar o documento. Tente novamente.');
+      }
       notice = result.message ?? 'Documento recebido.';
       if (fileInput) fileInput.value = '';
       await loadDocuments();
