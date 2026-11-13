@@ -3,6 +3,8 @@
 
   type Document = { document_id: string; scan_status: string; media_type: string; size_bytes: number };
   type Draft = { version_id: string; profession_code: string; content: { display_name?: string; headline?: string; city?: string; state?: string; about?: string } };
+  type AccessSeal = { nature: string; status: string; access_released_at: string; benefit_months: number };
+  type CompletionSeal = { nature: string; status: string; completed_at: string };
   const professions = [
     { code: 'fono', label: 'Fonoaudiologia' }, { code: 'psi', label: 'Psicologia' },
     { code: 'to', label: 'Terapia ocupacional' }, { code: 'nutri', label: 'Nutrição' },
@@ -25,6 +27,8 @@
   let submitting = $state(false);
   let fileInput = $state<HTMLInputElement>();
   let reviewStatus = $state('');
+  let accessSeals = $state<AccessSeal[]>([]);
+  let completionSeals = $state<CompletionSeal[]>([]);
 
   function csrfToken() {
     const token = document.cookie.split('; ').find((part) => part.startsWith('conecta_csrf='))?.split('=').slice(1).join('=');
@@ -67,6 +71,7 @@
       const statusResponse = await fetch('/api/v1/professionals/status', { credentials: 'same-origin' });
       if (statusResponse.ok) {
         const status = await statusResponse.json();
+        updateStudentSeals(status);
         reviewStatus = status.versions?.some((item: { status: string }) => item.status === 'pending_review') ? 'pending_review' : (status.professional_status ?? '');
       }
     } catch (cause) {
@@ -77,10 +82,20 @@
   });
 
 
+  function updateStudentSeals(status: { product_access_seals?: AccessSeal[]; completed_course_seals?: CompletionSeal[] }) {
+    accessSeals = Array.isArray(status.product_access_seals) ? status.product_access_seals : [];
+    completionSeals = Array.isArray(status.completed_course_seals) ? status.completed_course_seals : [];
+  }
+
+  function productNatureLabel(nature: string) {
+    return ({ pos_graduacao: 'Pós-graduação', formacao: 'Formação', curso_livre: 'Curso livre', mentoria: 'Mentoria', evento: 'Evento', imersao: 'Imersão', seminario: 'Seminário', outro: 'Outra natureza' } as Record<string, string>)[nature] ?? 'Produto Vivaion';
+  }
+
   async function loadDocuments() {
     const response = await fetch('/api/v1/professionals/status', { credentials: 'same-origin' });
     if (!response.ok) throw new Error('Não foi possível carregar o estado dos documentos.');
     const status = await response.json();
+    updateStudentSeals(status);
     const current = status.versions?.find((item: { version_id: string }) => item.version_id === versionId);
     documents = current?.documents ?? [];
     reviewStatus = status.versions?.some((item: { status: string }) => item.status === 'pending_review') ? 'pending_review' : (status.professional_status ?? '');
@@ -207,9 +222,17 @@
     {/if}
     {/if}
     {#if reviewStatus === 'pending_review'}<p class="review-state">Seu perfil está aguardando avaliação humana da equipe Vivaion.</p>{:else if reviewStatus === 'approved' || reviewStatus === 'rejected' || reviewStatus === 'suspended'}<p class="review-state">Situação profissional: {reviewStatus === 'approved' ? 'aprovado' : reviewStatus === 'rejected' ? 'reprovado' : 'suspenso'}.</p>{/if}
+    {#if accessSeals.length || completionSeals.length}
+      <section class="student-seals" aria-labelledby="student-seals-heading">
+        <h2 id="student-seals-heading">Seus vínculos Vivaion</h2>
+        <p>O selo de acesso indica um produto liberado. O selo de conclusão só aparece quando o Student registra a conclusão acadêmica.</p>
+        {#if accessSeals.length}<h3>Acesso a produtos</h3><ul>{#each accessSeals as seal}<li><strong>{productNatureLabel(seal.nature)}</strong><span>Acesso liberado em {new Date(seal.access_released_at).toLocaleDateString('pt-BR')} · {seal.benefit_months} meses de benefício</span></li>{/each}</ul>{/if}
+        {#if completionSeals.length}<h3>Conclusões acadêmicas</h3><ul>{#each completionSeals as seal}<li><strong>{productNatureLabel(seal.nature)} concluído</strong><span>Conclusão registrada em {new Date(seal.completed_at).toLocaleDateString('pt-BR')}</span></li>{/each}</ul>{/if}
+      </section>
+    {/if}
   {/if}
 </main>
 <footer>VIVAION <strong>conecta.</strong></footer>
 <style>
- .top-line{height:18px;background:var(--color-vivaion-navy)}header{max-width:1120px;margin:auto;padding:24px 26px;display:flex;align-items:center;justify-content:space-between}.brand{display:flex;gap:9px;align-items:center;text-decoration:none;color:var(--color-vivaion-navy)}.brand img{object-fit:contain}.brand span{display:grid}.brand small{font-size:9px;font-weight:800;letter-spacing:.24em}.brand strong{font-size:23px;letter-spacing:-.06em}.brand strong span,footer strong{color:var(--color-vivaion-orange)}nav{display:flex;align-items:center;gap:22px}nav a,.logout{color:#31556d;text-decoration:none;font-size:14px;font-weight:650}.logout{border:0;background:none;padding:8px 0;cursor:pointer;font-family:inherit}main{max-width:790px;margin:35px auto 80px;padding:0 22px}.intro .eyebrow{font-size:10px;font-weight:800;letter-spacing:.18em;color:#39728c}.intro h1{font-size:clamp(38px,8vw,60px);letter-spacing:-.06em;line-height:1;color:var(--color-vivaion-navy);margin:14px 0}.intro>p:last-child{color:#536671;line-height:1.6}.private-note{display:flex;gap:13px;padding:17px 19px;background:#fff2df;border:1px solid #f4dfc3;border-radius:10px;margin:27px 0 30px;color:#664c30}.private-note>span{font-size:22px;color:#bc7841}.private-note p{margin:0;font-size:13px;line-height:1.55}.private-note strong{color:#46351f}form{background:white;border:1px solid #e8e5dc;border-radius:14px;padding:clamp(20px,5vw,34px);display:grid;gap:19px}.documents{background:white;border:1px solid #e8e5dc;border-radius:14px;padding:clamp(20px,5vw,34px);margin-top:22px}.documents h2{margin:0 0 8px;color:var(--color-vivaion-navy);font-size:23px}.documents>p{color:#536671;line-height:1.55;font-size:13px}.documents .upload{border:0;padding:15px 0;display:grid;grid-template-columns:1fr auto;align-items:end;gap:12px}.upload input{height:auto;padding:11px}.documents .upload button,.documents .submit{padding:0 18px}.documents ul{list-style:none;padding:0;margin:8px 0 18px}.documents li{display:flex;gap:12px;align-items:center;justify-content:space-between;padding:12px 0;border-top:1px solid #edf0ed;font-size:12px}.documents .remove{height:auto;background:none;color:#8a4022;border:1px solid #ead0c2;padding:7px 10px}.documents .submit{width:100%}.hint,.empty,.review-state{font-size:12px;color:#65747c}.review-state{padding:13px;background:#edf6ef;border-radius:8px}label{display:grid;gap:8px;font-size:13px;font-weight:700;color:#334e5e}input,select,textarea{width:100%;border:1px solid #cbd2d6;border-radius:7px;padding:12px;color:#102530;background:white;font:inherit}input,select{height:47px;padding-top:0;padding-bottom:0}textarea{resize:vertical;line-height:1.55}label small{font-weight:400;color:#697984}.row{display:grid;grid-template-columns:1fr 115px;gap:15px}.count{margin:-14px 0 0;text-align:right;font-size:11px;color:#72808a}button{height:49px;border:0;border-radius:7px;background:var(--color-vivaion-navy);color:white;font-weight:750;cursor:pointer}button:disabled{opacity:.65}.alert,.success{padding:13px;border-radius:8px;font-size:13px;line-height:1.5}.alert{background:#fff1e8;color:#803d16}.success{background:#edf6ef;color:#245937}.status{color:#536671}footer{max-width:1120px;margin:auto;padding:20px 26px;color:#61717b;font-size:12px}footer strong{color:var(--color-vivaion-navy)}@media(max-width:550px){header{padding:18px 20px}nav{gap:12px}nav a{font-size:12px}.row{grid-template-columns:1fr 90px}main{margin-top:25px}.documents .upload{grid-template-columns:1fr}.documents li{align-items:flex-start;flex-direction:column}}
+ .top-line{height:18px;background:var(--color-vivaion-navy)}header{max-width:1120px;margin:auto;padding:24px 26px;display:flex;align-items:center;justify-content:space-between}.brand{display:flex;gap:9px;align-items:center;text-decoration:none;color:var(--color-vivaion-navy)}.brand img{object-fit:contain}.brand span{display:grid}.brand small{font-size:9px;font-weight:800;letter-spacing:.24em}.brand strong{font-size:23px;letter-spacing:-.06em}.brand strong span,footer strong{color:var(--color-vivaion-orange)}nav{display:flex;align-items:center;gap:22px}nav a,.logout{color:#31556d;text-decoration:none;font-size:14px;font-weight:650}.logout{border:0;background:none;padding:8px 0;cursor:pointer;font-family:inherit}main{max-width:790px;margin:35px auto 80px;padding:0 22px}.intro .eyebrow{font-size:10px;font-weight:800;letter-spacing:.18em;color:#39728c}.intro h1{font-size:clamp(38px,8vw,60px);letter-spacing:-.06em;line-height:1;color:var(--color-vivaion-navy);margin:14px 0}.intro>p:last-child{color:#536671;line-height:1.6}.private-note{display:flex;gap:13px;padding:17px 19px;background:#fff2df;border:1px solid #f4dfc3;border-radius:10px;margin:27px 0 30px;color:#664c30}.private-note>span{font-size:22px;color:#bc7841}.private-note p{margin:0;font-size:13px;line-height:1.55}.private-note strong{color:#46351f}form{background:white;border:1px solid #e8e5dc;border-radius:14px;padding:clamp(20px,5vw,34px);display:grid;gap:19px}.documents{background:white;border:1px solid #e8e5dc;border-radius:14px;padding:clamp(20px,5vw,34px);margin-top:22px}.documents h2{margin:0 0 8px;color:var(--color-vivaion-navy);font-size:23px}.documents>p{color:#536671;line-height:1.55;font-size:13px}.documents .upload{border:0;padding:15px 0;display:grid;grid-template-columns:1fr auto;align-items:end;gap:12px}.upload input{height:auto;padding:11px}.documents .upload button,.documents .submit{padding:0 18px}.documents ul{list-style:none;padding:0;margin:8px 0 18px}.documents li{display:flex;gap:12px;align-items:center;justify-content:space-between;padding:12px 0;border-top:1px solid #edf0ed;font-size:12px}.documents .remove{height:auto;background:none;color:#8a4022;border:1px solid #ead0c2;padding:7px 10px}.documents .submit{width:100%}.hint,.empty,.review-state{font-size:12px;color:#65747c}.review-state{padding:13px;background:#edf6ef;border-radius:8px}.student-seals{background:white;border:1px solid #e8e5dc;border-radius:14px;padding:clamp(20px,5vw,34px);margin-top:22px}.student-seals h2{margin:0;color:var(--color-vivaion-navy);font-size:23px}.student-seals h3{margin:22px 0 8px;color:#31556d;font-size:15px}.student-seals>p,.student-seals li span{font-size:13px;color:#65747c;line-height:1.5}.student-seals ul{list-style:none;padding:0;margin:8px 0}.student-seals li{display:grid;gap:4px;padding:12px 0;border-top:1px solid #edf0ed}.student-seals li strong{color:#334e5e}label{display:grid;gap:8px;font-size:13px;font-weight:700;color:#334e5e}input,select,textarea{width:100%;border:1px solid #cbd2d6;border-radius:7px;padding:12px;color:#102530;background:white;font:inherit}input,select{height:47px;padding-top:0;padding-bottom:0}textarea{resize:vertical;line-height:1.55}label small{font-weight:400;color:#697984}.row{display:grid;grid-template-columns:1fr 115px;gap:15px}.count{margin:-14px 0 0;text-align:right;font-size:11px;color:#72808a}button{height:49px;border:0;border-radius:7px;background:var(--color-vivaion-navy);color:white;font-weight:750;cursor:pointer}button:disabled{opacity:.65}.alert,.success{padding:13px;border-radius:8px;font-size:13px;line-height:1.5}.alert{background:#fff1e8;color:#803d16}.success{background:#edf6ef;color:#245937}.status{color:#536671}footer{max-width:1120px;margin:auto;padding:20px 26px;color:#61717b;font-size:12px}footer strong{color:var(--color-vivaion-navy)}@media(max-width:550px){header{padding:18px 20px}nav{gap:12px}nav a{font-size:12px}.row{grid-template-columns:1fr 90px}main{margin-top:25px}.documents .upload{grid-template-columns:1fr}.documents li{align-items:flex-start;flex-direction:column}}
 </style>

@@ -798,9 +798,23 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 ).order_by(StudentCourseCompletion.completed_at.desc(), StudentCourseCompletion.source_reference)
                 .limit(100)
             ).all()
+            product_access = db.scalars(
+                select(StudentProductBenefit).where(
+                    StudentProductBenefit.account_id == account.id,
+                    StudentProductBenefit.provider == "vivaion_student",
+                    StudentProductBenefit.status == "active",
+                ).order_by(StudentProductBenefit.access_released_at.desc(), StudentProductBenefit.source_reference)
+                .limit(100)
+            ).all()
             return {
                 "professional_id": str(profile.id),
                 "professional_status": profile.professional_status,
+                "product_access_seals": [{
+                    "nature": item.product_type,
+                    "status": "access_active",
+                    "access_released_at": item.access_released_at.isoformat(),
+                    "benefit_months": item.benefit_months,
+                } for item in product_access],
                 "completed_course_seals": [{
                     "nature": item.product_type,
                     "status": "completed",
