@@ -459,6 +459,10 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             duplicate = stored is not None
             if stored is not None and not hmac.compare_digest(stored.payload_sha256, digest):
                 raise HTTPException(409, "Identificador de evento reutilizado")
+            if duplicate and stored.processing_status in {"processed", "ignored"}:
+                # A Student retry must not rotate an activation token or repeat
+                # enrollment-side effects after the event was durably handled.
+                return {"accepted": True, "outcome": "duplicate"}
             if stored is None:
                 stored = ProviderEvent(
                     id=uuid.uuid4(), provider="vivaion_student", provider_event_id=event_id,
