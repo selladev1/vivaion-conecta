@@ -13,6 +13,7 @@ from app.db.models import (
     ProfileVersion,
     StaffMembership,
 )
+from app.services.profile_drafts import get_profile_draft, save_profile_draft
 from app.services.professionals import (
     decide_profile_version,
     public_profile,
@@ -125,15 +126,16 @@ def test_only_staff_members_can_review_and_decision_is_audited(db):
     assert pending.decision.reason == "Registro conferido"
 
 
-def test_changes_requested_closes_version_for_correction_and_resubmission(db):
-    _, profile = create_professional(db)
+def test_changes_requested_remains_distinct_and_can_be_corrected(db):
+    account, profile = create_professional(db)
     staff = reviewer(db)
     first = submit_profile_version(db, profile.id, {"headline": "Rascunho"})
     decide_profile_version(
         db, professional_id=profile.id, version_id=first.id,
         reviewer_account_id=staff.id, decision="changes_requested", reason="Falta comprovante",
     )
-    assert first.status == "rejected"
+    assert first.status == "changes_requested"
+    assert first.decision.reviewed_content == {"headline": "Rascunho"}
     second = submit_profile_version(db, profile.id, {"headline": "Corrigido"})
     assert second.version_number == 2
 

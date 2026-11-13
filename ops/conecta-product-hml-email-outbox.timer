@@ -1,0 +1,11 @@
+[Unit]
+Description=Retry Vivaion Conecta HML email delivery
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=1min
+AccuracySec=10s
+Unit=conecta-product-hml-email-outbox.service
+
+[Install]
+WantedBy=timers.target

@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
 
   type Document = { document_id: string; scan_status: string; media_type: string; size_bytes: number };
-  type Draft = { version_id: string; profession_code: string; content: { display_name?: string; headline?: string; city?: string; state?: string; about?: string } };
+  type Draft = { status?: string; version_id: string; profession_code: string; content: { display_name?: string; headline?: string; city?: string; state?: string; about?: string } };
   type AccessSeal = { nature: string; status: string; access_released_at: string; benefit_months: number };
   type CompletionSeal = { nature: string; status: string; completed_at: string };
   const professions = [
@@ -27,6 +27,7 @@
   let submitting = $state(false);
   let fileInput = $state<HTMLInputElement>();
   let reviewStatus = $state('');
+  let reviewReason = $state('');
   let accessSeals = $state<AccessSeal[]>([]);
   let completionSeals = $state<CompletionSeal[]>([]);
 
@@ -72,7 +73,9 @@
       if (statusResponse.ok) {
         const status = await statusResponse.json();
         updateStudentSeals(status);
-        reviewStatus = status.versions?.some((item: { status: string }) => item.status === 'pending_review') ? 'pending_review' : (status.professional_status ?? '');
+        const latest = status.versions?.[0];
+    reviewStatus = status.versions?.some((item: { status: string }) => item.status === 'pending_review') ? 'pending_review' : (latest?.status === 'changes_requested' ? 'changes_requested' : (status.professional_status ?? ''));
+        reviewReason = latest?.status === 'changes_requested' ? (latest.review_reason ?? '') : '';
       }
     } catch (cause) {
       error = cause instanceof Error ? cause.message : 'Serviço indisponível.';
@@ -98,7 +101,9 @@
     updateStudentSeals(status);
     const current = status.versions?.find((item: { version_id: string }) => item.version_id === versionId);
     documents = current?.documents ?? [];
-    reviewStatus = status.versions?.some((item: { status: string }) => item.status === 'pending_review') ? 'pending_review' : (status.professional_status ?? '');
+    const latest = status.versions?.[0];
+    reviewStatus = status.versions?.some((item: { status: string }) => item.status === 'pending_review') ? 'pending_review' : (latest?.status === 'changes_requested' ? 'changes_requested' : (status.professional_status ?? ''));
+    reviewReason = latest?.status === 'changes_requested' ? (latest.review_reason ?? '') : '';
   }
 
   async function uploadDocument(event: SubmitEvent) {
@@ -221,7 +226,7 @@
       </section>
     {/if}
     {/if}
-    {#if reviewStatus === 'pending_review'}<p class="review-state">Seu perfil está aguardando avaliação humana da equipe Vivaion.</p>{:else if reviewStatus === 'approved' || reviewStatus === 'rejected' || reviewStatus === 'suspended'}<p class="review-state">Situação profissional: {reviewStatus === 'approved' ? 'aprovado' : reviewStatus === 'rejected' ? 'reprovado' : 'suspenso'}.</p>{/if}
+    {#if reviewStatus === 'pending_review'}<p class="review-state">Seu perfil está aguardando avaliação humana da equipe Vivaion.</p>{:else if reviewStatus === 'changes_requested'}<p class="review-state">A equipe Vivaion solicitou ajustes: {reviewReason}</p>{:else if reviewStatus === 'approved' || reviewStatus === 'rejected' || reviewStatus === 'suspended'}<p class="review-state">Situação profissional: {reviewStatus === 'approved' ? 'aprovado' : reviewStatus === 'rejected' ? 'reprovado' : 'suspenso'}.</p>{/if}
     {#if accessSeals.length || completionSeals.length}
       <section class="student-seals" aria-labelledby="student-seals-heading">
         <h2 id="student-seals-heading">Seus vínculos Vivaion</h2>

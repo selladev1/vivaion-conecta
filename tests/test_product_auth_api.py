@@ -12,13 +12,14 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from app.db.models import (
-    Account, AccountCredential, AccountSession, Base, BenefitRule, CommercialEntitlement, EmailVerificationToken,
+    Account, AccountCredential, AccountSession, Base, BenefitRule, CommercialEntitlement, EmailOutbox, EmailVerificationToken,
     ExternalIdentity, PasswordSetupToken, ProfessionalProfile, ProfileVersion,
     ProviderEvent, StudentAffiliation, StudentProductBenefit, ProfessionalDocument,
     StaffMembership, AuditEvent,
 )
 from app.product_app import MailerUnavailable, create_product_app
 from app.services.auth import _DUMMY_PASSWORD_HASH, authenticate, create_session, get_session, verify_email, verify_password
+from app.services.email_outbox import derive_password_setup_token, password_setup_secret, process_email_outbox
 
 ORIGIN = "http://testserver"
 WRITE_HEADERS = {"Origin": ORIGIN, "X-Conecta-Request": "product"}
@@ -287,6 +288,7 @@ def test_signed_student_opt_in_creates_local_account_and_password_setup(setup_ap
     engine, mailer, client = setup_api
     secret = "test-vivaion-webhook-secret-at-least-32-chars"
     monkeypatch.setenv("VIVAION_WEBHOOK_SECRET", secret)
+    monkeypatch.setenv("PASSWORD_SETUP_TOKEN_SECRET", "test-password-setup-secret-with-32-bytes")
     event_id, subject = str(uuid.uuid4()), str(uuid.uuid4())
     payload = {
         "event_id": event_id,
@@ -334,6 +336,45 @@ def test_signed_student_opt_in_creates_local_account_and_password_setup(setup_ap
         assert db.get(PasswordSetupToken, account.id).consumed_at is not None
 
 
+def test_student_invitation_stays_durable_when_smtp_fails(setup_api, monkeypatch):
+    engine, mailer, client = setup_api
+    secret = "test-vivaion-webhook-secret-at-least-32-chars"
+    token_secret_text = "test-password-setup-secret-with-32-bytes"
+    monkeypatch.setenv("VIVAION_WEBHOOK_SECRET", secret)
+    monkeypatch.setenv("PASSWORD_SETUP_TOKEN_SECRET", token_secret_text)
+    mailer.fail = True
+    event_id, subject = str(uuid.uuid4()), str(uuid.uuid4())
+    payload = {
+        "event_id": event_id, "event_type": "student.conecta.opted_in",
+        "issuer": "https://student.vivaion.com.br", "subject": subject,
+        "email": "retry@example.test", "email_verified": True,
+        "consent_version": "consent-v1", "consented_at": datetime.now(timezone.utc).isoformat(),
+    }
+    response = signed_student_event(client, payload, secret=secret)
+    assert response.status_code == 202
+    with Session(engine) as db:
+        account = db.scalar(select(Account).where(Account.email_normalized == "retry@example.test"))
+        outbox = db.scalar(select(EmailOutbox).where(EmailOutbox.provider_event_id == event_id))
+        event = db.scalar(select(ProviderEvent).where(ProviderEvent.provider_event_id == event_id))
+        assert account.status == "pending_verification"
+        assert outbox.status == "pending" and outbox.attempt_count == 1
+        assert event.processing_status == "processed"
+        token_hash = db.get(PasswordSetupToken, account.id).token_hash
+    raw_token = derive_password_setup_token(event_id, password_setup_secret(token_secret_text))
+    assert token_hash == hashlib.sha256(raw_token.encode()).hexdigest()
+
+    mailer.fail = False
+    retried = process_email_outbox(
+        lambda: Session(engine), mailer, secret=password_setup_secret(token_secret_text),
+        event_id=event_id, now=datetime.now(timezone.utc) + timedelta(minutes=5), limit=1,
+    )
+    assert retried == {"sent": 1, "retrying": 0, "dead": 0}
+    assert mailer.password_setup == [("retry@example.test", raw_token)]
+    assert signed_student_event(client, payload, secret=secret).json()["outcome"] == "duplicate"
+    with Session(engine) as db:
+        assert db.scalar(select(EmailOutbox).where(EmailOutbox.provider_event_id == event_id)).status == "sent"
+
+
 def test_signed_student_event_rejects_bad_or_expired_signature(setup_api, monkeypatch):
     engine, _mailer, client = setup_api
     secret = "test-vivaion-webhook-secret-at-least-32-chars"
@@ -377,6 +418,7 @@ def test_revocation_wins_over_stale_student_opt_in(setup_api, monkeypatch):
     engine, mailer, client = setup_api
     secret = "test-vivaion-webhook-secret-at-least-32-chars"
     monkeypatch.setenv("VIVAION_WEBHOOK_SECRET", secret)
+    monkeypatch.setenv("PASSWORD_SETUP_TOKEN_SECRET", "test-password-setup-secret-with-32-bytes")
     changed_at = datetime.now(timezone.utc)
     subject = str(uuid.uuid4())
     opted_in = {
@@ -808,7 +850,7 @@ def test_clamav_exit_status_fails_closed(monkeypatch, tmp_path, return_code, exp
     assert captured["kwargs"]["timeout"] == 30
 
 
-def test_clamdscan_passes_private_file_descriptor(monkeypatch, tmp_path):
+def test_clamdscan_streams_private_file(monkeypatch, tmp_path):
     import subprocess
     from app.services.documents import scan_private_file
     monkeypatch.setattr("app.services.documents.shutil.which", lambda name: "/usr/bin/clamdscan" if name == "clamdscan" else "/usr/bin/clamscan" if name == "clamscan" else None)
@@ -818,4 +860,5 @@ def test_clamdscan_passes_private_file_descriptor(monkeypatch, tmp_path):
         return subprocess.CompletedProcess(command, 0, b"", b"")
     monkeypatch.setattr("app.services.documents.subprocess.run", run)
     assert scan_private_file(tmp_path / "private-document") == "clean"
-    assert "--fdpass" in captured["command"]
+    assert "--stream" in captured["command"]
+    assert "--fdpass" not in captured["command"]

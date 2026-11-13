@@ -29,7 +29,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from app.db.session import create_product_engine, create_session_factory
 from app.commercial_access import commercial_entitlement_accessible
 from app.db.models import (
-    Account, AccountCredential, AuditEvent, CommercialEntitlement, ExternalIdentity, PasswordSetupToken,
+    Account, AccountCredential, AuditEvent, CommercialEntitlement, EmailOutbox, ExternalIdentity, PasswordSetupToken,
     ProfessionalDocument, ProfessionalProfile, ProfileVersion, ProviderEvent, StaffMembership,
     StudentAffiliation, StudentCourseCompletion, StudentProductBenefit,
 )
@@ -37,6 +37,7 @@ from app.taxonomy import PROFESSIONS, AUDIENCES, TOPICS
 from app.search import search_catalog
 from app.services.profile_drafts import get_profile_draft, save_profile_draft
 from app.services.student_benefits import apply_student_product_event, refresh_student_benefit_entitlement
+from app.services.email_outbox import derive_password_setup_token, password_setup_secret, process_email_outbox
 from app.services.documents import MAX_DOCUMENT_BYTES, remove_private_document, store_private_document
 from app.services.professionals import decide_profile_version, submit_profile_version
 from app.services.auth import (
@@ -468,8 +469,8 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             raise HTTPException(422, "Tipo de evento inválido")
 
         digest = hashlib.sha256(raw_body).hexdigest()
-        raw_setup_token = None
-        setup_email = None
+        setup_event_id = None
+        email_secret = None
         outcome = "accepted"
         with session_factory() as db, db.begin():
             stored = db.scalar(select(ProviderEvent).where(
@@ -617,25 +618,40 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     stored.processed_at = datetime.now(timezone.utc)
                     credential = db.get(AccountCredential, account.id)
                     if account.status == "pending_verification" and credential is None and affiliation.status == "active":
-                        raw_setup_token = secrets.token_urlsafe(32)
+                        try:
+                            email_secret = password_setup_secret()
+                        except RuntimeError:
+                            raise HTTPException(503, "Envio de convite indisponível") from None
+                        raw_setup_token = derive_password_setup_token(event_id, email_secret)
                         setup_hash = hashlib.sha256(raw_setup_token.encode()).hexdigest()
-                        expires = datetime.now(timezone.utc) + timedelta(hours=24)
+                        queued_at = datetime.now(timezone.utc)
                         db.merge(PasswordSetupToken(
                             account_id=account.id, token_hash=setup_hash,
-                            expires_at=expires, consumed_at=None,
+                            expires_at=queued_at + timedelta(hours=24), consumed_at=None,
                         ))
-                        setup_email = account.email_normalized
+                        existing_email = db.scalar(select(EmailOutbox.id).where(
+                            EmailOutbox.provider == "vivaion_student",
+                            EmailOutbox.provider_event_id == event_id,
+                            EmailOutbox.template == "password_setup",
+                        ))
+                        if existing_email is None:
+                            db.add(EmailOutbox(
+                                id=uuid.uuid4(), provider="vivaion_student",
+                                provider_event_id=event_id, account_id=account.id,
+                                template="password_setup", status="pending", attempt_count=0,
+                                next_attempt_at=queued_at,
+                            ))
+                        setup_event_id = event_id
             if duplicate and stored.processing_status == "ignored":
                 outcome = "manual_link_required"
 
-        if raw_setup_token is not None:
-            sender = getattr(app.state.mailer, "send_password_setup", None)
-            if not callable(sender):
-                raise HTTPException(503, "Envio de convite indisponível")
-            try:
-                sender(setup_email, raw_setup_token)
-            except Exception:
-                raise HTTPException(503, "Envio de convite indisponível") from None
+        if setup_event_id is not None and email_secret is not None:
+            # The event and invitation are already committed together. SMTP failure is
+            # persisted for bounded retry and does not make Student replay side effects.
+            process_email_outbox(
+                session_factory, app.state.mailer, secret=email_secret,
+                limit=1, event_id=setup_event_id,
+            )
         return {"accepted": True, "outcome": outcome}
 
     @app.post("/api/v1/auth/set-password")
@@ -763,7 +779,8 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 return {"professional_status": "not_started", "commercial_status": "unconfigured", "versions": []}
             versions = db.execute(
                 select(ProfileVersion.id, ProfileVersion.version_number, ProfileVersion.status,
-                       ProfileVersion.submitted_at)
+                       ProfileVersion.submitted_at, ReviewDecision.decision, ReviewDecision.reason)
+                .outerjoin(ReviewDecision, ReviewDecision.profile_version_id == ProfileVersion.id)
                 .where(ProfileVersion.professional_id == profile.id)
                 .order_by(ProfileVersion.version_number.desc())
                 .limit(100)
@@ -779,6 +796,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 version_items.append({
                     "version_id": str(row.id), "version_number": row.version_number,
                     "status": row.status, "submitted_at": row.submitted_at.isoformat() if row.submitted_at else None,
+                    "review_decision": row.decision, "review_reason": row.reason,
                     "documents": [{
                         "document_id": str(doc.id), "scan_status": doc.scan_status,
                         "media_type": doc.media_type, "size_bytes": doc.size_bytes,

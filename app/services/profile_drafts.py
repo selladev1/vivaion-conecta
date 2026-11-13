@@ -23,14 +23,14 @@ def get_profile_draft(session: Session, account_id: uuid.UUID) -> dict[str, Any]
         .order_by(ProfileVersion.version_number.desc())
         .limit(1)
     )
-    if version is None or version.status != "draft":
+    if version is None or version.status not in {"draft", "changes_requested"}:
         return None
     return {
         "professional_id": str(profile.id),
         "version_id": str(version.id),
         "version_number": version.version_number,
         "profession_code": profile.profession_code,
-        "status": "draft",
+        "status": version.status,
         "content": dict(version.content),
     }
 
@@ -68,8 +68,9 @@ def save_profile_draft(session: Session, account_id: uuid.UUID,
     latest = versions[0] if versions else None
     if latest is not None and latest.status == "pending_review":
         raise ValueError("Há uma versão em análise. Aguarde a equipe Vivaion")
-    if latest is not None and latest.status == "draft":
+    if latest is not None and latest.status in {"draft", "changes_requested"}:
         latest.content = dict(content)
+        latest.status = "draft"
         version = latest
     else:
         number = (session.scalar(

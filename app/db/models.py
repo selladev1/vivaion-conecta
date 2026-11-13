@@ -176,7 +176,7 @@ class ProfileVersion(Base):
         UniqueConstraint("professional_id", "version_number", name="uq_profile_version_number"),
         UniqueConstraint("id", "professional_id", name="uq_profile_version_owner"),
         CheckConstraint("version_number > 0", name="ck_profile_version_positive"),
-        CheckConstraint("status IN ('draft','pending_review','approved','rejected')", name="ck_profile_version_status"),
+        CheckConstraint("status IN ('draft','pending_review','changes_requested','approved','rejected')", name="ck_profile_version_status"),
     )
 
 
@@ -189,6 +189,7 @@ class ReviewDecision(Base):
     reviewer_role: Mapped[str] = mapped_column(String(24), nullable=False)
     decision: Mapped[str] = mapped_column(String(24), nullable=False)
     reason: Mapped[str] = mapped_column(String(2000), nullable=False)
+    reviewed_content: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
     decided_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     version: Mapped[ProfileVersion] = relationship(back_populates="decision")
@@ -297,6 +298,32 @@ class StudentCourseCompletion(Base):
         CheckConstraint("provider = 'vivaion_student'", name="ck_student_course_completion_provider"),
         CheckConstraint("product_type IN ('pos_graduacao','formacao','curso_livre','mentoria','evento','imersao','seminario','outro')", name="ck_student_course_completion_type"),
         Index("ix_student_course_completion_account", "account_id", "completed_at"),
+    )
+
+
+class EmailOutbox(Base):
+    __tablename__ = "email_outbox"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    provider: Mapped[str] = mapped_column(String(40), nullable=False)
+    provider_event_id: Mapped[str] = mapped_column(String(160), nullable=False)
+    account_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("accounts.id", ondelete="CASCADE"), nullable=False)
+    template: Mapped[str] = mapped_column(String(40), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
+    attempt_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    next_attempt_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    locked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_error_code: Mapped[str | None] = mapped_column(String(48))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        UniqueConstraint("provider", "provider_event_id", "template", name="uq_email_outbox_provider_event_template"),
+        CheckConstraint("provider = 'vivaion_student'", name="ck_email_outbox_provider"),
+        CheckConstraint("template IN ('password_setup')", name="ck_email_outbox_template"),
+        CheckConstraint("status IN ('pending','processing','sent','dead')", name="ck_email_outbox_status"),
+        CheckConstraint("attempt_count >= 0", name="ck_email_outbox_attempts"),
+        Index("ix_email_outbox_pending", "status", "next_attempt_at", "created_at"),
     )
 
 

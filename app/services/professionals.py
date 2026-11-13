@@ -93,7 +93,7 @@ def decide_profile_version(session: Session, *, professional_id: uuid.UUID,
     if version.status != "pending_review":
         raise ValueError("Only a pending version can be reviewed")
 
-    version.status = "approved" if decision == "approved" else "rejected"
+    version.status = decision
     session.add(ReviewDecision(
         id=uuid.uuid4(),
         profile_version_id=version.id,
@@ -101,6 +101,7 @@ def decide_profile_version(session: Session, *, professional_id: uuid.UUID,
         reviewer_role=membership.role,
         decision=decision,
         reason=reason.strip(),
+        reviewed_content=dict(version.content) if isinstance(version.content, dict) else {},
         decided_at=datetime.now(timezone.utc),
     ))
     if decision == "approved":

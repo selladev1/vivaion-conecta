@@ -26,6 +26,8 @@ def test_product_metadata_creates_complete_isolated_schema_on_sqlite():
         "password_setup_tokens",
         "student_affiliations",
         "student_product_benefits",
+        "student_course_completions",
+        "email_outbox",
     }
 
 
