@@ -51,25 +51,16 @@ def benefit_rule_for(session: Session, product_type: str) -> BenefitRule | None:
     return next((rule for rule in rules if rule.product_reference == product_type), rules[0])
 
 
-def refresh_student_benefit_entitlement(session: Session, account_id: uuid.UUID,
-                                        *, now: datetime | None = None) -> datetime | None:
-    """Recompute one aggregate entitlement from idempotent active purchase rows."""
-    now = _utc(now or datetime.now(timezone.utc))
-    account = session.scalar(select(Account).where(Account.id == account_id).with_for_update())
-    if account is None:
-        return None
+def calculate_student_benefit_period(session: Session, account_id: uuid.UUID) -> tuple[datetime | None, datetime | None, int]:
+    """Return the current stacked Student benefit period for one linked account."""
     affiliation = session.get(StudentAffiliation, account_id)
-    profile = session.scalar(select(ProfessionalProfile).where(
-        ProfessionalProfile.account_id == account_id
-    ).with_for_update())
     active_purchases = session.scalars(
         select(StudentProductBenefit).where(
             StudentProductBenefit.account_id == account_id,
             StudentProductBenefit.provider == "vivaion_student",
             StudentProductBenefit.status == "active",
-        ).order_by(StudentProductBenefit.access_released_at, StudentProductBenefit.benefit_months.desc(), StudentProductBenefit.source_reference).with_for_update()
+        ).order_by(StudentProductBenefit.access_released_at, StudentProductBenefit.benefit_months.desc(), StudentProductBenefit.source_reference)
     ).all()
-
     starts_at: datetime | None = None
     expires_at: datetime | None = None
     max_rule_version = 0
@@ -82,6 +73,20 @@ def refresh_student_benefit_entitlement(session: Session, account_id: uuid.UUID,
             expires_at = base + timedelta(seconds=(full_end - base).total_seconds() * float(fraction))
             starts_at = released_at if starts_at is None else min(starts_at, released_at)
             max_rule_version = max(max_rule_version, purchase.rule_version)
+    return starts_at, expires_at, max_rule_version
+
+
+def refresh_student_benefit_entitlement(session: Session, account_id: uuid.UUID,
+                                        *, now: datetime | None = None) -> datetime | None:
+    """Recompute one aggregate entitlement from idempotent active purchase rows."""
+    now = _utc(now or datetime.now(timezone.utc))
+    account = session.scalar(select(Account).where(Account.id == account_id).with_for_update())
+    if account is None:
+        return None
+    profile = session.scalar(select(ProfessionalProfile).where(
+        ProfessionalProfile.account_id == account_id
+    ).with_for_update())
+    starts_at, expires_at, max_rule_version = calculate_student_benefit_period(session, account_id)
 
     if profile is None:
         return expires_at

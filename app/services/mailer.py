@@ -49,6 +49,17 @@ class SmtpAccountMailer:
                    "Defina uma senha própria pelo link seguro abaixo.\n\n" + url +
                    "\n\nO link é de uso único e expira em 24 horas. Se não foi você, ignore esta mensagem.")
 
+    def send_benefit_expiry(self, email: str, payload: dict) -> None:
+        days = int(payload.get("days_remaining", 0))
+        expires_on = str(payload.get("expires_on", ""))
+        message = str(payload.get("message", ""))
+        if days not in {1, 7, 30} or not expires_on or not message:
+            raise ValueError("Invalid benefit expiry email payload")
+        url = f"{self.public_url}/conta/avisos"
+        self._send(email, "Seu benefício Vivaion Conecta está perto do vencimento",
+                   message + "\n\nConsulte os avisos da sua conta: " + url +
+                   "\nA mensalidade e as condições vigentes serão exibidas antes de contratar.")
+
     def _send(self, recipient: str, subject: str, body: str) -> None:
         message = EmailMessage()
         message["From"] = self.sender

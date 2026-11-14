@@ -8,21 +8,27 @@
   let message = $state('');
   let error = $state('');
   let referralCode = $state('');
+  let nextPath = '/profissional/rascunho';
+
+  function safeNextPath(value: string | null) {
+    return value && value.startsWith('/') && !value.startsWith('//') && !/[\\\r\n]/.test(value) ? value : '/profissional/rascunho';
+  }
 
   function requestHeaders() {
     return { 'Content-Type': 'application/json', 'X-Conecta-Request': 'product' };
   }
 
   onMount(async () => {
+    const params = new URLSearchParams(window.location.search);
+    nextPath = safeNextPath(params.get('next'));
+    if (params.get('mode') === 'register') mode = 'register';
+    referralCode = params.get('ref') ?? '';
     try {
       const response = await fetch('/api/v1/auth/me', { credentials: 'same-origin' });
-      if (response.ok) window.location.replace('/profissional/rascunho');
+      if (response.ok) window.location.replace(nextPath);
     } catch {
       // Keep the form available if the product API is temporarily unreachable.
     }
-    const params = new URLSearchParams(window.location.search);
-    if (params.get('mode') === 'register') mode = 'register';
-    referralCode = params.get('ref') ?? '';
   });
 
   async function submit(event: SubmitEvent) {
@@ -43,7 +49,7 @@
         message = 'Se o endereço puder ser cadastrado, enviaremos instruções para confirmar o e-mail. Depois, entre para continuar.';
         password = '';
       } else {
-        window.location.assign('/profissional/rascunho');
+        window.location.assign(nextPath);
       }
     } catch (cause) {
       error = cause instanceof Error ? cause.message : 'Serviço indisponível. Tente novamente.';

@@ -29,14 +29,14 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from app.db.session import create_product_engine, create_session_factory
 from app.commercial_access import commercial_entitlement_accessible
 from app.db.models import (
-    Account, AccountCredential, AccountReferralCode, AuditEvent, BenefitRule, CommercialEntitlement, DashboardAdminRequest, EmailOutbox, EmailVerificationToken, ExternalIdentity, GamificationBadgeEvent, GamificationConfig, GamificationPointEntry, PasswordSetupToken, ReferralAttribution,
+    Account, AccountCredential, AccountNotification, AccountReferralCode, AuditEvent, BenefitRule, CommercialEntitlement, DashboardAdminRequest, EmailOutbox, EmailVerificationToken, ExternalIdentity, GamificationBadgeEvent, GamificationConfig, GamificationPointEntry, PasswordSetupToken, ReferralAttribution,
     ProfessionalDocument, ProfessionalProfile, ProfileVersion, ProviderEvent, StaffMembership,
     StudentAffiliation, StudentCourseCompletion, StudentProductBenefit,
 )
 from app.taxonomy import PROFESSIONS, AUDIENCES, TOPICS
 from app.search import search_catalog
 from app.services.profile_drafts import get_profile_draft, save_profile_draft
-from app.services.student_benefits import apply_student_product_event, refresh_student_benefit_entitlement
+from app.services.student_benefits import apply_student_product_event, calculate_student_benefit_period, refresh_student_benefit_entitlement
 from app.services.gamification import award_points_for_event, compensate_points, evaluate_badges_for_event, revoke_access_badges
 from app.services.email_outbox import derive_password_setup_token, password_setup_secret, process_email_outbox
 from app.services.documents import MAX_DOCUMENT_BYTES, remove_private_document, store_private_document
@@ -55,6 +55,7 @@ from app.services.auth import (
 class VerificationMailer(Protocol):
     def send_verification(self, email: str, token: str) -> None: ...
     def send_password_setup(self, email: str, token: str) -> None: ...
+    def send_benefit_expiry(self, email: str, payload: dict) -> None: ...
 
 
 class MailerUnavailable(RuntimeError):
@@ -1560,6 +1561,61 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 raise HTTPException(401, "Autenticação necessária")
             _session_row, account = result
             return {"account_id": str(account.id), "email": account.email_normalized}
+
+    @app.get("/api/v1/account/notifications")
+    def account_notifications(request: Request):
+        raw_session = request.cookies.get("conecta_session", "")
+        with session_factory() as db:
+            result = get_session(db, raw_session) if raw_session else None
+            if result is None:
+                raise HTTPException(401, "Autenticação necessária")
+            _session_row, account = result
+            _starts_at, current_expiry, _rule_version = calculate_student_benefit_period(db, account.id)
+            rows = db.scalars(
+                select(AccountNotification).where(AccountNotification.account_id == account.id)
+                .order_by(AccountNotification.created_at.desc(), AccountNotification.id.desc()).limit(50)
+            ).all()
+            items = []
+            for item in rows:
+                if item.category == "benefit_expiry":
+                    if current_expiry is None or item.benefit_expires_at is None:
+                        continue
+                    stored_expiry = item.benefit_expires_at
+                    if stored_expiry.tzinfo is None:
+                        stored_expiry = stored_expiry.replace(tzinfo=timezone.utc)
+                    current = current_expiry if current_expiry.tzinfo else current_expiry.replace(tzinfo=timezone.utc)
+                    if stored_expiry.astimezone(timezone.utc) != current.astimezone(timezone.utc):
+                        continue
+                items.append({
+                    "id": str(item.id), "category": item.category, "title": item.title,
+                    "message": item.message, "read_at": item.read_at.isoformat() if item.read_at else None,
+                    "created_at": item.created_at.isoformat(),
+                })
+            return {"items": items, "unread_count": sum(1 for item in items if item["read_at"] is None)}
+
+    @app.post("/api/v1/account/notifications/{notification_id}/read")
+    def mark_account_notification_read(notification_id: str, request: Request):
+        try:
+            parsed_id = uuid.UUID(notification_id)
+        except ValueError:
+            raise HTTPException(404, "Aviso não encontrado") from None
+        raw_session = request.cookies.get("conecta_session", "")
+        csrf_cookie = request.cookies.get("conecta_csrf", "")
+        csrf_header = request.headers.get("x-csrf-token", "")
+        with session_factory() as db, db.begin():
+            result = get_session(db, raw_session) if raw_session else None
+            if result is None:
+                raise HTTPException(401, "Autenticação necessária")
+            session_row, account = result
+            if not check_csrf(session_row, csrf_cookie, csrf_header):
+                raise HTTPException(403, "Token CSRF inválido")
+            item = db.scalar(select(AccountNotification).where(
+                AccountNotification.id == parsed_id, AccountNotification.account_id == account.id,
+            ).with_for_update())
+            if item is None:
+                raise HTTPException(404, "Aviso não encontrado")
+            item.read_at = item.read_at or datetime.now(timezone.utc)
+            return {"ok": True, "read_at": item.read_at.isoformat()}
 
     @app.get("/api/v1/professionals/draft")
     def read_professional_draft(request: Request):

@@ -1,4 +1,4 @@
-"""Durable, retryable delivery of one-time Conecta account emails."""
+"""Durable, retryable delivery of Conecta account and benefit emails."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -7,13 +7,15 @@ import hashlib
 import hmac
 import os
 import uuid
+from typing import Any
 
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app.db.models import (
-    Account, AccountCredential, EmailOutbox, PasswordSetupToken, StudentAffiliation,
+    Account, AccountCredential, AccountNotification, EmailOutbox, PasswordSetupToken, StudentAffiliation,
 )
+from app.services.student_benefits import calculate_student_benefit_period
 
 TOKEN_TTL = timedelta(hours=24)
 LOCK_TTL = timedelta(minutes=10)
@@ -40,13 +42,19 @@ def derive_password_setup_token(event_id: str, secret: bytes) -> str:
     return hmac.new(secret, b"vivaion-conecta-password-setup:" + event_id.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
+def _utc(value: datetime) -> datetime:
+    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+
+
 @dataclass(frozen=True)
 class ClaimedEmail:
     outbox_id: uuid.UUID
     account_id: uuid.UUID
     recipient: str
     event_id: str
-    token: str
+    template: str
+    token: str | None
+    payload: dict[str, Any]
 
 
 def _claim(session_factory, *, secret: bytes, now: datetime, event_id: str | None) -> ClaimedEmail | None:
@@ -64,31 +72,70 @@ def _claim(session_factory, *, secret: bytes, now: datetime, event_id: str | Non
         if row is None:
             return None
         account = db.get(Account, row.account_id)
-        affiliation = db.get(StudentAffiliation, row.account_id)
-        credential = db.get(AccountCredential, row.account_id)
-        token_row = db.get(PasswordSetupToken, row.account_id)
-        if (account is None or account.status != "pending_verification" or affiliation is None
-                or affiliation.status != "active" or credential is not None or token_row is None
-                or token_row.consumed_at is not None):
-            row.status = "dead"
-            row.locked_at = None
-            row.last_error_code = "account_not_pending_setup"
-            return None
-        row.status = "processing"
-        row.attempt_count += 1
-        row.locked_at = now
-        row.last_error_code = None
-        token_row.expires_at = now + TOKEN_TTL
-        return ClaimedEmail(
-            outbox_id=row.id, account_id=account.id, recipient=account.email_normalized,
-            event_id=row.provider_event_id, token=derive_password_setup_token(row.provider_event_id, secret),
-        )
+        if row.template == "password_setup":
+            affiliation = db.get(StudentAffiliation, row.account_id)
+            credential = db.get(AccountCredential, row.account_id)
+            token_row = db.get(PasswordSetupToken, row.account_id)
+            if (account is None or account.status != "pending_verification" or affiliation is None
+                    or affiliation.status != "active" or credential is not None or token_row is None
+                    or token_row.consumed_at is not None):
+                row.status = "dead"
+                row.locked_at = None
+                row.last_error_code = "account_not_pending_setup"
+                return None
+            row.status = "processing"
+            row.attempt_count += 1
+            row.locked_at = now
+            row.last_error_code = None
+            token_row.expires_at = now + TOKEN_TTL
+            return ClaimedEmail(
+                outbox_id=row.id, account_id=account.id, recipient=account.email_normalized,
+                event_id=row.provider_event_id, template=row.template,
+                token=derive_password_setup_token(row.provider_event_id, secret), payload={},
+            )
+
+        if row.template == "benefit_expiry":
+            try:
+                notification_id = uuid.UUID(str(row.payload_json.get("notification_id", "")))
+            except (TypeError, ValueError):
+                notification_id = None
+            notification = db.get(AccountNotification, notification_id) if notification_id else None
+            if (account is None or account.status != "active" or notification is None
+                    or notification.account_id != account.id or notification.category != "benefit_expiry"
+                    or notification.benefit_expires_at is None):
+                row.status = "dead"
+                row.locked_at = None
+                row.last_error_code = "benefit_notification_invalid"
+                return None
+            _starts_at, current_expiry, _rule_version = calculate_student_benefit_period(db, account.id)
+            if current_expiry is None or _utc(current_expiry) != _utc(notification.benefit_expires_at):
+                row.status = "dead"
+                row.locked_at = None
+                row.last_error_code = "benefit_period_changed"
+                notification.read_at = notification.read_at or now
+                return None
+            row.status = "processing"
+            row.attempt_count += 1
+            row.locked_at = now
+            row.last_error_code = None
+            return ClaimedEmail(
+                outbox_id=row.id, account_id=account.id, recipient=account.email_normalized,
+                event_id=row.provider_event_id, template=row.template, token=None,
+                payload={"title": notification.title, "message": notification.message,
+                         "expires_on": notification.payload_json.get("expires_on"),
+                         "days_remaining": notification.payload_json.get("days_remaining")},
+            )
+
+        row.status = "dead"
+        row.locked_at = None
+        row.last_error_code = "email_template_unsupported"
+        return None
 
 
 def process_email_outbox(session_factory, mailer, *, secret: bytes,
                          limit: int = 25, event_id: str | None = None,
                          now: datetime | None = None) -> dict[str, int]:
-    """Attempt email delivery; SMTP failure persists a bounded exponential retry."""
+    """Attempt delivery; SMTP failure persists a bounded exponential retry."""
     if not 1 <= limit <= 100:
         raise ValueError("limit must be between 1 and 100")
     now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
@@ -98,7 +145,12 @@ def process_email_outbox(session_factory, mailer, *, secret: bytes,
         if claim is None:
             break
         try:
-            mailer.send_password_setup(claim.recipient, claim.token)
+            if claim.template == "password_setup" and claim.token is not None:
+                mailer.send_password_setup(claim.recipient, claim.token)
+            elif claim.template == "benefit_expiry":
+                mailer.send_benefit_expiry(claim.recipient, claim.payload)
+            else:
+                raise RuntimeError("unsupported email template")
         except Exception:
             with session_factory() as db, db.begin():
                 row = db.scalar(select(EmailOutbox).where(EmailOutbox.id == claim.outbox_id).with_for_update())

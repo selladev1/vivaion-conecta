@@ -53,7 +53,7 @@ cleanup() {
   if [[ -d "$STAGING" ]]; then rm -rf "$STAGING"; fi
   if [[ "$status" -ne 0 && "$SWITCHED" -eq 1 ]]; then
     trap - ERR
-    systemctl disable --now conecta-product-hml-email-outbox.timer >/dev/null 2>&1 || true
+    systemctl disable --now conecta-product-hml-email-outbox.timer conecta-product-hml-benefit-reminders.timer >/dev/null 2>&1 || true
     ln -s "$PREVIOUS" "$REPO/current.rollback"
     mv -Tf "$REPO/current.rollback" "$CURRENT"
     systemctl restart vivaion-conecta-product-hml-api.service vivaion-conecta-product-hml-web.service || true
@@ -84,7 +84,7 @@ fi
 mkdir -p "$STAGING/web/build"
 cp -a "$SOURCE_DIR/web/build/." "$STAGING/web/build/"
 ln -s "$(readlink -f "$PREVIOUS/venv")" "$STAGING/venv"
-if [[ ! -s "$STAGING/web/build/index.js" || ! -f "$STAGING/alembic/versions/0006_durable_email_outbox.py" ]]; then
+if [[ ! -s "$STAGING/web/build/index.js" || ! -f "$STAGING/alembic/versions/0013_account_benefit_notifications.py" || ! -f "$STAGING/ops/conecta-product-hml-benefit-reminders.service" || ! -f "$STAGING/ops/conecta-product-hml-benefit-reminders.timer" ]]; then
   echo "Release payload is incomplete." >&2
   exit 2
 fi
@@ -107,12 +107,14 @@ sudo -u postgres env CONECTA_DATABASE_URL='postgresql+psycopg:///vivaion_conecta
   bash -c "cd \"$TARGET\" && ./venv/bin/alembic -c alembic.ini upgrade head"
 install -o root -g root -m 0644 "$TARGET/ops/conecta-product-hml-email-outbox.service" /etc/systemd/system/conecta-product-hml-email-outbox.service
 install -o root -g root -m 0644 "$TARGET/ops/conecta-product-hml-email-outbox.timer" /etc/systemd/system/conecta-product-hml-email-outbox.timer
+install -o root -g root -m 0644 "$TARGET/ops/conecta-product-hml-benefit-reminders.service" /etc/systemd/system/conecta-product-hml-benefit-reminders.service
+install -o root -g root -m 0644 "$TARGET/ops/conecta-product-hml-benefit-reminders.timer" /etc/systemd/system/conecta-product-hml-benefit-reminders.timer
 systemctl daemon-reload
 ln -s "$TARGET" "$REPO/current.next"
 mv -Tf "$REPO/current.next" "$CURRENT"
 SWITCHED=1
 systemctl restart vivaion-conecta-product-hml-api.service vivaion-conecta-product-hml-web.service
-systemctl enable --now conecta-product-hml-email-outbox.timer
+systemctl enable --now conecta-product-hml-email-outbox.timer conecta-product-hml-benefit-reminders.timer
 for attempt in $(seq 1 30); do
   api="$(curl --max-time 3 -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:8089/api/v1/healthz || true)"
   web="$(curl --max-time 3 -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:8087/ || true)"

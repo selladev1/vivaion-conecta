@@ -421,6 +421,7 @@ class EmailOutbox(Base):
     provider_event_id: Mapped[str] = mapped_column(String(160), nullable=False)
     account_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("accounts.id", ondelete="CASCADE"), nullable=False)
     template: Mapped[str] = mapped_column(String(40), nullable=False)
+    payload_json: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
     attempt_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     next_attempt_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
@@ -431,11 +432,32 @@ class EmailOutbox(Base):
 
     __table_args__ = (
         UniqueConstraint("provider", "provider_event_id", "template", name="uq_email_outbox_provider_event_template"),
-        CheckConstraint("provider = 'vivaion_student'", name="ck_email_outbox_provider"),
-        CheckConstraint("template IN ('password_setup')", name="ck_email_outbox_template"),
+        CheckConstraint("provider IN ('vivaion_student','conecta_notifications')", name="ck_email_outbox_provider"),
+        CheckConstraint("template IN ('password_setup','benefit_expiry')", name="ck_email_outbox_template"),
         CheckConstraint("status IN ('pending','processing','sent','dead')", name="ck_email_outbox_status"),
         CheckConstraint("attempt_count >= 0", name="ck_email_outbox_attempts"),
         Index("ix_email_outbox_pending", "status", "next_attempt_at", "created_at"),
+    )
+
+
+class AccountNotification(Base):
+    __tablename__ = "account_notifications"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    account_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("accounts.id", ondelete="CASCADE"), nullable=False)
+    notification_key: Mapped[str] = mapped_column(String(160), nullable=False)
+    category: Mapped[str] = mapped_column(String(40), nullable=False)
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    message: Mapped[str] = mapped_column(String(1000), nullable=False)
+    payload_json: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    benefit_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        UniqueConstraint("account_id", "notification_key", name="uq_account_notification_key"),
+        CheckConstraint("category IN ('benefit_expiry')", name="ck_account_notification_category"),
+        Index("ix_account_notifications_account_created", "account_id", "created_at"),
     )
 
 
