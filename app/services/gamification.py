@@ -173,6 +173,41 @@ def _badge_idempotency_key(*parts: str) -> str:
     return hashlib.sha256("\x1f".join(parts).encode("utf-8")).hexdigest()
 
 
+def _award_badge_points(
+    session: Session, *, account_id: uuid.UUID, badge_event: GamificationBadgeEvent,
+    config: GamificationConfig,
+) -> GamificationPointEntry | None:
+    """Append the badge's point value as an immutable award tied to this grant."""
+    points = config.payload.get("points_awarded", 0)
+    if not isinstance(points, int) or isinstance(points, bool) or points <= 0:
+        return None
+    key = _idempotency_key("badge-points", str(badge_event.id))
+    prior = session.scalar(select(GamificationPointEntry).where(GamificationPointEntry.idempotency_key == key))
+    if prior is not None:
+        return prior
+    row = GamificationPointEntry(
+        account_id=account_id,
+        event_key="badge.awarded",
+        source_reference=str(badge_event.id),
+        rule_key=config.config_key,
+        rule_version=config.version_number,
+        points_delta=points,
+        idempotency_key=key,
+        award_snapshot={
+            "source": "badge_award",
+            "badge_event_id": str(badge_event.id),
+            "badge_key": config.config_key,
+            "badge_title": config.title,
+            "badge_version": config.version_number,
+            "points_awarded": points,
+            "badge_config_id": str(config.id),
+        },
+    )
+    session.add(row)
+    session.flush()
+    return row
+
+
 def evaluate_badges_for_event(
     session: Session, *, account_id: uuid.UUID, event_key: str,
     source_reference: str, product_reference: str | None = None,
@@ -284,6 +319,7 @@ def evaluate_badges_for_event(
         session.add(row)
         session.flush()
         awards.append(row)
+        _award_badge_points(session, account_id=account_id, badge_event=row, config=config)
     return awards
 
 
@@ -341,4 +377,32 @@ def revoke_access_badges(
         session.add(row)
         session.flush()
         created.append(row)
+        badge_point_entries = session.scalars(
+            select(GamificationPointEntry).where(
+                GamificationPointEntry.account_id == account_id,
+                GamificationPointEntry.event_key == "badge.awarded",
+                GamificationPointEntry.source_reference == str(grant.id),
+                GamificationPointEntry.reversal_of.is_(None),
+            )
+        ).all()
+        for entry in badge_point_entries:
+            compensate_points(
+                session, entry_id=entry.id,
+                correction_reference=f"badge-revoke:{row.id}:{entry.id}",
+                reason="Badge de acesso revogado após perda do acesso ao produto.",
+            )
+    access_point_entries = session.scalars(
+        select(GamificationPointEntry).where(
+            GamificationPointEntry.account_id == account_id,
+            GamificationPointEntry.event_key == "course.access_released",
+            GamificationPointEntry.source_reference == source_reference,
+            GamificationPointEntry.reversal_of.is_(None),
+        )
+    ).all()
+    for entry in access_point_entries:
+        compensate_points(
+            session, entry_id=entry.id,
+            correction_reference=f"access-revoke:{hashlib.sha256(event_reference.encode()).hexdigest()[:32]}:{entry.id}",
+            reason="Pontos de acesso removidos após cancelamento do produto.",
+        )
     return created
