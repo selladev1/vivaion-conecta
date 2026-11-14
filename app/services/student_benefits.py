@@ -138,6 +138,8 @@ def apply_student_product_event(session: Session, *, account_id: uuid.UUID,
         raise ValueError("Invalid benefit fraction") from None
     if not fraction.is_finite() or fraction <= 0 or fraction > 1:
         raise ValueError("Invalid benefit fraction")
+    if active and fraction != Decimal("1"):
+        raise ValueError("Conecta benefit requires the product to be fully paid")
     if not active:
         fraction = Decimal("1")
     row = session.scalar(select(StudentProductBenefit).where(

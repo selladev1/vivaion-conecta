@@ -8,8 +8,9 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, select
 from sqlalchemy.pool import StaticPool
 
-from app.db.models import Account, Base, GamificationConfig, GamificationPointEntry
+from app.db.models import Account, Base, BenefitRule, GamificationConfig, GamificationPointEntry, StudentAffiliation, StudentProductBenefit
 from app.services.gamification import award_points, compensate_points
+from app.services.student_benefits import apply_student_product_event
 from app.product_app import create_product_app
 
 ORIGIN = "http://testserver"
@@ -111,4 +112,29 @@ def test_point_awards_keep_the_original_rule_snapshot_and_corrections_are_append
         assert later.points_delta == 5 and later.rule_version == 2
         assert correction.points_delta == -2 and correction.reversal_of == original.id
         assert db.scalar(select(GamificationPointEntry).where(GamificationPointEntry.id == original.id)).award_snapshot["base_points"] == 2
+    engine.dispose()
+
+
+def test_partial_product_payment_cannot_leave_a_partial_conecta_benefit():
+    from datetime import datetime, timezone
+    from sqlalchemy.orm import Session
+
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    account_id = uuid.uuid4()
+    now = datetime.now(timezone.utc)
+    with Session(engine) as db, db.begin():
+        db.add(Account(id=account_id, email_normalized="benefit@example.test", status="active"))
+        db.add(StudentAffiliation(account_id=account_id, issuer="https://student.example.test", subject="student-1", status="active", last_event_id="link-1", source_changed_at=now))
+        db.add(BenefitRule(provider="vivaion_student", product_reference="curso_livre", benefit_type="exemption", duration_months=3, version=1, active=True))
+        db.flush()
+        try:
+            apply_student_product_event(db, account_id=account_id, event_id="event-partial", source_reference="purchase-1", product_type="curso_livre", access_released_at=now, changed_at=now, active=True, benefit_fraction="0.5")
+            assert False, "A partial purchase must not grant fractional Conecta time"
+        except ValueError as exc:
+            assert "fully paid" in str(exc)
+        result = apply_student_product_event(db, account_id=account_id, event_id="event-paid", source_reference="purchase-1", product_type="curso_livre", access_released_at=now, changed_at=now, active=True, benefit_fraction="1")
+        assert result == "benefit_updated"
+        benefit = db.query(StudentProductBenefit).filter_by(source_reference="purchase-1").one()
+        assert benefit.status == "active" and benefit.benefit_fraction == 1
     engine.dispose()
