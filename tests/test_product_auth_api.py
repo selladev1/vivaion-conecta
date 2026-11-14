@@ -550,6 +550,53 @@ def product_event_payload(*, event_type, subject, source_reference, product_type
     }
 
 
+def test_student_course_completion_event_is_signature_checked_and_idempotent(setup_api, monkeypatch):
+    engine, _mailer, client = setup_api
+    secret = "c" * 40
+    monkeypatch.setenv("VIVAION_WEBHOOK_SECRET", secret)
+    subject = uuid.uuid4()
+    account_id = uuid.uuid4()
+    completed_at = datetime(2026, 11, 14, 12, 0, tzinfo=timezone.utc)
+    source_reference = hashlib.sha256(b"vivaion-student-certificate:v1:synthetic").hexdigest()
+    event_id = uuid.uuid4()
+    payload = {
+        "event_id": str(event_id),
+        "event_type": "student.conecta.course_completed",
+        "issuer": "https://student.vivaion.com.br",
+        "subject": str(subject),
+        "source_reference": source_reference,
+        "product_type": "formacao",
+        "completed_at": completed_at.isoformat(),
+        "changed_at": completed_at.isoformat(),
+    }
+    with Session(engine) as db, db.begin():
+        account = Account(id=account_id, email_normalized="completion@example.test", status="active")
+        db.add_all([
+            account,
+            ExternalIdentity(
+                id=uuid.uuid4(), account_id=account_id,
+                issuer="https://student.vivaion.com.br", subject=str(subject),
+                provider="vivaion_student",
+            ),
+            StudentAffiliation(
+                account_id=account_id, issuer="https://student.vivaion.com.br",
+                subject=str(subject), status="active", last_event_id=str(uuid.uuid4()),
+                source_changed_at=completed_at - timedelta(days=1),
+            ),
+        ])
+
+    first = signed_student_event(client, payload, secret=secret)
+    assert first.status_code == 202
+    assert first.json()["outcome"] == "course_completion_recorded"
+    replay = signed_student_event(client, payload, secret=secret)
+    assert replay.status_code == 202
+
+    with Session(engine) as db:
+        event = db.scalar(select(ProviderEvent).where(ProviderEvent.provider_event_id == str(event_id)))
+        assert event is not None
+        assert event.processing_status == "processed"
+        assert db.query(ProviderEvent).filter_by(provider_event_id=str(event_id)).count() == 1
+
 def test_student_product_benefits_sum_calendar_months_idempotently_and_revoke(setup_api, monkeypatch):
     engine, mailer, client = setup_api
     subject = uuid.uuid4()
