@@ -1756,7 +1756,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
 
     @app.post("/api/v1/admin/professionals/suspension")
     def set_professional_suspension(data: ProfessionalSuspensionInput, request: Request):
-        permission = "conecta:reviews:write"
+        permission = "conecta:professionals:suspend"
         identity = verify_dashboard_admin_request(request, permission)
         professional_id = uuid.UUID(data.professional_id)
         with session_factory() as db, db.begin():
