@@ -49,6 +49,12 @@ class SmtpAccountMailer:
                    "Defina uma senha própria pelo link seguro abaixo.\n\n" + url +
                    "\n\nO link é de uso único e expira em 24 horas. Se não foi você, ignore esta mensagem.")
 
+    def send_password_reset(self, email: str, token: str) -> None:
+        url = f"{self.public_url}/conta/redefinir-senha#token={token}"
+        self._send(email, "Redefina sua senha — Vivaion Conecta",
+                   "Recebemos uma solicitação para redefinir a senha da sua conta Vivaion Conecta.\n\n" + url +
+                   "\n\nO link é de uso único e expira em 30 minutos. Se não foi você, ignore esta mensagem; sua senha atual permanece válida.")
+
     def send_benefit_expiry(self, email: str, payload: dict) -> None:
         days = int(payload.get("days_remaining", 0))
         expires_on = str(payload.get("expires_on", ""))

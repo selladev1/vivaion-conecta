@@ -141,6 +141,20 @@ class PasswordSetupToken(Base):
     __table_args__ = (Index("ix_password_setup_expiry", "expires_at"),)
 
 
+class PasswordResetToken(Base):
+    """One-use, expiring capability to replace an existing account password."""
+    __tablename__ = "password_reset_tokens"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    account_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("accounts.id", ondelete="CASCADE"), nullable=False)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (Index("ix_password_reset_account", "account_id", "created_at"), Index("ix_password_reset_expiry", "expires_at"))
+
+
 class AccountSession(Base):
     __tablename__ = "account_sessions"
 

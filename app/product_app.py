@@ -15,7 +15,7 @@ import time
 from typing import Protocol
 from urllib.parse import urlparse
 
-from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from pathlib import Path
@@ -29,7 +29,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from app.db.session import create_product_engine, create_session_factory
 from app.commercial_access import commercial_entitlement_accessible
 from app.db.models import (
-    Account, AccountContact, AccountCredential, AccountSession, AccountNotification, AccountReferralCode, AuditEvent, BenefitRule, CommercialEntitlement, DashboardAdminRequest, EmailOutbox, EmailVerificationToken, ExternalIdentity, GamificationBadgeEvent, GamificationConfig, GamificationPointEntry, PasswordSetupToken, ReferralAttribution, ServiceReview, ServiceReviewInvitation,
+    Account, AccountContact, AccountCredential, AccountSession, AccountNotification, AccountReferralCode, AuditEvent, BenefitRule, CommercialEntitlement, DashboardAdminRequest, EmailOutbox, EmailVerificationToken, ExternalIdentity, GamificationBadgeEvent, GamificationConfig, GamificationPointEntry, PasswordSetupToken, PasswordResetToken, ReferralAttribution, ServiceReview, ServiceReviewInvitation,
     ProfessionalDocument, ProfessionalProfile, ProfileVersion, ProviderEvent, StaffMembership,
     StudentAffiliation, StudentCourseCompletion, StudentProductBenefit,
 )
@@ -55,6 +55,7 @@ from app.services.auth import (
 class VerificationMailer(Protocol):
     def send_verification(self, email: str, token: str) -> None: ...
     def send_password_setup(self, email: str, token: str) -> None: ...
+    def send_password_reset(self, email: str, token: str) -> None: ...
     def send_benefit_expiry(self, email: str, payload: dict) -> None: ...
 
 
@@ -122,6 +123,24 @@ class VerifyInput(StrictModel):
 
 class SetPasswordInput(StrictModel):
     token: str = Field(min_length=32, max_length=128)
+    password: str = Field(min_length=12, max_length=128)
+
+
+class PasswordResetRequestInput(StrictModel):
+    email: str = Field(min_length=5, max_length=320)
+
+    @field_validator("email")
+    @classmethod
+    def valid_email_shape(cls, value: str) -> str:
+        value = value.strip()
+        parsed = parseaddr(value)[1]
+        if parsed != value or not re.fullmatch(r"[^@\s]{1,64}@[^@\s.]+(?:\.[^@\s.]+)+", value):
+            raise ValueError("Invalid email")
+        return value.casefold()
+
+
+class PasswordResetInput(StrictModel):
+    token: str = Field(min_length=32, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")
     password: str = Field(min_length=12, max_length=128)
 
 
@@ -431,7 +450,7 @@ class ProductRequestGuard(BaseHTTPMiddleware):
         if request.url.path.startswith("/api/v1/"):
             client = request.client.host if request.client else "unknown"
             route = request.url.path.rsplit("/", 1)[-1]
-            limits = {"register": 5, "login": 10, "verify-email": 10, "set-password": 5, "events": 60, "draft": 30, "logout": 30, "search": 60, "documents": 8, "submit": 5, "decision": 30, "student-link": 5, "invitations": 20, "service-reviews": 5}
+            limits = {"register": 5, "login": 10, "verify-email": 10, "set-password": 5, "request-reset": 3, "reset-password": 5, "events": 60, "draft": 30, "logout": 30, "search": 60, "documents": 8, "submit": 5, "decision": 30, "student-link": 5, "invitations": 20, "service-reviews": 5}
             if request.method in {"POST", "PUT"} and route in limits and not self.limiter.allow(client, route, limits[route]):
                 return JSONResponse({"detail": "Muitas tentativas. Tente novamente em um minuto."}, 429,
                                     headers={"Retry-After": "60", "Cache-Control": "no-store"})
@@ -1516,6 +1535,66 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 limit=1, event_id=setup_event_id,
             )
         return {"accepted": True, "outcome": outcome}
+
+    @app.post("/api/v1/auth/request-reset")
+    def request_password_reset(data: PasswordResetRequestInput, background_tasks: BackgroundTasks):
+        now = datetime.now(timezone.utc)
+        raw_token = None
+        recipient = None
+        with session_factory() as db, db.begin():
+            account = db.scalar(select(Account).where(Account.email_normalized == data.email).with_for_update())
+            if account is not None and account.status == "active" and db.get(AccountCredential, account.id) is not None:
+                # A new request invalidates earlier links and bounds outstanding rows per account.
+                prior_tokens = db.scalars(select(PasswordResetToken).where(
+                    PasswordResetToken.account_id == account.id,
+                    PasswordResetToken.consumed_at.is_(None),
+                ).with_for_update()).all()
+                for prior in prior_tokens:
+                    prior.consumed_at = now
+                raw_token = secrets.token_urlsafe(32)
+                recipient = account.email_normalized
+                db.add(PasswordResetToken(
+                    id=uuid.uuid4(), account_id=account.id,
+                    token_hash=hashlib.sha256(raw_token.encode("utf-8")).hexdigest(),
+                    expires_at=now + timedelta(minutes=30), created_at=now,
+                ))
+        if raw_token is not None and recipient is not None:
+            # Send after the response so request timing does not reveal account existence.
+            background_tasks.add_task(app.state.mailer.send_password_reset, recipient, raw_token)
+        return {"message": "Se houver uma conta ativa para esse e-mail, enviaremos um link para redefinir a senha."}
+
+    @app.post("/api/v1/auth/reset-password")
+    def reset_password(data: PasswordResetInput):
+        token_hash = hashlib.sha256(data.token.encode("utf-8")).hexdigest()
+        now = datetime.now(timezone.utc)
+        with session_factory() as db, db.begin():
+            token = db.scalar(select(PasswordResetToken).where(
+                PasswordResetToken.token_hash == token_hash,
+            ).with_for_update())
+            expires_at = token.expires_at if token is not None else None
+            if expires_at is not None and expires_at.tzinfo is None:
+                expires_at = expires_at.replace(tzinfo=timezone.utc)
+            if token is None or token.consumed_at is not None or expires_at <= now:
+                raise HTTPException(400, "Link inválido ou expirado")
+            account = db.scalar(select(Account).where(Account.id == token.account_id).with_for_update())
+            credential = db.get(AccountCredential, account.id) if account is not None else None
+            if account is None or account.status != "active" or credential is None:
+                raise HTTPException(400, "Link inválido ou expirado")
+            credential.password_hash = hash_password(data.password)
+            credential.changed_at = now
+            token.consumed_at = now
+            db.add(AuditEvent(
+                id=uuid.uuid4(), actor_account_id=account.id,
+                action="account.password_reset", target_type="account",
+                target_id=str(account.id), details={"method": "email_token"},
+            ))
+            sessions = db.scalars(select(AccountSession).where(
+                AccountSession.account_id == account.id,
+                AccountSession.revoked_at.is_(None),
+            ).with_for_update()).all()
+            for session_row in sessions:
+                session_row.revoked_at = now
+        return {"ok": True, "message": "Senha redefinida. Entre novamente com sua nova senha."}
 
     @app.post("/api/v1/auth/set-password")
     def set_password(data: SetPasswordInput):
