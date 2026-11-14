@@ -5,10 +5,11 @@ import time
 import uuid
 
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, select
 from sqlalchemy.pool import StaticPool
 
-from app.db.models import Base
+from app.db.models import Account, Base, GamificationConfig, GamificationPointEntry
+from app.services.gamification import award_points, compensate_points
 from app.product_app import create_product_app
 
 ORIGIN = "http://testserver"
@@ -75,4 +76,39 @@ def test_dashboard_bff_can_read_and_publish_immutable_rule_versions(monkeypatch)
         rule = next(row for row in loaded.json()["configs"] if row["id"] == created.json()["id"])
         assert rule["status"] == "published"
         assert rule["payload"]["points"] == 1
+    engine.dispose()
+
+
+def test_point_awards_keep_the_original_rule_snapshot_and_corrections_are_append_only():
+    from sqlalchemy.orm import Session
+    from datetime import datetime, timezone
+
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    account_id = uuid.uuid4()
+    now = datetime.now(timezone.utc)
+    with Session(engine) as db, db.begin():
+        db.add(Account(id=account_id, email_normalized="gamification@example.test", status="active"))
+        first = GamificationConfig(
+            config_type="rule", config_key="review.submitted", version_number=1, status="published",
+            title="Avaliação enviada", payload={"event_key":"review.submitted","recipient":"actor","points":2},
+            created_by="test", published_at=now, effective_at=now,
+        )
+        db.add(first); db.flush()
+        original = award_points(db, account_id=account_id, event_key="review.submitted", source_reference="review-1", rule_key="review.submitted", at=now)
+        duplicate = award_points(db, account_id=account_id, event_key="review.submitted", source_reference="review-1", rule_key="review.submitted", at=now)
+        assert original.id == duplicate.id
+        db.add(GamificationConfig(
+            config_type="rule", config_key="review.submitted", version_number=2, status="published",
+            title="Nova regra", payload={"event_key":"review.submitted","recipient":"actor","points":5},
+            created_by="test", published_at=now, effective_at=now,
+        )); db.flush()
+        replay_after_new_version = award_points(db, account_id=account_id, event_key="review.submitted", source_reference="review-1", rule_key="review.submitted", at=now)
+        later = award_points(db, account_id=account_id, event_key="review.submitted", source_reference="review-2", rule_key="review.submitted", at=now)
+        correction = compensate_points(db, entry_id=original.id, correction_reference="support-case-1", reason="Correção administrativa aprovada")
+        assert original.points_delta == 2 and original.rule_version == 1
+        assert replay_after_new_version.id == original.id
+        assert later.points_delta == 5 and later.rule_version == 2
+        assert correction.points_delta == -2 and correction.reversal_of == original.id
+        assert db.scalar(select(GamificationPointEntry).where(GamificationPointEntry.id == original.id)).award_snapshot["base_points"] == 2
     engine.dispose()
