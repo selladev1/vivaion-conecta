@@ -214,6 +214,33 @@ class GamificationConfigInput(StrictModel):
         return value
 
 
+class GamificationLedgerSearchInput(StrictModel):
+    page: int = Field(default=1, ge=1, le=10_000)
+    page_size: int = Field(default=50, ge=1, le=100)
+    event_key: str | None = Field(default=None, min_length=1, max_length=80)
+    email: str | None = Field(default=None, min_length=5, max_length=320)
+    from_at: datetime | None = None
+    to_at: datetime | None = None
+
+    @field_validator("event_key")
+    @classmethod
+    def valid_event_key(cls, value: str | None) -> str | None:
+        if value is not None and not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,79}", value.strip().lower()):
+            raise ValueError("Evento inválido")
+        return value.strip().lower() if value is not None else None
+
+    @field_validator("email")
+    @classmethod
+    def normalize_email_filter(cls, value: str | None) -> str | None:
+        return value.strip().casefold() if value is not None else None
+
+    @field_validator("from_at", "to_at")
+    @classmethod
+    def require_timezone(cls, value: datetime | None) -> datetime | None:
+        if value is not None and value.tzinfo is None:
+            raise ValueError("Informe a data com fuso horário")
+        return value.astimezone(timezone.utc) if value is not None else None
+
 class GamificationPublishInput(StrictModel):
     config_id: str
     effective_at: datetime | None = None
@@ -694,6 +721,51 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     "reversal_of": str(entry.reversal_of) if entry.reversal_of else None,
                     "snapshot": entry.event_snapshot, "created_at": entry.created_at.isoformat(),
                 } for entry, email in badge_rows],
+            }
+
+    @app.post("/api/v1/admin/gamification/ledger/search")
+    def dashboard_admin_search_gamification_ledger(data: GamificationLedgerSearchInput, request: Request):
+        identity = verify_dashboard_admin_request(request, "conecta:gamification:read")
+        if data.from_at and data.to_at and data.from_at > data.to_at:
+            raise HTTPException(422, "O início do período precisa ser anterior ao fim")
+        with session_factory() as db:
+            require_admin_actor(db, request, identity)
+            query = select(GamificationPointEntry, Account.email_normalized).join(
+                Account, Account.id == GamificationPointEntry.account_id,
+            )
+            if data.event_key:
+                query = query.where(GamificationPointEntry.event_key == data.event_key)
+            if data.email:
+                query = query.where(Account.email_normalized == data.email)
+            if data.from_at:
+                query = query.where(GamificationPointEntry.created_at >= data.from_at)
+            if data.to_at:
+                query = query.where(GamificationPointEntry.created_at <= data.to_at)
+            total = int(db.scalar(select(func.count()).select_from(query.subquery())) or 0)
+            offset = (data.page - 1) * data.page_size
+            rows = db.execute(
+                query.order_by(GamificationPointEntry.created_at.desc(), GamificationPointEntry.id.desc())
+                .offset(offset).limit(data.page_size)
+            ).all()
+            entry_ids = [entry.id for entry, _email in rows]
+            corrected_ids = set(db.scalars(
+                select(GamificationPointEntry.reversal_of).where(
+                    GamificationPointEntry.reversal_of.in_(entry_ids or [uuid.UUID(int=0)])
+                )
+            ).all())
+            return {
+                "items": [{
+                    "id": str(entry.id), "account_id": str(entry.account_id),
+                    "email_masked": (email[:1] + "***@" + email.split("@", 1)[1]) if "@" in email else "***",
+                    "event_key": entry.event_key, "source_reference": entry.source_reference,
+                    "rule_key": entry.rule_key, "rule_version": entry.rule_version,
+                    "points_delta": entry.points_delta,
+                    "reversal_of": str(entry.reversal_of) if entry.reversal_of else None,
+                    "corrected": entry.id in corrected_ids,
+                    "created_at": entry.created_at.isoformat(),
+                } for entry, email in rows],
+                "page": data.page, "page_size": data.page_size, "total": total,
+                "pages": (total + data.page_size - 1) // data.page_size,
             }
 
     def save_gamification_config(request: Request, data: GamificationConfigInput, expected_type: str):

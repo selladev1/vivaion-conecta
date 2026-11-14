@@ -220,3 +220,49 @@ def test_badge_studio_metadata_is_validated_and_stored_in_immutable_config(monke
         ))
         assert invalid.status_code == 422
     engine.dispose()
+
+
+def test_dashboard_gamification_ledger_search_is_filtered_paginated_and_masks_email(monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    monkeypatch.setenv("CONECTA_ADMIN_HMAC_SECRET", SECRET)
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    app = create_product_app(engine=engine, allowed_origins={ORIGIN}, environment="test")
+    actor = str(uuid.uuid4())
+    account_id = uuid.uuid4()
+    now = datetime.now(timezone.utc)
+    with engine.begin() as connection:
+        connection.execute(Account.__table__.insert().values(
+            id=account_id, email_normalized="points@example.test", status="active", created_at=now,
+        ))
+        for index in range(3):
+            connection.execute(GamificationPointEntry.__table__.insert().values(
+                id=uuid.uuid4(), account_id=account_id,
+                event_key="referral.verified" if index < 2 else "review.submitted",
+                source_reference=f"source-{index}", rule_key="test-rule", rule_version=1,
+                points_delta=index + 1, idempotency_key=f"ledger-entry-{index}",
+                award_snapshot={"base_points": index + 1}, reversal_of=None,
+                created_at=now + timedelta(seconds=index),
+            ))
+
+    path = "/api/v1/admin/gamification/ledger/search"
+    with TestClient(app, base_url=ORIGIN) as client:
+        def search(body_data):
+            body = json.dumps(body_data, separators=(",", ":")).encode()
+            return client.post(path, content=body, headers=sign(
+                "POST", path, body, "conecta:gamification:read", actor, str(uuid.uuid4())
+            ))
+
+        first = search({"page": 1, "page_size": 1})
+        second = search({"page": 2, "page_size": 1})
+        filtered = search({"page": 1, "page_size": 10, "event_key": "referral.verified", "email": " POINTS@example.test "})
+        assert first.status_code == second.status_code == filtered.status_code == 200
+        assert first.json()["total"] == 3 and first.json()["pages"] == 3
+        assert len(first.json()["items"]) == len(second.json()["items"]) == 1
+        assert first.json()["items"][0]["id"] != second.json()["items"][0]["id"]
+        assert first.json()["items"][0]["email_masked"] == "p***@example.test"
+        assert filtered.json()["total"] == 2
+        assert all(row["event_key"] == "referral.verified" for row in filtered.json()["items"])
+        assert "email_normalized" not in filtered.json()["items"][0]
+    engine.dispose()
