@@ -636,6 +636,40 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             return {"product_reference": row.product_reference, "version": row.version,
                     "duration_months": row.duration_months, "active": row.active}
 
+    @app.get("/api/v1/admin/audit")
+    def dashboard_admin_audit(request: Request, page: int = 1, page_size: int = 50, action: str | None = None):
+        identity = verify_dashboard_admin_request(request, "conecta:admin:read")
+        if page < 1 or page_size < 1 or page_size > 100:
+            raise HTTPException(422, "Página inválida")
+        normalized_action = (action or "").strip()
+        if len(normalized_action) > 100:
+            raise HTTPException(422, "Filtro de ação inválido")
+        with session_factory() as db:
+            require_admin_actor(db, request, identity)
+            audit_query = select(AuditEvent)
+            if normalized_action:
+                audit_query = audit_query.where(AuditEvent.action == normalized_action)
+            total = int(db.scalar(select(func.count()).select_from(audit_query.subquery())) or 0)
+            offset = (page - 1) * page_size
+            rows = db.scalars(
+                audit_query.order_by(AuditEvent.created_at.desc(), AuditEvent.id.desc())
+                .offset(offset).limit(page_size)
+            ).all()
+            return {
+                "items": [{
+                    "id": str(row.id),
+                    "actor_id": str(row.actor_account_id) if row.actor_account_id else str((row.details or {}).get("dashboard_actor_id", "")),
+                    "action": row.action,
+                    "target_type": row.target_type,
+                    "target_id": row.target_id,
+                    "created_at": row.created_at.isoformat() if row.created_at else None,
+                } for row in rows],
+                "page": page,
+                "page_size": page_size,
+                "total": total,
+                "pages": (total + page_size - 1) // page_size,
+            }
+
     @app.get("/api/v1/admin/events")
     def dashboard_admin_events(request: Request):
         identity = verify_dashboard_admin_request(request, "conecta:admin:read")

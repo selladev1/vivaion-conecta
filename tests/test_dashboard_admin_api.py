@@ -266,3 +266,39 @@ def test_dashboard_gamification_ledger_search_is_filtered_paginated_and_masks_em
         assert all(row["event_key"] == "referral.verified" for row in filtered.json()["items"])
         assert "email_normalized" not in filtered.json()["items"][0]
     engine.dispose()
+
+
+def test_dashboard_admin_audit_is_paginated_and_does_not_expose_details(monkeypatch):
+    from datetime import datetime, timezone
+    from app.db.models import AuditEvent
+
+    monkeypatch.setenv("CONECTA_ADMIN_HMAC_SECRET", SECRET)
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    app = create_product_app(engine=engine, allowed_origins={ORIGIN}, environment="test")
+    actor = str(uuid.uuid4())
+    with engine.begin() as connection:
+        connection.execute(AuditEvent.__table__.insert().values(
+            id=uuid.uuid4(), actor_account_id=None, action="gamification.config_published",
+            target_type="gamification_config", target_id="badge:v2",
+            details={"dashboard_actor_id": actor, "secret": "must-not-leak"},
+            created_at=datetime.now(timezone.utc),
+        ))
+    with TestClient(app, base_url=ORIGIN) as client:
+        path = "/api/v1/admin/audit?page=1&page_size=10"
+        response = client.get(path, headers=sign(
+            "GET", "/api/v1/admin/audit", b"", "conecta:admin:read", actor, str(uuid.uuid4())
+        ))
+        assert response.status_code == 200
+        payload = response.json()
+        assert payload["total"] == 1
+        assert payload["items"][0]["action"] == "gamification.config_published"
+        assert payload["items"][0]["actor_id"] == actor
+        assert "details" not in payload["items"][0]
+        assert "must-not-leak" not in response.text
+
+        invalid = client.get("/api/v1/admin/audit?page=1&page_size=101", headers=sign(
+            "GET", "/api/v1/admin/audit", b"", "conecta:admin:read", actor, str(uuid.uuid4())
+        ))
+        assert invalid.status_code == 422
+    engine.dispose()
