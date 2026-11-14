@@ -31,6 +31,9 @@ def test_product_metadata_creates_complete_isolated_schema_on_sqlite():
         "dashboard_admin_requests",
         "gamification_configs",
         "gamification_point_ledger",
+        "gamification_badge_ledger",
+        "account_referral_codes",
+        "referral_attributions",
     }
 
 
