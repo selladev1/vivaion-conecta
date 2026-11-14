@@ -168,6 +168,25 @@ class ReviewDecisionInput(StrictModel):
         return str(uuid.UUID(value))
 
 
+class ProfessionalSuspensionInput(StrictModel):
+    professional_id: str
+    suspended: bool
+    reason: str = Field(min_length=8, max_length=2000)
+
+    @field_validator("professional_id")
+    @classmethod
+    def valid_professional_id(cls, value: str) -> str:
+        return str(uuid.UUID(value))
+
+    @field_validator("reason")
+    @classmethod
+    def normalize_suspension_reason(cls, value: str) -> str:
+        value = " ".join(value.split())
+        if len(value) < 8:
+            raise ValueError("Informe um motivo com pelo menos 8 caracteres")
+        return value
+
+
 class BenefitRuleInput(StrictModel):
     product_reference: str
     duration_months: int = Field(ge=1, le=120)
@@ -1706,6 +1725,81 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     },
                 })
             return {"items": results, "limit": 100}
+
+    @app.get("/api/v1/admin/professionals")
+    def list_published_professionals_for_admin(request: Request):
+        identity = verify_dashboard_admin_request(request, "conecta:reviews:read")
+        with session_factory() as db:
+            require_admin_actor(db, request, identity)
+            rows = db.execute(
+                select(ProfessionalProfile, Account.email_normalized, ProfileVersion.content)
+                .join(Account, Account.id == ProfessionalProfile.account_id)
+                .outerjoin(ProfileVersion, and_(
+                    ProfileVersion.id == ProfessionalProfile.approved_version_id,
+                    ProfileVersion.professional_id == ProfessionalProfile.id,
+                ))
+                .where(ProfessionalProfile.professional_status.in_(["approved", "suspended"]))
+                .order_by(ProfessionalProfile.updated_at.desc(), ProfessionalProfile.id)
+                .limit(200)
+            ).all()
+            return {"items": [{
+                "professional_id": str(profile.id),
+                "display_name": (content or {}).get("display_name", "Profissional") if isinstance(content, dict) else "Profissional",
+                "profession_code": profile.profession_code,
+                "city": (content or {}).get("city") if isinstance(content, dict) else None,
+                "state": (content or {}).get("state") if isinstance(content, dict) else None,
+                "email_masked": (email[:1] + "***@" + email.split("@", 1)[1]) if "@" in email else "***",
+                "professional_status": profile.professional_status,
+                "suspended": bool(profile.suspended),
+                "updated_at": profile.updated_at.isoformat() if profile.updated_at else None,
+            } for profile, email, content in rows], "limit": 200}
+
+    @app.post("/api/v1/admin/professionals/suspension")
+    def set_professional_suspension(data: ProfessionalSuspensionInput, request: Request):
+        permission = "conecta:reviews:write"
+        identity = verify_dashboard_admin_request(request, permission)
+        professional_id = uuid.UUID(data.professional_id)
+        with session_factory() as db, db.begin():
+            if identity is None:
+                raw_session = request.cookies.get("conecta_session", "")
+                session_result = get_session(db, raw_session) if raw_session else None
+                if session_result is None:
+                    raise HTTPException(401, "Autenticação necessária")
+                session_row, _account = session_result
+                if not check_csrf(
+                    session_row, request.cookies.get("conecta_csrf", ""),
+                    request.headers.get("x-csrf-token", ""),
+                ):
+                    raise HTTPException(403, "Token CSRF inválido")
+            actor, request_id = require_admin_actor(db, request, identity)
+            if request_id:
+                record_dashboard_admin_request(db, (actor, request_id), permission)
+            profile = db.get(ProfessionalProfile, professional_id)
+            if profile is None:
+                raise HTTPException(404, "Profissional não encontrado")
+            if data.suspended:
+                if profile.professional_status not in {"approved", "suspended"}:
+                    raise HTTPException(409, "Somente um perfil aprovado pode ser suspenso")
+                next_status = "suspended"
+            else:
+                if profile.approved_version_id is None:
+                    raise HTTPException(409, "O perfil não possui uma versão aprovada para reativação")
+                if profile.professional_status not in {"approved", "suspended"}:
+                    raise HTTPException(409, "Somente um perfil aprovado pode ser reativado")
+                next_status = "approved"
+            previous = profile.professional_status
+            profile.professional_status = next_status
+            profile.suspended = data.suspended
+            db.add(AuditEvent(
+                id=uuid.uuid4(), actor_account_id=None,
+                action="professional.suspended" if data.suspended else "professional.reactivated",
+                target_type="professional_profile", target_id=str(profile.id),
+                details={
+                    "previous_status": previous, "next_status": next_status, "reason": data.reason,
+                    "dashboard_actor_id": actor, "dashboard_request_id": request_id,
+                },
+            ))
+            return {"professional_id": str(profile.id), "professional_status": next_status, "suspended": data.suspended}
 
     @app.post("/api/v1/admin/reviews/decision")
     def decide_pending_review(data: ReviewDecisionInput, request: Request):
