@@ -638,6 +638,9 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             effective_at = data.effective_at or datetime.now(timezone.utc)
             if effective_at.tzinfo is None:
                 raise HTTPException(422, "A vigência precisa incluir fuso horário")
+            effective_at = effective_at.astimezone(timezone.utc)
+            if effective_at < datetime.now(timezone.utc):
+                raise HTTPException(422, "A vigência não pode retroagir sobre eventos anteriores")
             row.status = "published"
             row.published_at = datetime.now(timezone.utc)
             row.effective_at = effective_at
