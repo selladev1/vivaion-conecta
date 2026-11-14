@@ -177,3 +177,46 @@ def test_benefit_rule_updates_create_versions_and_keep_previous_rules(monkeypatc
     with Session(engine) as db:
         assert db.scalar(select(BenefitRule).where(BenefitRule.product_reference == "formacao", BenefitRule.version == 1)).duration_months == 6
     engine.dispose()
+
+
+def test_badge_studio_metadata_is_validated_and_stored_in_immutable_config(monkeypatch):
+    monkeypatch.setenv("CONECTA_ADMIN_HMAC_SECRET", SECRET)
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    app = create_product_app(engine=engine, allowed_origins={ORIGIN}, environment="test")
+    actor = str(uuid.uuid4())
+    path = "/api/v1/admin/gamification/badges"
+    payload = {
+        "criteria": {"type": "review_count", "threshold": 5, "review_scope": "target"},
+        "category": "reviews", "description": "Profissional bem avaliado pela comunidade",
+        "icon": "star", "search_visible": False, "priority": 10,
+        "points_awarded": 3, "search_topics": [],
+    }
+    body = json.dumps({
+        "config_type": "badge", "config_key": "avaliacao-comunidade",
+        "title": "Reconhecimento da comunidade", "payload": payload,
+    }, separators=(",", ":")).encode()
+    with TestClient(app, base_url=ORIGIN) as client:
+        created = client.post(path, content=body, headers=sign(
+            "POST", path, body, "conecta:gamification:write", actor, str(uuid.uuid4())
+        ))
+        assert created.status_code == 201
+        loaded = client.get("/api/v1/admin/gamification", headers=sign(
+            "GET", "/api/v1/admin/gamification", b"", "conecta:gamification:read", actor, str(uuid.uuid4())
+        ))
+        stored = next(row for row in loaded.json()["configs"] if row["id"] == created.json()["id"])
+        assert stored["payload"]["category"] == "reviews"
+        assert stored["payload"]["icon"] == "star"
+        assert stored["payload"]["search_visible"] is False
+        assert stored["payload"]["criteria"]["review_scope"] == "target"
+
+        invalid_payload = {**payload, "category": "custom"}
+        invalid_body = json.dumps({
+            "config_type": "badge", "config_key": "categoria-invalida",
+            "title": "Categoria inválida", "payload": invalid_payload,
+        }, separators=(",", ":")).encode()
+        invalid = client.post(path, content=invalid_body, headers=sign(
+            "POST", path, invalid_body, "conecta:gamification:write", actor, str(uuid.uuid4())
+        ))
+        assert invalid.status_code == 422
+    engine.dispose()

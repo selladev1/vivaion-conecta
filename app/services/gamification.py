@@ -199,6 +199,9 @@ def _award_badge_points(
             "badge_key": config.config_key,
             "badge_title": config.title,
             "badge_version": config.version_number,
+            "badge_category": config.payload.get("category", "custom"),
+            "badge_description": config.payload.get("description", ""),
+            "badge_icon": config.payload.get("icon", "award"),
             "points_awarded": points,
             "badge_config_id": str(config.id),
         },
@@ -259,7 +262,10 @@ def evaluate_badges_for_event(
                 ) or 0)
             matched = point_total >= threshold
         elif kind in {"referral_count", "review_count"}:
-            source_event = "referral.verified" if kind == "referral_count" else "review.submitted"
+            if kind == "referral_count":
+                source_event = "referral.verified"
+            else:
+                source_event = "review.received" if criteria.get("review_scope", "actor") == "target" else "review.submitted"
             count = session.scalar(
                 select(func.count(func.distinct(GamificationPointEntry.source_reference)))
                 .where(GamificationPointEntry.account_id == account_id, GamificationPointEntry.event_key == source_event)
@@ -310,6 +316,10 @@ def evaluate_badges_for_event(
             action="awarded", source_reference=grant_source, idempotency_key=key,
             event_snapshot={
                 "badge_title": config.title, "badge_config_id": str(config.id),
+                "badge_category": config.payload.get("category", "custom"),
+                "badge_description": config.payload.get("description", ""),
+                "badge_icon": config.payload.get("icon", "award"),
+                "search_visible": config.payload.get("search_visible", True),
                 "criteria": criteria, "event_key": event_key, "source_reference": source_reference,
                 "purchase_reference": purchase_reference,
                 "priority": config.payload.get("priority", 0),

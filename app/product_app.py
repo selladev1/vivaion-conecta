@@ -455,12 +455,35 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             product_reference = criteria.get("product_reference")
             if product_reference is not None and product_reference not in {"pos_graduacao", "formacao", "curso_livre", "mentoria", "evento", "imersao", "seminario", "outro"}:
                 raise HTTPException(422, "A natureza do produto do selo não é reconhecida")
+            if criteria.get("type") == "review_count" and criteria.get("review_scope", "actor") not in {"actor", "target"}:
+                raise HTTPException(422, "O critério de avaliações precisa indicar quem avaliou ou quem foi avaliado")
             priority = payload.get("priority", 0)
             if not isinstance(priority, int) or isinstance(priority, bool) or not 0 <= priority <= 1000:
                 raise HTTPException(422, "A prioridade do selo precisa estar entre 0 e 1000")
             topics = payload.get("search_topics", [])
             if not isinstance(topics, list) or len(topics) > 30 or any(not isinstance(topic, str) or not topic.strip() or len(topic) > 80 for topic in topics):
                 raise HTTPException(422, "Os temas de busca do selo são inválidos")
+            expected_categories = {
+                "course_access": "vivaion_course_access",
+                "course_completion": "vivaion_course_completion",
+                "referral_count": "referrals",
+                "review_count": "reviews",
+            }
+            expected_category = expected_categories.get(criteria.get("type"))
+            category = payload.get("category", expected_category or "custom")
+            if category not in {"vivaion_course_access", "vivaion_course_completion", "referrals", "reviews", "contribution", "custom"}:
+                raise HTTPException(422, "A categoria do selo não é reconhecida")
+            if expected_category and category != expected_category:
+                raise HTTPException(422, "A categoria do selo precisa corresponder ao critério escolhido")
+            description = payload.get("description", "")
+            if not isinstance(description, str) or len(description) > 500:
+                raise HTTPException(422, "A descrição do selo deve ter até 500 caracteres")
+            icon = payload.get("icon", "award")
+            if icon not in {"award", "star", "graduation", "heart", "handshake", "sparkles"}:
+                raise HTTPException(422, "O ícone do selo não é reconhecido")
+            search_visible = payload.get("search_visible", True)
+            if not isinstance(search_visible, bool):
+                raise HTTPException(422, "A visibilidade do selo precisa ser verdadeira ou falsa")
 
     @app.get("/api/v1/healthz", include_in_schema=False)
     def healthz():
@@ -720,12 +743,15 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             if row.status != "draft":
                 raise HTTPException(409, "Somente rascunhos podem ser publicados")
             validate_gamification_payload(row.config_type, row.payload)
-            effective_at = data.effective_at or datetime.now(timezone.utc)
-            if effective_at.tzinfo is None:
-                raise HTTPException(422, "A vigência precisa incluir fuso horário")
-            effective_at = effective_at.astimezone(timezone.utc)
-            if effective_at < datetime.now(timezone.utc):
-                raise HTTPException(422, "A vigência não pode retroagir sobre eventos anteriores")
+            if data.effective_at is None:
+                effective_at = datetime.now(timezone.utc)
+            else:
+                effective_at = data.effective_at
+                if effective_at.tzinfo is None:
+                    raise HTTPException(422, "A vigência precisa incluir fuso horário")
+                effective_at = effective_at.astimezone(timezone.utc)
+                if effective_at < datetime.now(timezone.utc):
+                    raise HTTPException(422, "A vigência não pode retroagir sobre eventos anteriores")
             row.status = "published"
             row.published_at = datetime.now(timezone.utc)
             row.effective_at = effective_at
@@ -874,9 +900,14 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                         continue
                     snapshot = grant.event_snapshot if isinstance(grant.event_snapshot, dict) else {}
                     criteria = snapshot.get("criteria", {})
+                    if snapshot.get("search_visible", True) is False:
+                        continue
                     badge = {
                         "key": grant.badge_key, "version": grant.badge_version,
                         "title": snapshot.get("badge_title", grant.badge_key),
+                        "description": snapshot.get("badge_description", ""),
+                        "category": snapshot.get("badge_category", "custom"),
+                        "icon": snapshot.get("badge_icon", "award"),
                         "priority": int(snapshot.get("priority", 0) or 0),
                         "search_topics": snapshot.get("search_topics", []),
                         "kind": criteria.get("type"),
