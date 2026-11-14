@@ -122,9 +122,6 @@ def apply_student_product_event(session: Session, *, account_id: uuid.UUID,
     """Apply a grant/revocation from a trusted, opted-in Vivaion Student source."""
     if product_type not in PRODUCT_TYPES:
         raise ValueError("Unsupported Vivaion product type")
-    rule = benefit_rule_for(session, product_type)
-    if rule is None or rule.duration_months is None:
-        raise ValueError("No active calendar-month rule for product")
     account = session.scalar(select(Account).where(Account.id == account_id).with_for_update())
     affiliation = session.get(StudentAffiliation, account_id)
     if account is None or affiliation is None or affiliation.status != "active":
@@ -160,9 +157,10 @@ def apply_student_product_event(session: Session, *, account_id: uuid.UUID,
         row.benefit_fraction = fraction
         row.source_changed_at = source_changed_at
         row.last_event_id = event_id
-        row.benefit_months = rule.duration_months
-        row.rule_version = rule.version
     else:
+        rule = benefit_rule_for(session, product_type)
+        if rule is None or rule.duration_months is None:
+            raise ValueError("No active calendar-month rule for product")
         row = StudentProductBenefit(
             id=uuid.uuid4(), account_id=account_id, provider="vivaion_student",
             source_reference=source_reference, product_type=product_type,

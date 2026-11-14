@@ -116,7 +116,7 @@ def test_point_awards_keep_the_original_rule_snapshot_and_corrections_are_append
 
 
 def test_partial_product_payment_cannot_leave_a_partial_conecta_benefit():
-    from datetime import datetime, timezone
+    from datetime import datetime, timedelta, timezone
     from sqlalchemy.orm import Session
 
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
@@ -137,4 +137,43 @@ def test_partial_product_payment_cannot_leave_a_partial_conecta_benefit():
         assert result == "benefit_updated"
         benefit = db.query(StudentProductBenefit).filter_by(source_reference="purchase-1").one()
         assert benefit.status == "active" and benefit.benefit_fraction == 1
+        initial_months, initial_rule = benefit.benefit_months, benefit.rule_version
+        first_rule = db.query(BenefitRule).filter_by(product_reference="curso_livre", version=1).one()
+        first_rule.active = False
+        db.add(BenefitRule(provider="vivaion_student", product_reference="curso_livre", benefit_type="exemption", duration_months=9, version=2, active=True))
+        apply_student_product_event(db, account_id=account_id, event_id="event-unpaid", source_reference="purchase-1", product_type="curso_livre", access_released_at=now, changed_at=now + timedelta(days=1), active=False)
+        assert benefit.status == "revoked"
+        assert benefit.benefit_months == initial_months and benefit.rule_version == initial_rule
+    engine.dispose()
+
+
+def test_benefit_rule_updates_create_versions_and_keep_previous_rules(monkeypatch):
+    from sqlalchemy import select
+    from sqlalchemy.orm import Session
+
+    monkeypatch.setenv("CONECTA_ADMIN_HMAC_SECRET", SECRET)
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    app = create_product_app(engine=engine, allowed_origins={ORIGIN}, environment="test")
+    actor = str(uuid.uuid4())
+    with TestClient(app, base_url=ORIGIN) as client:
+        path = "/api/v1/admin/benefits/rules"
+        created_rows = []
+        for months in (6, 9):
+            body = json.dumps({"product_reference":"formacao","duration_months":months}, separators=(",", ":")).encode()
+            response = client.post(path, content=body, headers=sign(
+                "POST", path, body, "conecta:benefits:write", actor, str(uuid.uuid4())
+            ))
+            assert response.status_code == 201
+            created_rows.append(response.json())
+        assert [row["version"] for row in created_rows] == [1, 2]
+        assert [row["duration_months"] for row in created_rows] == [6, 9]
+        loaded = client.get("/api/v1/admin/benefits", headers=sign(
+            "GET", "/api/v1/admin/benefits", b"", "conecta:benefits:read", actor, str(uuid.uuid4())
+        ))
+        assert loaded.status_code == 200
+        rules = [row for row in loaded.json()["rules"] if row["product_reference"] == "formacao"]
+        assert [(row["version"], row["duration_months"], row["active"]) for row in rules] == [(2, 9, True), (1, 6, False)]
+    with Session(engine) as db:
+        assert db.scalar(select(BenefitRule).where(BenefitRule.product_reference == "formacao", BenefitRule.version == 1)).duration_months == 6
     engine.dispose()

@@ -29,7 +29,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from app.db.session import create_product_engine, create_session_factory
 from app.commercial_access import commercial_entitlement_accessible
 from app.db.models import (
-    Account, AccountCredential, AuditEvent, CommercialEntitlement, DashboardAdminRequest, EmailOutbox, ExternalIdentity, GamificationConfig, GamificationPointEntry, PasswordSetupToken,
+    Account, AccountCredential, AuditEvent, BenefitRule, CommercialEntitlement, DashboardAdminRequest, EmailOutbox, ExternalIdentity, GamificationConfig, GamificationPointEntry, PasswordSetupToken,
     ProfessionalDocument, ProfessionalProfile, ProfileVersion, ProviderEvent, StaffMembership,
     StudentAffiliation, StudentCourseCompletion, StudentProductBenefit,
 )
@@ -134,6 +134,19 @@ class ReviewDecisionInput(StrictModel):
     @classmethod
     def uuid_fields(cls, value: str) -> str:
         return str(uuid.UUID(value))
+
+
+class BenefitRuleInput(StrictModel):
+    product_reference: str
+    duration_months: int = Field(ge=1, le=120)
+
+    @field_validator("product_reference")
+    @classmethod
+    def valid_product_reference(cls, value: str) -> str:
+        allowed = {"pos_graduacao", "formacao", "curso_livre", "mentoria", "evento", "imersao", "seminario", "outro"}
+        if value not in allowed:
+            raise ValueError("Natureza de produto não reconhecida; use outro para naturezas ainda sem categoria própria")
+        return value
 
 
 class GamificationConfigInput(StrictModel):
@@ -428,8 +441,29 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 .order_by(StudentProductBenefit.updated_at.desc()).limit(100)
             ).all()
             counts = db.execute(select(StudentProductBenefit.status, func.count()).group_by(StudentProductBenefit.status)).all()
+            rules = db.scalars(select(BenefitRule).where(BenefitRule.provider == "vivaion_student").order_by(
+                BenefitRule.product_reference, BenefitRule.version.desc()).limit(200)).all()
+            entitlements = db.execute(
+                select(CommercialEntitlement, Account.email_normalized)
+                .join(ProfessionalProfile, ProfessionalProfile.id == CommercialEntitlement.professional_id)
+                .join(Account, Account.id == ProfessionalProfile.account_id)
+                .order_by(CommercialEntitlement.created_at.desc()).limit(100)
+            ).all()
+            entitlement_counts = db.execute(select(CommercialEntitlement.status, func.count()).group_by(CommercialEntitlement.status)).all()
             return {
                 "totals": {str(status): int(count) for status, count in counts},
+                "rules": [{"product_reference": row.product_reference, "version": row.version,
+                           "duration_months": row.duration_months, "active": bool(row.active),
+                           "created_at": row.created_at.isoformat() if row.created_at else None}
+                          for row in rules],
+                "commercial_totals": {str(status): int(count) for status, count in entitlement_counts},
+                "commercial_items": [{"professional_id": str(item.professional_id),
+                    "email_masked": (email[:1] + "***@" + email.split("@", 1)[1]) if "@" in email else "***",
+                    "status": item.status, "source": item.source,
+                    "starts_at": item.starts_at.isoformat(),
+                    "expires_at": item.expires_at.isoformat() if item.expires_at else None,
+                    "rule_version": item.rule_version}
+                    for item, email in entitlements],
                 "items": [{
                     "benefit_id": str(benefit.id), "account_id": str(benefit.account_id),
                     "email_masked": (email[:1] + "***@" + email.split("@", 1)[1]) if "@" in email else "***",
@@ -441,6 +475,40 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 } for benefit, email in rows],
                 "limit": 100,
             }
+
+    @app.post("/api/v1/admin/benefits/rules", status_code=201)
+    def dashboard_admin_set_benefit_rule(data: BenefitRuleInput, request: Request):
+        permission = "conecta:benefits:write"
+        identity = verify_dashboard_admin_request(request, permission)
+        with session_factory() as db:
+            actor, request_id = require_admin_actor(db, request, identity)
+            if request_id:
+                record_dashboard_admin_request(db, (actor, request_id), permission)
+            if db.bind is not None and db.bind.dialect.name == "postgresql":
+                db.execute(select(func.pg_advisory_xact_lock(func.hashtext("conecta-benefit-rule:" + data.product_reference))))
+            existing = db.scalars(select(BenefitRule).where(
+                BenefitRule.provider == "vivaion_student",
+                BenefitRule.product_reference == data.product_reference,
+                BenefitRule.benefit_type == "exemption",
+            ).order_by(BenefitRule.version.desc()).with_for_update()).all()
+            next_version = (existing[0].version if existing else 0) + 1
+            for rule in existing:
+                if rule.active:
+                    rule.active = False
+            row = BenefitRule(
+                provider="vivaion_student", product_reference=data.product_reference,
+                benefit_type="exemption", duration_months=data.duration_months,
+                duration_days=None, version=next_version, active=True,
+            )
+            db.add(row)
+            db.add(AuditEvent(actor_account_id=None, action="benefit.rule_version_created",
+                              target_type="benefit_rule", target_id=f"{data.product_reference}:v{next_version}",
+                              details={"dashboard_actor_id": actor, "request_id": request_id,
+                                       "duration_months": data.duration_months,
+                                       "existing_benefits_unchanged": True}))
+            db.commit()
+            return {"product_reference": row.product_reference, "version": row.version,
+                    "duration_months": row.duration_months, "active": row.active}
 
     @app.get("/api/v1/admin/events")
     def dashboard_admin_events(request: Request):
