@@ -65,6 +65,36 @@ class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+def normalize_valid_cpf(value: str) -> str:
+    digits = re.sub(r"\D", "", value)
+    if len(digits) != 11 or len(set(digits)) == 1:
+        raise ValueError("CPF inválido")
+    for length in (9, 10):
+        checksum = sum(int(digits[index]) * (length + 1 - index) for index in range(length))
+        digit = (checksum * 10) % 11
+        if digit == 10:
+            digit = 0
+        if digit != int(digits[length]):
+            raise ValueError("CPF inválido")
+    return digits
+
+
+def cpf_fingerprint(digits: str) -> str:
+    secret = os.getenv("VIVAION_WEBHOOK_SECRET", "")
+    if len(secret) < 32:
+        raise RuntimeError("CPF fingerprint key is unavailable")
+    return hmac.new(secret.encode("utf-8"), b"vivaion-conecta-cpf:v1:" + digits.encode("ascii"), hashlib.sha256).hexdigest()
+
+
+class StudentCpfLinkInput(StrictModel):
+    cpf: str = Field(min_length=11, max_length=20)
+
+    @field_validator("cpf")
+    @classmethod
+    def valid_cpf(cls, value: str) -> str:
+        return normalize_valid_cpf(value)
+
+
 class RegistrationInput(StrictModel):
     email: str = Field(min_length=5, max_length=320)
     password: str = Field(min_length=12, max_length=128)
@@ -263,7 +293,7 @@ class ProductRequestGuard(BaseHTTPMiddleware):
         if request.url.path.startswith("/api/v1/"):
             client = request.client.host if request.client else "unknown"
             route = request.url.path.rsplit("/", 1)[-1]
-            limits = {"register": 5, "login": 10, "verify-email": 10, "set-password": 5, "events": 60, "draft": 30, "logout": 30, "search": 60, "documents": 8, "submit": 5, "decision": 30}
+            limits = {"register": 5, "login": 10, "verify-email": 10, "set-password": 5, "events": 60, "draft": 30, "logout": 30, "search": 60, "documents": 8, "submit": 5, "decision": 30, "student-link": 5}
             if request.method in {"POST", "PUT"} and route in limits and not self.limiter.allow(client, route, limits[route]):
                 return JSONResponse({"detail": "Muitas tentativas. Tente novamente em um minuto."}, 429,
                                     headers={"Retry-After": "60", "Cache-Control": "no-store"})
@@ -876,13 +906,16 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
         if issuer != expected_issuer:
             raise HTTPException(401, "Emissor inválido")
         if event_type == "student.conecta.opted_in":
-            allowed = {"event_id", "event_type", "issuer", "subject", "email", "email_verified", "consent_version", "consented_at"}
+            required = {"event_id", "event_type", "issuer", "subject", "email", "email_verified", "consent_version", "consented_at"}
+            allowed = required | {"cpf_fingerprint"}
             email = str(event.get("email", "")).strip().casefold()
+            incoming_cpf_fingerprint = event.get("cpf_fingerprint")
             try:
                 source_changed_at = datetime.fromisoformat(str(event.get("consented_at", "")).replace("Z", "+00:00"))
             except ValueError:
                 raise HTTPException(422, "Evento de adesão inválido") from None
-            if (set(event) != allowed or event.get("email_verified") is not True
+            if (set(event) not in (required, allowed) or event.get("email_verified") is not True
+                    or (incoming_cpf_fingerprint is not None and (not isinstance(incoming_cpf_fingerprint, str) or not re.fullmatch(r"[a-f0-9]{64}", incoming_cpf_fingerprint)))
                     or not re.fullmatch(r"[^@\s]{1,64}@[^@\s.]+(?:\.[^@\s.]+)+", email)
                     or not isinstance(event.get("consent_version"), str)
                     or not event["consent_version"] or len(event["consent_version"]) > 64
@@ -963,7 +996,8 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 stored = ProviderEvent(
                     id=uuid.uuid4(), provider="vivaion_student", provider_event_id=event_id,
                     payload_sha256=digest,
-                    normalized_data={"event_type": event_type, "issuer": issuer, "subject": subject},
+                    normalized_data={"event_type": event_type, "issuer": issuer, "subject": subject,
+                                 "cpf_fingerprint_present": bool(event.get("cpf_fingerprint"))},
                     processing_status="received",
                 )
                 db.add(stored)
@@ -1090,22 +1124,66 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 stored.processed_at = datetime.now(timezone.utc)
             else:
                 account = db.get(Account, identity.account_id) if identity is not None else None
-                if account is None:
-                    account = db.scalar(select(Account).where(Account.email_normalized == email).with_for_update())
-                    if account is not None:
+                if account is not None and incoming_cpf_fingerprint and account.cpf_fingerprint and not hmac.compare_digest(account.cpf_fingerprint, incoming_cpf_fingerprint):
+                    stored.processing_status = "ignored"
+                    stored.normalized_data = {**stored.normalized_data, "reason": "identity_fingerprint_mismatch"}
+                    stored.processed_at = datetime.now(timezone.utc)
+                    outcome = "manual_link_required"
+                    account = None
+                if account is None and identity is None and incoming_cpf_fingerprint:
+                    account = db.scalar(select(Account).where(Account.cpf_fingerprint == incoming_cpf_fingerprint).with_for_update())
+                if account is None and identity is None:
+                    email_account = db.scalar(select(Account).where(Account.email_normalized == email).with_for_update())
+                    if email_account is not None:
+                        if incoming_cpf_fingerprint and email_account.cpf_fingerprint is None:
+                            email_account.cpf_fingerprint = incoming_cpf_fingerprint
+                            account = email_account
+                        elif incoming_cpf_fingerprint and hmac.compare_digest(email_account.cpf_fingerprint or "", incoming_cpf_fingerprint):
+                            account = email_account
+                        else:
+                            stored.processing_status = "ignored"
+                            stored.normalized_data = {**stored.normalized_data, "reason": "existing_account_requires_explicit_link"}
+                            stored.processed_at = datetime.now(timezone.utc)
+                            outcome = "manual_link_required"
+                    else:
+                        account = Account(
+                            id=uuid.uuid4(), email_normalized=email, status="pending_verification",
+                            cpf_fingerprint=incoming_cpf_fingerprint,
+                        )
+                        db.add(account)
+                        db.flush()
+                if account is not None and incoming_cpf_fingerprint:
+                    other_fingerprint_account = db.scalar(select(Account.id).where(
+                        Account.cpf_fingerprint == incoming_cpf_fingerprint,
+                        Account.id != account.id,
+                    ).with_for_update())
+                    if (account.cpf_fingerprint and not hmac.compare_digest(account.cpf_fingerprint, incoming_cpf_fingerprint)) or other_fingerprint_account is not None:
                         stored.processing_status = "ignored"
-                        stored.normalized_data = {**stored.normalized_data, "reason": "existing_account_requires_explicit_link"}
+                        stored.normalized_data = {**stored.normalized_data, "reason": "identity_fingerprint_mismatch"}
                         stored.processed_at = datetime.now(timezone.utc)
                         outcome = "manual_link_required"
                         account = None
                     else:
-                        account = Account(id=uuid.uuid4(), email_normalized=email, status="pending_verification")
-                        db.add(account)
-                        db.flush()
-                        db.add(ExternalIdentity(
-                            id=uuid.uuid4(), account_id=account.id, issuer=issuer,
-                            subject=subject, provider="vivaion_student",
-                        ))
+                        account.cpf_fingerprint = incoming_cpf_fingerprint
+                if account is not None:
+                    current_affiliation = db.get(StudentAffiliation, account.id)
+                    if current_affiliation is not None and (current_affiliation.issuer != issuer or current_affiliation.subject != subject):
+                        stored.processing_status = "ignored"
+                        stored.normalized_data = {**stored.normalized_data, "reason": "account_already_linked"}
+                        stored.processed_at = datetime.now(timezone.utc)
+                        outcome = "manual_link_required"
+                        account = None
+                if account is not None and account.status in {"blocked", "closed"}:
+                    stored.processing_status = "ignored"
+                    stored.normalized_data = {**stored.normalized_data, "reason": "matched_account_unavailable"}
+                    stored.processed_at = datetime.now(timezone.utc)
+                    outcome = "manual_link_required"
+                    account = None
+                if account is not None and identity is None:
+                    db.add(ExternalIdentity(
+                        id=uuid.uuid4(), account_id=account.id, issuer=issuer,
+                        subject=subject, provider="vivaion_student",
+                    ))
                 if account is not None:
                     affiliation = db.get(StudentAffiliation, account.id)
                     if affiliation is None:
@@ -1186,6 +1264,37 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             account.status = "active"
             token.consumed_at = now
         return {"ok": True, "message": "Senha definida. Agora entre na sua conta Conecta."}
+
+    @app.post("/api/v1/account/student-link")
+    def link_student_identity(data: StudentCpfLinkInput, request: Request):
+        raw_session = request.cookies.get("conecta_session", "")
+        csrf_cookie = request.cookies.get("conecta_csrf", "")
+        csrf_header = request.headers.get("x-csrf-token", "")
+        with session_factory() as db, db.begin():
+            result = get_session(db, raw_session) if raw_session else None
+            if result is None:
+                raise HTTPException(401, "Autenticação necessária")
+            session_row, account = result
+            if not check_csrf(session_row, csrf_cookie, csrf_header):
+                raise HTTPException(403, "Token CSRF inválido")
+            try:
+                fingerprint = cpf_fingerprint(data.cpf)
+            except RuntimeError:
+                raise HTTPException(503, "Vínculo Vivaion temporariamente indisponível") from None
+            collision = db.scalar(select(Account.id).where(
+                Account.cpf_fingerprint == fingerprint, Account.id != account.id,
+            ).with_for_update())
+            if collision is not None:
+                raise HTTPException(409, "Não foi possível concluir o vínculo com este CPF")
+            if account.cpf_fingerprint and not hmac.compare_digest(account.cpf_fingerprint, fingerprint):
+                raise HTTPException(409, "Não foi possível concluir o vínculo com este CPF")
+            account.cpf_fingerprint = fingerprint
+            db.add(AuditEvent(
+                actor_account_id=account.id, action="student_identity.fingerprint_added",
+                target_type="account", target_id=str(account.id),
+                details={"method": "cpf_hmac_v1", "raw_document_stored": False},
+            ))
+        return {"ok": True, "message": "Vínculo Vivaion protegido registrado."}
 
     @app.post("/api/v1/referrals/code")
     def create_referral_link(request: Request):
