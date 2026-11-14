@@ -51,6 +51,71 @@ class AccountCredential(Base):
     changed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class AccountContact(Base):
+    """Minimum private contact data collected when an account submits a service review."""
+    __tablename__ = "account_contacts"
+
+    account_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("accounts.id", ondelete="CASCADE"), primary_key=True)
+    full_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    phone_e164: Mapped[str] = mapped_column(String(16), nullable=False)
+    consent_version: Mapped[str] = mapped_column(String(40), nullable=False)
+    consented_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+    __table_args__ = (CheckConstraint("length(trim(full_name)) >= 2", name="ck_account_contact_name"),)
+
+
+class ServiceReviewInvitation(Base):
+    """Single-use, expiring link created after the provider attests service completion."""
+    __tablename__ = "service_review_invitations"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    professional_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("professional_profiles.id", ondelete="RESTRICT"), nullable=False)
+    issuer_account_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("accounts.id", ondelete="RESTRICT"), nullable=False)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    service_completed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="active")
+    claimed_account_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("accounts.id", ondelete="RESTRICT"))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        CheckConstraint("status IN ('active','claimed','used','revoked')", name="ck_service_review_invitation_status"),
+        CheckConstraint("(status = 'active' AND claimed_account_id IS NULL AND claimed_at IS NULL AND used_at IS NULL) OR (status = 'claimed' AND claimed_account_id IS NOT NULL AND claimed_at IS NOT NULL AND used_at IS NULL) OR (status = 'used' AND claimed_account_id IS NOT NULL AND claimed_at IS NOT NULL AND used_at IS NOT NULL) OR status = 'revoked'", name="ck_service_review_invitation_claim"),
+        Index("ix_service_review_invitation_target", "professional_id", "status", "expires_at"),
+    )
+
+
+class ServiceReview(Base):
+    """Private star rating. No narrative or public aggregate is stored/exposed."""
+    __tablename__ = "service_reviews"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    invitation_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("service_review_invitations.id", ondelete="RESTRICT"), unique=True, nullable=False)
+    professional_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("professional_profiles.id", ondelete="RESTRICT"), nullable=False)
+    reviewer_account_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("accounts.id", ondelete="RESTRICT"), nullable=False)
+    stars: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="pending_email")
+    email_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    submitted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    moderator_actor_id: Mapped[str | None] = mapped_column(String(160))
+    moderation_reason: Mapped[str | None] = mapped_column(String(500))
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        CheckConstraint("stars BETWEEN 1 AND 5", name="ck_service_review_stars"),
+        CheckConstraint("status IN ('pending_email','pending_review','approved','rejected')", name="ck_service_review_status"),
+        CheckConstraint("(status = 'pending_email' AND email_verified_at IS NULL AND decided_at IS NULL) OR (status <> 'pending_email' AND email_verified_at IS NOT NULL)", name="ck_service_review_email"),
+        CheckConstraint("(status IN ('approved','rejected') AND decided_at IS NOT NULL AND moderator_actor_id IS NOT NULL) OR (status IN ('pending_email','pending_review') AND decided_at IS NULL AND moderator_actor_id IS NULL)", name="ck_service_review_decision"),
+        Index("ix_service_review_queue", "status", "submitted_at", "id"),
+        Index("ix_service_review_target", "professional_id", "status", "created_at"),
+        Index("ix_service_review_reviewer", "reviewer_account_id", "professional_id", "created_at"),
+    )
+
+
 class EmailVerificationToken(Base):
     __tablename__ = "email_verification_tokens"
 

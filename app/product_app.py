@@ -29,7 +29,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from app.db.session import create_product_engine, create_session_factory
 from app.commercial_access import commercial_entitlement_accessible
 from app.db.models import (
-    Account, AccountCredential, AccountNotification, AccountReferralCode, AuditEvent, BenefitRule, CommercialEntitlement, DashboardAdminRequest, EmailOutbox, EmailVerificationToken, ExternalIdentity, GamificationBadgeEvent, GamificationConfig, GamificationPointEntry, PasswordSetupToken, ReferralAttribution,
+    Account, AccountContact, AccountCredential, AccountSession, AccountNotification, AccountReferralCode, AuditEvent, BenefitRule, CommercialEntitlement, DashboardAdminRequest, EmailOutbox, EmailVerificationToken, ExternalIdentity, GamificationBadgeEvent, GamificationConfig, GamificationPointEntry, PasswordSetupToken, ReferralAttribution, ServiceReview, ServiceReviewInvitation,
     ProfessionalDocument, ProfessionalProfile, ProfileVersion, ProviderEvent, StaffMembership,
     StudentAffiliation, StudentCourseCompletion, StudentProductBenefit,
 )
@@ -167,6 +167,97 @@ class ReviewDecisionInput(StrictModel):
     @classmethod
     def uuid_fields(cls, value: str) -> str:
         return str(uuid.UUID(value))
+
+
+class ServiceReviewInvitationInput(StrictModel):
+    completed_service: bool
+
+    @field_validator("completed_service")
+    @classmethod
+    def require_attestation(cls, value: bool) -> bool:
+        if value is not True:
+            raise ValueError("Confirme que o atendimento foi concluído")
+        return value
+
+
+def normalize_phone_e164(value: str) -> str:
+    digits = re.sub(r"\D", "", value)
+    if len(digits) in {10, 11}:
+        digits = "55" + digits
+    if not re.fullmatch(r"[1-9][0-9]{7,14}", digits):
+        raise ValueError("Informe um telefone válido com DDD")
+    return "+" + digits
+
+
+class ServiceReviewSubmissionInput(StrictModel):
+    token: str = Field(min_length=32, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")
+    stars: int = Field(ge=1, le=5)
+    full_name: str = Field(min_length=2, max_length=120)
+    email: str = Field(min_length=5, max_length=320)
+    phone: str = Field(min_length=8, max_length=24)
+    cpf: str = Field(min_length=11, max_length=20)
+    password: str | None = Field(default=None, min_length=12, max_length=128)
+    privacy_consent: bool
+
+    @field_validator("full_name")
+    @classmethod
+    def normalize_full_name(cls, value: str) -> str:
+        normalized = " ".join(value.split())
+        if len(normalized) < 2:
+            raise ValueError("Informe seu nome completo")
+        return normalized
+
+    @field_validator("email")
+    @classmethod
+    def validate_email(cls, value: str) -> str:
+        value = value.strip()
+        parsed = parseaddr(value)[1]
+        if parsed != value or not re.fullmatch(r"[^@\s]{1,64}@[^@\s.]+(?:\.[^@\s.]+)+", value):
+            raise ValueError("E-mail inválido")
+        return value.casefold()
+
+    @field_validator("phone")
+    @classmethod
+    def normalize_phone(cls, value: str) -> str:
+        return normalize_phone_e164(value)
+
+    @field_validator("cpf")
+    @classmethod
+    def normalize_cpf(cls, value: str) -> str:
+        return normalize_valid_cpf(value)
+
+    @field_validator("privacy_consent")
+    @classmethod
+    def require_privacy_consent(cls, value: bool) -> bool:
+        if value is not True:
+            raise ValueError("É necessário aceitar o aviso de privacidade para enviar a avaliação")
+        return value
+
+
+class ServiceReviewDecisionInput(StrictModel):
+    review_id: str
+    decision: str
+    reason: str = Field(default="", max_length=500)
+
+    @field_validator("review_id")
+    @classmethod
+    def valid_review_id(cls, value: str) -> str:
+        return str(uuid.UUID(value))
+
+    @field_validator("decision")
+    @classmethod
+    def valid_review_decision(cls, value: str) -> str:
+        if value not in {"approved", "rejected"}:
+            raise ValueError("Decisão inválida")
+        return value
+
+    @field_validator("reason")
+    @classmethod
+    def normalize_review_reason(cls, value: str) -> str:
+        normalized = " ".join(value.split())
+        if len(normalized) < 8:
+            raise ValueError("Informe um motivo com pelo menos 8 caracteres")
+        return normalized
 
 
 class ProfessionalSuspensionInput(StrictModel):
@@ -340,7 +431,7 @@ class ProductRequestGuard(BaseHTTPMiddleware):
         if request.url.path.startswith("/api/v1/"):
             client = request.client.host if request.client else "unknown"
             route = request.url.path.rsplit("/", 1)[-1]
-            limits = {"register": 5, "login": 10, "verify-email": 10, "set-password": 5, "events": 60, "draft": 30, "logout": 30, "search": 60, "documents": 8, "submit": 5, "decision": 30, "student-link": 5}
+            limits = {"register": 5, "login": 10, "verify-email": 10, "set-password": 5, "events": 60, "draft": 30, "logout": 30, "search": 60, "documents": 8, "submit": 5, "decision": 30, "student-link": 5, "invitations": 20, "service-reviews": 5}
             if request.method in {"POST", "PUT"} and route in limits and not self.limiter.allow(client, route, limits[route]):
                 return JSONResponse({"detail": "Muitas tentativas. Tente novamente em um minuto."}, 429,
                                     headers={"Retry-After": "60", "Cache-Control": "no-store"})
@@ -1481,6 +1572,224 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             ))
         return {"ok": True, "message": "Vínculo Vivaion protegido registrado."}
 
+    @app.post("/api/v1/professionals/reviews/invitations", status_code=201)
+    def create_service_review_invitation(data: ServiceReviewInvitationInput, request: Request):
+        raw_session = request.cookies.get("conecta_session", "")
+        csrf_cookie = request.cookies.get("conecta_csrf", "")
+        csrf_header = request.headers.get("x-csrf-token", "")
+        now = datetime.now(timezone.utc)
+        with session_factory() as db, db.begin():
+            result = get_session(db, raw_session) if raw_session else None
+            if result is None:
+                raise HTTPException(401, "Entre na sua conta profissional")
+            session_row, account = result
+            if not check_csrf(session_row, csrf_cookie, csrf_header):
+                raise HTTPException(403, "Token CSRF inválido")
+            profile = db.scalar(select(ProfessionalProfile).where(
+                ProfessionalProfile.account_id == account.id,
+            ).with_for_update())
+            if profile is None or profile.professional_status != "approved" or profile.suspended or profile.approved_version_id is None:
+                raise HTTPException(403, "Somente um perfil aprovado e ativo pode convidar para avaliação")
+            entitled = db.scalar(select(CommercialEntitlement.id).where(
+                CommercialEntitlement.professional_id == profile.id,
+                commercial_entitlement_accessible(now),
+            ).limit(1))
+            if entitled is None:
+                raise HTTPException(403, "A condição comercial do perfil precisa estar ativa")
+            base_url = str(os.environ.get("APP_PUBLIC_URL", "")).rstrip("/")
+            if not base_url:
+                raise HTTPException(503, "Link de avaliação indisponível")
+            token = secrets.token_urlsafe(32)
+            invitation = ServiceReviewInvitation(
+                id=uuid.uuid4(), professional_id=profile.id, issuer_account_id=account.id,
+                token_hash=hashlib.sha256(token.encode("utf-8")).hexdigest(),
+                service_completed_at=now, status="active", expires_at=now + timedelta(days=30),
+                created_at=now,
+            )
+            db.add(invitation)
+            db.add(AuditEvent(
+                id=uuid.uuid4(), actor_account_id=account.id,
+                action="service_review.invitation_created", target_type="service_review_invitation",
+                target_id=str(invitation.id), details={"professional_id": str(profile.id), "attested_service_completed": True},
+            ))
+            db.flush()
+            return {"invitation_id": str(invitation.id), "review_url": f"{base_url}/avaliar/{token}", "expires_at": invitation.expires_at.isoformat()}
+
+    @app.get("/api/v1/public/service-reviews/{token}")
+    def public_service_review_invitation(token: str):
+        if not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", token):
+            raise HTTPException(404, "Link de avaliação inválido ou expirado")
+        now = datetime.now(timezone.utc)
+        token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+        with session_factory() as db:
+            row = db.execute(
+                select(ServiceReviewInvitation, ProfessionalProfile, ProfileVersion)
+                .join(ProfessionalProfile, ProfessionalProfile.id == ServiceReviewInvitation.professional_id)
+                .join(ProfileVersion, and_(
+                    ProfileVersion.id == ProfessionalProfile.approved_version_id,
+                    ProfileVersion.professional_id == ProfessionalProfile.id,
+                ))
+                .where(
+                    ServiceReviewInvitation.token_hash == token_hash,
+                    ServiceReviewInvitation.status == "active",
+                    ServiceReviewInvitation.expires_at > now,
+                    ProfessionalProfile.professional_status == "approved",
+                    ProfessionalProfile.suspended.is_(False),
+                )
+            ).first()
+            if row is None:
+                raise HTTPException(404, "Link de avaliação inválido ou expirado")
+            invitation, profile, version = row
+            content = version.content if isinstance(version.content, dict) else {}
+            return {
+                "professional": {
+                    "display_name": content.get("display_name", "Profissional Vivaion Conecta"),
+                    "profession_code": profile.profession_code,
+                    "city": content.get("city"), "state": content.get("state"),
+                },
+                "expires_at": invitation.expires_at.isoformat(),
+                "privacy": "Sua nota fica privada e passa por moderação. O Conecta não publica comentários nem a identidade de quem avaliou.",
+            }
+
+    @app.post("/api/v1/public/service-reviews", status_code=202)
+    def submit_service_review(data: ServiceReviewSubmissionInput, request: Request):
+        now = datetime.now(timezone.utc)
+        token_hash = hashlib.sha256(data.token.encode("utf-8")).hexdigest()
+        raw_session = request.cookies.get("conecta_session", "")
+        csrf_cookie = request.cookies.get("conecta_csrf", "")
+        csrf_header = request.headers.get("x-csrf-token", "")
+        session_result = None
+        with session_factory() as db:
+            session_result = get_session(db, raw_session) if raw_session else None
+        if session_result is not None:
+            # Re-load and lock all state in the write transaction below.
+            logged_in_account_id = session_result[1].id
+        else:
+            logged_in_account_id = None
+
+        if logged_in_account_id is None and data.password is None:
+            # Same generic response for an already registered address and an invalid
+            # duplicate identity; the page then offers the ordinary Conecta login.
+            return {"ok": True, "status": "check_email_or_sign_in", "message": "Se os dados permitirem, enviaremos a confirmação. Se você já tem conta, entre e envie a avaliação pelo mesmo link."}
+
+        try:
+            fingerprint = cpf_fingerprint(data.cpf)
+        except RuntimeError:
+            raise HTTPException(503, "Cadastro temporariamente indisponível") from None
+
+        mail_token = None
+        duplicate_identity = False
+        with session_factory() as db, db.begin():
+            invitation = db.scalar(select(ServiceReviewInvitation).where(
+                ServiceReviewInvitation.token_hash == token_hash,
+            ).with_for_update())
+            expiry = invitation.expires_at if invitation is not None else None
+            if expiry is not None and expiry.tzinfo is None:
+                expiry = expiry.replace(tzinfo=timezone.utc)
+            if (invitation is None or invitation.status not in {"active", "claimed"}
+                    or expiry <= now or (invitation.status == "claimed" and invitation.claimed_account_id != logged_in_account_id)):
+                raise HTTPException(404, "Link de avaliação inválido ou expirado")
+            profile = db.get(ProfessionalProfile, invitation.professional_id)
+            if profile is None or profile.account_id == logged_in_account_id:
+                raise HTTPException(409, "Não foi possível enviar esta avaliação")
+
+            if logged_in_account_id is None:
+                email_account = db.scalar(select(Account).where(Account.email_normalized == data.email).with_for_update())
+                cpf_account = db.scalar(select(Account).where(Account.cpf_fingerprint == fingerprint).with_for_update())
+                if email_account is not None or cpf_account is not None:
+                    duplicate_identity = True
+                else:
+                    account, mail_token = create_pending_account(db, data.email, data.password or "")
+                    account.cpf_fingerprint = fingerprint
+                    reviewer_id = account.id
+                    db.add(AccountContact(
+                        account_id=account.id, full_name=data.full_name, phone_e164=data.phone,
+                        consent_version="service-review-v1", consented_at=now, updated_at=now,
+                    ))
+                    invitation.status = "claimed"
+                    invitation.claimed_account_id = account.id
+                    invitation.claimed_at = now
+                    review = ServiceReview(
+                        id=uuid.uuid4(), invitation_id=invitation.id, professional_id=profile.id,
+                        reviewer_account_id=account.id, stars=data.stars, status="pending_email",
+                        email_verified_at=None, submitted_at=now, created_at=now,
+                    )
+                    db.add(review)
+                    db.add(AuditEvent(
+                        id=uuid.uuid4(), actor_account_id=account.id,
+                        action="service_review.submitted_pending_email", target_type="service_review",
+                        target_id=str(review.id), details={"professional_id": str(profile.id), "stars": data.stars, "raw_cpf_stored": False},
+                    ))
+            else:
+                session_row = db.get(AccountSession, session_result[0].id, with_for_update=True)
+                session_expires = session_row.expires_at if session_row is not None else None
+                if session_expires is not None and session_expires.tzinfo is None:
+                    session_expires = session_expires.replace(tzinfo=timezone.utc)
+                if (session_row is None or session_row.account_id != logged_in_account_id
+                        or session_row.revoked_at is not None or session_expires <= now
+                        or not check_csrf(session_row, csrf_cookie, csrf_header)):
+                    raise HTTPException(403, "Sessão expirada ou token CSRF inválido")
+                reviewer = db.scalar(select(Account).where(Account.id == logged_in_account_id).with_for_update())
+                if reviewer is None or reviewer.status != "active" or reviewer.email_normalized != data.email:
+                    raise HTTPException(409, "Entre na conta correspondente ao e-mail informado")
+                if reviewer.cpf_fingerprint and not hmac.compare_digest(reviewer.cpf_fingerprint, fingerprint):
+                    raise HTTPException(409, "Não foi possível confirmar os dados da conta")
+                collision = db.scalar(select(Account.id).where(
+                    Account.cpf_fingerprint == fingerprint, Account.id != reviewer.id,
+                ).with_for_update())
+                if collision is not None:
+                    raise HTTPException(409, "Não foi possível confirmar os dados da conta")
+                reviewer.cpf_fingerprint = fingerprint
+                contact = db.get(AccountContact, reviewer.id)
+                if contact is None:
+                    db.add(AccountContact(
+                        account_id=reviewer.id, full_name=data.full_name, phone_e164=data.phone,
+                        consent_version="service-review-v1", consented_at=now, updated_at=now,
+                    ))
+                else:
+                    contact.full_name = data.full_name
+                    contact.phone_e164 = data.phone
+                    contact.consent_version = "service-review-v1"
+                    contact.consented_at = now
+                    contact.updated_at = now
+                recent = db.scalar(select(ServiceReview.id).where(
+                    ServiceReview.reviewer_account_id == reviewer.id,
+                    ServiceReview.professional_id == profile.id,
+                    ServiceReview.status.in_(["pending_email", "pending_review", "approved"]),
+                    ServiceReview.created_at >= now - timedelta(days=30),
+                ).limit(1))
+                if recent is not None:
+                    raise HTTPException(429, "Você já enviou uma avaliação recente para este profissional")
+                invitation.status = "used"
+                invitation.claimed_account_id = reviewer.id
+                invitation.claimed_at = now
+                invitation.used_at = now
+                review = ServiceReview(
+                    id=uuid.uuid4(), invitation_id=invitation.id, professional_id=profile.id,
+                    reviewer_account_id=reviewer.id, stars=data.stars, status="pending_review",
+                    email_verified_at=now, submitted_at=now, created_at=now,
+                )
+                db.add(review)
+                db.add(AuditEvent(
+                    id=uuid.uuid4(), actor_account_id=reviewer.id,
+                    action="service_review.submitted", target_type="service_review",
+                    target_id=str(review.id), details={"professional_id": str(profile.id), "stars": data.stars},
+                ))
+
+            if mail_token is not None:
+                if app.state.mailer is None:
+                    raise HTTPException(503, "Confirmação por e-mail indisponível")
+                try:
+                    app.state.mailer.send_verification(data.email, mail_token)
+                except Exception:
+                    raise HTTPException(503, "Não foi possível enviar a confirmação por e-mail") from None
+
+        if duplicate_identity:
+            return {"ok": True, "status": "check_email_or_sign_in", "message": "Se os dados permitirem, enviaremos a confirmação. Se você já tem conta, entre e envie a avaliação pelo mesmo link."}
+        if mail_token is not None:
+            return {"ok": True, "status": "email_verification_required", "message": "Confira seu e-mail para confirmar a conta. Sua avaliação só seguirá para moderação depois dessa confirmação."}
+        return {"ok": True, "status": "pending_moderation", "message": "Obrigado. Sua avaliação foi enviada para moderação e ainda não está pública."}
+
     @app.post("/api/v1/referrals/code")
     def create_referral_link(request: Request):
         raw_session = request.cookies.get("conecta_session", "")
@@ -1539,6 +1848,24 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             verification = db.scalar(select(EmailVerificationToken).where(EmailVerificationToken.token_hash == token_hash).with_for_update())
             verified = verify_email(db, data.token)
             if verified and verification is not None:
+                pending_service_review = db.scalar(select(ServiceReview).where(
+                    ServiceReview.reviewer_account_id == verification.account_id,
+                    ServiceReview.status == "pending_email",
+                ).with_for_update())
+                if pending_service_review is not None:
+                    pending_service_review.status = "pending_review"
+                    pending_service_review.email_verified_at = datetime.now(timezone.utc)
+                    invitation = db.scalar(select(ServiceReviewInvitation).where(
+                        ServiceReviewInvitation.id == pending_service_review.invitation_id,
+                    ).with_for_update())
+                    if invitation is not None and invitation.status == "claimed":
+                        invitation.status = "used"
+                        invitation.used_at = datetime.now(timezone.utc)
+                    db.add(AuditEvent(
+                        id=uuid.uuid4(), actor_account_id=verification.account_id,
+                        action="service_review.email_verified", target_type="service_review",
+                        target_id=str(pending_service_review.id), details={"professional_id": str(pending_service_review.professional_id)},
+                    ))
                 attribution = db.scalar(select(ReferralAttribution).where(
                     ReferralAttribution.referred_account_id == verification.account_id,
                     ReferralAttribution.status == "pending",
@@ -2077,6 +2404,95 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 },
             ))
             return {"version_id": str(version.id), "status": version.status, "decision": data.decision}
+
+    @app.get("/api/v1/admin/service-reviews")
+    def list_service_review_queue(request: Request, page: int = 1):
+        identity = verify_dashboard_admin_request(request, "conecta:reviews:read")
+        if page < 1 or page > 10000:
+            raise HTTPException(422, "Página inválida")
+        with session_factory() as db:
+            require_admin_actor(db, request, identity)
+            page_size = 50
+            query = (
+                select(ServiceReview, ProfessionalProfile, ProfileVersion, Account.email_normalized, ServiceReviewInvitation.service_completed_at)
+                .join(ProfessionalProfile, ProfessionalProfile.id == ServiceReview.professional_id)
+                .join(ProfileVersion, and_(ProfileVersion.id == ProfessionalProfile.approved_version_id, ProfileVersion.professional_id == ProfessionalProfile.id))
+                .join(Account, Account.id == ServiceReview.reviewer_account_id)
+                .join(ServiceReviewInvitation, ServiceReviewInvitation.id == ServiceReview.invitation_id)
+                .where(ServiceReview.status == "pending_review")
+                .order_by(ServiceReview.submitted_at, ServiceReview.id)
+            )
+            total = db.scalar(select(func.count()).select_from(query.subquery())) or 0
+            rows = db.execute(query.offset((page - 1) * page_size).limit(page_size)).all()
+            items = []
+            for review, profile, version, email, service_completed_at in rows:
+                content = version.content if isinstance(version.content, dict) else {}
+                masked = (email[:1] + "***@" + email.split("@", 1)[1]) if "@" in email else "***"
+                items.append({
+                    "review_id": str(review.id), "stars": review.stars,
+                    "professional_id": str(profile.id),
+                    "professional_name": content.get("display_name", "Profissional"),
+                    "profession_code": profile.profession_code,
+                    "reviewer_email_masked": masked,
+                    "service_completed_at": service_completed_at.isoformat(),
+                    "submitted_at": review.submitted_at.isoformat(),
+                })
+            return {"items": items, "page": page, "page_size": page_size, "total": total, "pages": max(1, (total + page_size - 1) // page_size), "public_visibility": "private_until_professional_policy_approval"}
+
+    @app.post("/api/v1/admin/service-reviews/decision")
+    def decide_service_review(data: ServiceReviewDecisionInput, request: Request):
+        permission = "conecta:reviews:write"
+        identity = verify_dashboard_admin_request(request, permission)
+        raw_session = request.cookies.get("conecta_session", "")
+        with session_factory() as db, db.begin():
+            reviewer_id = None
+            dashboard_actor_id = None
+            if identity is None:
+                result = get_session(db, raw_session) if raw_session else None
+                if result is None:
+                    raise HTTPException(401, "Autenticação necessária")
+                session_row, staff_account = result
+                if not check_csrf(session_row, request.cookies.get("conecta_csrf", ""), request.headers.get("x-csrf-token", "")):
+                    raise HTTPException(403, "Token CSRF inválido")
+                membership = db.scalar(select(StaffMembership).where(
+                    StaffMembership.account_id == staff_account.id, StaffMembership.active.is_(True)
+                ))
+                if membership is None:
+                    raise HTTPException(403, "Acesso de avaliador necessário")
+                dashboard_actor_id = str(staff_account.id)
+                reviewer_id = staff_account.id
+            else:
+                dashboard_actor_id = record_dashboard_admin_request(db, identity, permission)
+            review = db.scalar(select(ServiceReview).where(
+                ServiceReview.id == uuid.UUID(data.review_id),
+                ServiceReview.status == "pending_review",
+                ServiceReview.email_verified_at.is_not(None),
+            ).with_for_update())
+            if review is None:
+                raise HTTPException(404, "Avaliação pendente não encontrada")
+            target = db.get(ProfessionalProfile, review.professional_id)
+            if target is None or target.account_id == review.reviewer_account_id:
+                raise HTTPException(409, "Avaliação não pode ser aprovada")
+            if data.decision == "approved":
+                try:
+                    award_points_for_event(db, account_id=review.reviewer_account_id, event_key="review.submitted", source_reference=str(review.id), at=datetime.now(timezone.utc))
+                    evaluate_badges_for_event(db, account_id=review.reviewer_account_id, event_key="review.submitted", source_reference=str(review.id), at=datetime.now(timezone.utc))
+                    award_points_for_event(db, account_id=target.account_id, event_key="review.received", source_reference=str(review.id), multiplier=review.stars, context={"professional_id": str(target.id), "stars": review.stars}, at=datetime.now(timezone.utc))
+                    evaluate_badges_for_event(db, account_id=target.account_id, event_key="review.received", source_reference=str(review.id), context={"professional_id": str(target.id), "stars": review.stars}, at=datetime.now(timezone.utc))
+                except LookupError:
+                    raise HTTPException(409, "Publique regras de pontos para avaliações antes de aprovar") from None
+                except ValueError:
+                    raise HTTPException(409, "A regra publicada para avaliações está inválida") from None
+            review.status = data.decision
+            review.moderator_actor_id = dashboard_actor_id
+            review.moderation_reason = data.reason or None
+            review.decided_at = datetime.now(timezone.utc)
+            db.add(AuditEvent(
+                id=uuid.uuid4(), actor_account_id=reviewer_id,
+                action="service_review.moderated", target_type="service_review", target_id=str(review.id),
+                details={"decision": data.decision, "stars": review.stars, "dashboard_actor_id": dashboard_actor_id, "reason": data.reason or None, "public_visibility": "private"},
+            ))
+            return {"review_id": str(review.id), "status": review.status, "points_awarded": data.decision == "approved", "public": False}
 
     @app.get("/api/v1/admin/documents/{document_id}")
     def download_review_document(document_id: str, request: Request):

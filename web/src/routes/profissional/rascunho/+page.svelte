@@ -35,6 +35,10 @@
   let cpfInput = $state('');
   let cpfLinking = $state(false);
   let cpfLinkMessage = $state('');
+  let reviewInviteUrl = $state('');
+  let reviewInviteMessage = $state('');
+  let creatingReviewInvite = $state(false);
+  let professionalStatus = $state('');
 
   function csrfToken() {
     const token = document.cookie.split('; ').find((part) => part.startsWith('conecta_csrf='))?.split('=').slice(1).join('=');
@@ -60,6 +64,30 @@
     } finally {
       cpfLinking = false;
     }
+  }
+
+  async function createReviewInvitation() {
+    creatingReviewInvite = true;
+    reviewInviteMessage = '';
+    reviewInviteUrl = '';
+    try {
+      const response = await fetch('/api/v1/professionals/reviews/invitations', {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', 'X-Conecta-Request': 'product', 'X-CSRF-Token': csrfToken() },
+        body: JSON.stringify({ completed_service: true })
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.detail ?? 'Somente um perfil aprovado e regular pode criar convites.');
+      reviewInviteUrl = result.review_url ?? '';
+      reviewInviteMessage = 'Link de uso único criado. Ele expira em 30 dias. Compartilhe somente com a pessoa atendida.';
+    } catch (cause) {
+      reviewInviteMessage = cause instanceof Error ? cause.message : 'Não foi possível criar o link agora.';
+    } finally { creatingReviewInvite = false; }
+  }
+
+  async function copyReviewInvitation() {
+    try { await navigator.clipboard.writeText(reviewInviteUrl); reviewInviteMessage = 'Link de avaliação copiado.'; }
+    catch { reviewInviteMessage = 'Copie o link exibido e envie à pessoa atendida.'; }
   }
 
   async function copyReferralLink() {
@@ -114,6 +142,7 @@
       if (statusResponse.ok) {
         const status = await statusResponse.json();
         updateStudentSeals(status);
+        professionalStatus = status.professional_status ?? '';
         const latest = status.versions?.[0];
     reviewStatus = status.versions?.some((item: { status: string }) => item.status === 'pending_review') ? 'pending_review' : (latest?.status === 'changes_requested' ? 'changes_requested' : (status.professional_status ?? ''));
         reviewReason = latest?.status === 'changes_requested' ? (latest.review_reason ?? '') : '';
@@ -140,6 +169,7 @@
     if (!response.ok) throw new Error('Não foi possível carregar o estado dos documentos.');
     const status = await response.json();
     updateStudentSeals(status);
+    professionalStatus = status.professional_status ?? '';
     const current = status.versions?.find((item: { version_id: string }) => item.version_id === versionId);
     documents = current?.documents ?? [];
     const latest = status.versions?.[0];
@@ -277,6 +307,15 @@
       </form>
       {#if cpfLinkMessage}<p class="success" role="status">{cpfLinkMessage}</p>{/if}
     </section>
+    {#if professionalStatus === 'approved'}
+      <section class="student-seals" aria-labelledby="service-review-heading">
+        <h2 id="service-review-heading">Avaliação de atendimento</h2>
+        <p>Depois de concluir um atendimento, gere um convite de uso único para o cliente avaliar com estrelas. O cliente confirma o e-mail; a equipe Vivaion modera. A avaliação não fica pública.</p>
+        <button type="button" onclick={createReviewInvitation} disabled={creatingReviewInvite}>{creatingReviewInvite ? 'Criando link…' : 'Confirmar atendimento e gerar link'}</button>
+        {#if reviewInviteUrl}<label>Link de uso único<input readonly value={reviewInviteUrl} aria-label="Link de avaliação do atendimento" /></label><button type="button" onclick={copyReviewInvitation}>Copiar link de avaliação</button>{/if}
+        {#if reviewInviteMessage}<p class="success" role="status">{reviewInviteMessage}</p>{/if}
+      </section>
+    {/if}
     {#if referralUrl}
       <section class="student-seals" aria-labelledby="referral-heading">
         <h2 id="referral-heading">Convide alguém para o Conecta</h2>
