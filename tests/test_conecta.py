@@ -8,7 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 from app.main import create_app, RateLimiter, load_release_identity
 from app.ai import LocalInterpreter
-from app.search import search_catalog
+from app.search import public_profile, search_catalog
 from app.seed import generate_profiles
 from app.storage import Repository
 from app.taxonomy import interpret_rules, TOPICS, PROFESSIONS, normalize
@@ -438,3 +438,24 @@ def test_automatic_search_ui_has_no_second_ai_confirmation():
     assert 'prefers-reduced-motion' in js
     assert 'id="browse-all"' in html and 'id="directory"' in html and 'hidden' in html
     assert 'id="mobile-refine"' in html and 'activateDirectory' in js
+
+
+
+def test_public_profile_exposes_badge_description_without_internal_search_metadata():
+    result = public_profile({
+        "id": "pro-1", "name": "Profissional", "email": "private@example.test",
+        "_account_id": "internal-account-id",
+        "_course_badges": [{
+            "title": "Pós em CAA", "description": "Conclusão certificada",
+            "category": "vivaion_course_completion", "icon": "graduation",
+            "kind": "course_completion", "priority": 100,
+            "search_topics": ["caa"],
+        }],
+    })
+    assert result["badges_details"] == [{
+        "title": "Pós em CAA", "description": "Conclusão certificada",
+        "category": "vivaion_course_completion", "icon": "graduation",
+        "kind": "course_completion",
+    }]
+    assert "email" not in result and "_account_id" not in result and "_course_badges" not in result
+    assert "priority" not in result["badges_details"][0]

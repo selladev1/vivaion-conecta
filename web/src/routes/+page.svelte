@@ -17,10 +17,22 @@
     audiences: string[];
     topics: string[];
     badges: string[];
+    badges_details?: { title: string; description: string; category: string; icon: string; kind: string }[];
     gamification_points: number;
     is_vivaion_student: boolean;
   };
   type SearchResult = { items: Profile[]; total: number; interpretation: { message?: string } };
+  const badgeCategoryLabels: Record<string, string> = {
+    vivaion_course_access: 'Acesso ou matrícula Vivaion',
+    vivaion_course_completion: 'Conclusão ou certificação Vivaion',
+    referrals: 'Indicações', reviews: 'Avaliações', contribution: 'Participação', custom: 'Conquista',
+  };
+  const badgeKindLabels: Record<string, string> = {
+    course_access: 'Acesso ativo', course_completion: 'Curso concluído',
+  };
+  const badgeIconFallback: Record<string, string> = {
+    award: '🏅', star: '⭐', graduation: '🎓', heart: '💚', handshake: '🤝', sparkles: '✨',
+  };
 
   let catalog: Catalog | null = $state(null);
   let items: Profile[] = $state([]);
@@ -116,7 +128,19 @@
             <p class="headline">{profile.headline}</p>
             <p class="meta">{profile.city} / {profile.state}</p>
             <div class="tags">{#each profile.audiences.slice(0, 2) as audience}<span>{catalog?.audiences[audience] ?? audience}</span>{/each}</div>
-            {#if profile.badges?.length}<div class="professional-badges" aria-label="Selos do profissional">{#each profile.badges.slice(0, 3) as badge}<span>{badge}</span>{/each}</div>{/if}
+            {#if profile.badges_details?.length}
+              <div class="professional-badges" aria-label="Selos do profissional">
+                {#each profile.badges_details.slice(0, 3) as badge}
+                  <span class="professional-badge" title={badge.description || badgeCategoryLabels[badge.category] || 'Conquista verificada'}>
+                    <span aria-hidden="true">{badgeIconFallback[badge.icon] ?? '🏅'}</span>
+                    <strong>{badge.title}</strong>
+                    <small>{badgeKindLabels[badge.kind] ?? badgeCategoryLabels[badge.category] ?? 'Conquista verificada'}</small>
+                  </span>
+                {/each}
+              </div>
+            {:else if profile.badges?.length}
+              <div class="professional-badges" aria-label="Selos do profissional">{#each profile.badges.slice(0, 3) as badge}<span class="professional-badge"><span aria-hidden="true">🏅</span><strong>{badge}</strong><small>Conquista verificada</small></span>{/each}</div>
+            {/if}
             {#if profile.gamification_points > 0}<p class="points-score">{profile.gamification_points} pontos Vivaion Conecta</p>{/if}
           </article>
         {/each}
@@ -168,6 +192,11 @@
   .meta { color:#596c78; font-size:13px; }
   .tags { display:flex; gap:7px; flex-wrap:wrap; }
   .tags span { background:#f2f4f1; color:#425766; border-radius:99px; padding:6px 9px; font-size:11px; }
+  .professional-badges { display:grid; gap:8px; margin-top:14px; }
+  .professional-badge { display:grid; grid-template-columns:20px 1fr; gap:3px 8px; align-items:center; background:#fff8ed; border:1px solid #f0ddc1; border-radius:9px; padding:9px 11px; color:#334e5e; }
+  .professional-badge>span { grid-row:1/3; font-size:15px; }
+  .professional-badge strong { font-size:12px; }
+  .professional-badge small { color:#687985; font-size:10px; }
   .notice, .empty { margin-top:24px; padding:16px; border-radius:9px; background:#fff2df; color:#754d26; }
   footer { max-width:1240px; margin:auto; padding:25px 28px; display:flex; justify-content:space-between; color:#61717b; font-size:12px; }
   footer strong { color:var(--color-vivaion-navy); }

@@ -4,7 +4,19 @@ from .taxonomy import interpret_rules, normalize, TOPICS
 STOP={'a','o','as','os','de','do','da','em','um','uma','para','por','com','e','que','quero','preciso','busco','procuro','meu','minha','ajuda','atendimento','profissional','encontrar','me','tem','na','no'}
 
 def public_profile(profile):
-    return {k:v for k,v in profile.items() if k not in {'email','_account_id','_course_badges'}}
+    public = {k: v for k, v in profile.items() if k not in {'email', '_account_id', '_course_badges'}}
+    safe_badges = []
+    for badge in profile.get('_course_badges', []):
+        safe_badges.append({
+            'title': str(badge.get('title', ''))[:160],
+            'description': str(badge.get('description', ''))[:500],
+            'category': str(badge.get('category', 'custom'))[:40],
+            'icon': str(badge.get('icon', 'award'))[:24],
+            'kind': str(badge.get('kind', ''))[:40],
+        })
+    if safe_badges:
+        public['badges_details'] = safe_badges[:20]
+    return public
 
 def search_catalog(profiles,query='',profession='',city='',mode='',audience='',topics=(),page=1,page_size=12,accepting=False,interpretation=None):
     interpretation=interpretation or interpret_rules(query)
