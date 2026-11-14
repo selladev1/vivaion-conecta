@@ -692,7 +692,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             )
             integration_status = (
                 "not_configured" if not receiver_configured
-                else "receiving_opt_ins" if processed_opt_ins > 0
+                else "opt_in_event_seen" if processed_opt_ins > 0
                 else "awaiting_student_opt_in"
             )
             latest = rows[0] if rows else None
