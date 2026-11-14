@@ -37,7 +37,7 @@ from app.taxonomy import PROFESSIONS, AUDIENCES, TOPICS
 from app.search import search_catalog
 from app.services.profile_drafts import get_profile_draft, save_profile_draft
 from app.services.student_benefits import apply_student_product_event, refresh_student_benefit_entitlement
-from app.services.gamification import award_points_for_event, evaluate_badges_for_event, revoke_access_badges
+from app.services.gamification import award_points_for_event, compensate_points, evaluate_badges_for_event, revoke_access_badges
 from app.services.email_outbox import derive_password_setup_token, password_setup_secret, process_email_outbox
 from app.services.documents import MAX_DOCUMENT_BYTES, remove_private_document, store_private_document
 from app.services.professionals import decide_profile_version, submit_profile_version
@@ -171,6 +171,16 @@ class GamificationPublishInput(StrictModel):
     @field_validator("config_id")
     @classmethod
     def valid_config_id(cls, value: str) -> str:
+        return str(uuid.UUID(value))
+
+
+class GamificationCorrectionInput(StrictModel):
+    entry_id: str
+    reason: str = Field(min_length=8, max_length=2000)
+
+    @field_validator("entry_id")
+    @classmethod
+    def valid_entry_id(cls, value: str) -> str:
         return str(uuid.UUID(value))
 
 
@@ -554,6 +564,12 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 .join(Account, Account.id == GamificationPointEntry.account_id)
                 .order_by(GamificationPointEntry.created_at.desc()).limit(100)
             ).all()
+            point_entry_ids = [entry.id for entry, _email in entries]
+            corrected_point_ids = set(db.scalars(
+                select(GamificationPointEntry.reversal_of).where(
+                    GamificationPointEntry.reversal_of.in_(point_entry_ids or [uuid.UUID(int=0)])
+                )
+            ).all())
             badge_rows = db.execute(
                 select(GamificationBadgeEvent, Account.email_normalized)
                 .join(Account, Account.id == GamificationBadgeEvent.account_id)
@@ -576,6 +592,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     "event_key": entry.event_key, "source_reference": entry.source_reference,
                     "rule_key": entry.rule_key, "rule_version": entry.rule_version,
                     "points_delta": entry.points_delta, "reversal_of": str(entry.reversal_of) if entry.reversal_of else None,
+                    "corrected": entry.id in corrected_point_ids,
                     "created_at": entry.created_at.isoformat(),
                 } for entry, email in entries],
                 "badge_ledger": [{
@@ -651,6 +668,35 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             db.commit()
             return {"id": str(row.id), "type": row.config_type, "key": row.config_key,
                     "version": row.version_number, "status": row.status, "effective_at": row.effective_at.isoformat()}
+
+    @app.post("/api/v1/admin/gamification/points/compensate", status_code=201)
+    def dashboard_admin_compensate_points(data: GamificationCorrectionInput, request: Request):
+        permission = "conecta:gamification:write"
+        identity = verify_dashboard_admin_request(request, permission)
+        with session_factory() as db, db.begin():
+            actor, request_id = require_admin_actor(db, request, identity)
+            if request_id:
+                record_dashboard_admin_request(db, (actor, request_id), permission)
+            try:
+                row = compensate_points(
+                    db, entry_id=uuid.UUID(data.entry_id),
+                    correction_reference=request_id or str(uuid.uuid4()),
+                    reason=data.reason,
+                )
+            except LookupError:
+                raise HTTPException(404, "Lançamento original não encontrado") from None
+            except ValueError as error:
+                raise HTTPException(409, str(error)) from None
+            db.add(AuditEvent(
+                actor_account_id=None, action="gamification.points_compensated",
+                target_type="gamification_point_entry", target_id=str(data.entry_id),
+                details={"dashboard_actor_id": actor, "request_id": request_id,
+                         "correction_id": str(row.id), "points_delta": row.points_delta,
+                         "reason": data.reason.strip()},
+            ))
+            db.flush()
+            return {"correction_id": str(row.id), "original_entry_id": data.entry_id,
+                    "points_delta": row.points_delta, "reversal_of": str(row.reversal_of)}
 
     @app.get("/api/v1/public/catalog")
     def public_catalog():
