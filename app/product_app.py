@@ -29,7 +29,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from app.db.session import create_product_engine, create_session_factory
 from app.commercial_access import commercial_entitlement_accessible
 from app.db.models import (
-    Account, AccountCredential, AuditEvent, BenefitRule, CommercialEntitlement, DashboardAdminRequest, EmailOutbox, ExternalIdentity, GamificationConfig, GamificationPointEntry, PasswordSetupToken,
+    Account, AccountCredential, AuditEvent, BenefitRule, CommercialEntitlement, DashboardAdminRequest, EmailOutbox, ExternalIdentity, GamificationBadgeEvent, GamificationConfig, GamificationPointEntry, PasswordSetupToken,
     ProfessionalDocument, ProfessionalProfile, ProfileVersion, ProviderEvent, StaffMembership,
     StudentAffiliation, StudentCourseCompletion, StudentProductBenefit,
 )
@@ -37,6 +37,7 @@ from app.taxonomy import PROFESSIONS, AUDIENCES, TOPICS
 from app.search import search_catalog
 from app.services.profile_drafts import get_profile_draft, save_profile_draft
 from app.services.student_benefits import apply_student_product_event, refresh_student_benefit_entitlement
+from app.services.gamification import award_points_for_event, evaluate_badges_for_event, revoke_access_badges
 from app.services.email_outbox import derive_password_setup_token, password_setup_secret, process_email_outbox
 from app.services.documents import MAX_DOCUMENT_BYTES, remove_private_document, store_private_document
 from app.services.professionals import decide_profile_version, submit_profile_version
@@ -378,13 +379,25 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 raise HTTPException(422, "A pontuação precisa ser um inteiro positivo")
             if event_key == "review.received" and "points_per_star" not in payload:
                 raise HTTPException(422, "Avaliação recebida precisa configurar pontos por estrela")
+            product_reference = payload.get("product_reference")
+            if product_reference is not None and product_reference not in {"pos_graduacao", "formacao", "curso_livre", "mentoria", "evento", "imersao", "seminario", "outro"}:
+                raise HTTPException(422, "A natureza do produto da regra não é reconhecida")
         else:
             criteria = payload.get("criteria")
-            if not isinstance(criteria, dict) or not criteria.get("type"):
-                raise HTTPException(422, "O selo precisa de um critério configurado")
+            if not isinstance(criteria, dict) or criteria.get("type") not in {"points_total", "referral_count", "review_count", "course_access", "course_completion"}:
+                raise HTTPException(422, "O selo precisa de um critério compatível")
             threshold = criteria.get("threshold")
-            if threshold is not None and (not isinstance(threshold, int) or isinstance(threshold, bool) or threshold < 1):
+            if not isinstance(threshold, int) or isinstance(threshold, bool) or threshold < 1:
                 raise HTTPException(422, "O limite do selo precisa ser um inteiro positivo")
+            product_reference = criteria.get("product_reference")
+            if product_reference is not None and product_reference not in {"pos_graduacao", "formacao", "curso_livre", "mentoria", "evento", "imersao", "seminario", "outro"}:
+                raise HTTPException(422, "A natureza do produto do selo não é reconhecida")
+            priority = payload.get("priority", 0)
+            if not isinstance(priority, int) or isinstance(priority, bool) or not 0 <= priority <= 1000:
+                raise HTTPException(422, "A prioridade do selo precisa estar entre 0 e 1000")
+            topics = payload.get("search_topics", [])
+            if not isinstance(topics, list) or len(topics) > 30 or any(not isinstance(topic, str) or not topic.strip() or len(topic) > 80 for topic in topics):
+                raise HTTPException(422, "Os temas de busca do selo são inválidos")
 
     @app.get("/api/v1/healthz", include_in_schema=False)
     def healthz():
@@ -541,6 +554,11 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 .join(Account, Account.id == GamificationPointEntry.account_id)
                 .order_by(GamificationPointEntry.created_at.desc()).limit(100)
             ).all()
+            badge_rows = db.execute(
+                select(GamificationBadgeEvent, Account.email_normalized)
+                .join(Account, Account.id == GamificationBadgeEvent.account_id)
+                .order_by(GamificationBadgeEvent.created_at.desc()).limit(100)
+            ).all()
             total = db.scalar(select(func.coalesce(func.sum(GamificationPointEntry.points_delta), 0))) or 0
             return {
                 "total_points_issued": int(total),
@@ -560,6 +578,14 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     "points_delta": entry.points_delta, "reversal_of": str(entry.reversal_of) if entry.reversal_of else None,
                     "created_at": entry.created_at.isoformat(),
                 } for entry, email in entries],
+                "badge_ledger": [{
+                    "id": str(entry.id), "account_id": str(entry.account_id),
+                    "email_masked": (email[:1] + "***@" + email.split("@", 1)[1]) if "@" in email else "***",
+                    "badge_key": entry.badge_key, "badge_version": entry.badge_version,
+                    "action": entry.action, "source_reference": entry.source_reference,
+                    "reversal_of": str(entry.reversal_of) if entry.reversal_of else None,
+                    "snapshot": entry.event_snapshot, "created_at": entry.created_at.isoformat(),
+                } for entry, email in badge_rows],
             }
 
     def save_gamification_config(request: Request, data: GamificationConfigInput, expected_type: str):
@@ -658,14 +684,12 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             CommercialEntitlement.professional_id == ProfessionalProfile.id,
             commercial_entitlement_accessible(now),
         ).exists()
-        student_eligible = select(CommercialEntitlement.id).where(
-            CommercialEntitlement.professional_id == ProfessionalProfile.id,
-            CommercialEntitlement.source == "student_link",
-            CommercialEntitlement.status == "exemption_active",
-            CommercialEntitlement.starts_at <= now,
-            or_(CommercialEntitlement.expires_at.is_(None), CommercialEntitlement.expires_at > now),
+        student_has_product = select(StudentProductBenefit.id).where(
+            StudentProductBenefit.account_id == ProfessionalProfile.account_id,
+            StudentProductBenefit.provider == "vivaion_student",
+            StudentProductBenefit.status == "active",
         ).exists()
-        stmt = select(ProfessionalProfile, ProfileVersion, StudentAffiliation, student_eligible).join(
+        stmt = select(ProfessionalProfile, ProfileVersion, StudentAffiliation, student_has_product).join(
             ProfileVersion,
             and_(ProfessionalProfile.approved_version_id == ProfileVersion.id,
                  ProfessionalProfile.id == ProfileVersion.professional_id),
@@ -700,7 +724,51 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 "topics": [v for v in content.get("topics", []) if v in TOPICS] if isinstance(content.get("topics", []), list) else [],
                 "accepting": bool(content.get("accepting", False)),
                 "is_vivaion_student": bool(affiliation and has_student_entitlement),
+                "_account_id": str(professional.account_id),
             })
+        account_ids = {profile["_account_id"] for profile in profiles}
+        if account_ids:
+            with session_factory() as db:
+                totals = db.execute(
+                    select(GamificationPointEntry.account_id, func.coalesce(func.sum(GamificationPointEntry.points_delta), 0))
+                    .where(GamificationPointEntry.account_id.in_(account_ids))
+                    .group_by(GamificationPointEntry.account_id)
+                ).all()
+                points_by_account = {str(account_id): max(0, int(points)) for account_id, points in totals}
+                for profile in profiles:
+                    profile["gamification_points"] = points_by_account.get(profile["_account_id"], 0)
+                badge_alias = GamificationBadgeEvent
+                revoked_alias = GamificationBadgeEvent.__table__.alias("revoked_badge")
+                active_badge_exists = ~select(revoked_alias.c.id).where(
+                    revoked_alias.c.action == "revoked",
+                    revoked_alias.c.reversal_of == badge_alias.id,
+                ).exists()
+                grants = db.scalars(
+                    select(badge_alias).where(
+                        badge_alias.account_id.in_(account_ids),
+                        badge_alias.action == "awarded",
+                        active_badge_exists,
+                    ).order_by(badge_alias.created_at.desc()).limit(25000)
+                ).all()
+                profile_by_account = {profile["_account_id"]: profile for profile in profiles}
+                for grant in grants:
+                    profile = profile_by_account.get(str(grant.account_id))
+                    if profile is None:
+                        continue
+                    snapshot = grant.event_snapshot if isinstance(grant.event_snapshot, dict) else {}
+                    criteria = snapshot.get("criteria", {})
+                    badge = {
+                        "key": grant.badge_key, "version": grant.badge_version,
+                        "title": snapshot.get("badge_title", grant.badge_key),
+                        "priority": int(snapshot.get("priority", 0) or 0),
+                        "search_topics": snapshot.get("search_topics", []),
+                        "kind": criteria.get("type"),
+                    }
+                    profile.setdefault("_course_badges", []).append(badge)
+                    profile.setdefault("badges", []).append(badge["title"])
+                for profile in profiles:
+                    profile.setdefault("gamification_points", 0)
+                    profile.setdefault("badges", [])
         return search_catalog(
             profiles, query=data.query, profession=data.profession,
             city=data.city, page=data.page, page_size=data.page_size,
@@ -885,6 +953,27 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     except ValueError:
                         raise HTTPException(422, "Evento de produto inválido") from None
                     stored.processing_status = "ignored" if outcome.startswith("ignored") else "processed"
+                    if not outcome.startswith("ignored"):
+                        if event_type == "student.conecta.product_granted":
+                            try:
+                                award_points_for_event(
+                                    db, account_id=account.id, event_key="course.access_released",
+                                    source_reference=source_reference,
+                                    context={"product_reference": product_type}, at=access_released_at,
+                                )
+                            except LookupError:
+                                # No course-points rule is configured yet; access and benefit remain valid.
+                                pass
+                            evaluate_badges_for_event(
+                                db, account_id=account.id, event_key="course.access_released",
+                                source_reference=f"{source_reference}:{event_id}", product_reference=product_type,
+                                purchase_reference=source_reference, at=access_released_at,
+                            )
+                        elif event_type == "student.conecta.product_revoked":
+                            revoke_access_badges(
+                                db, account_id=account.id, product_reference=product_type,
+                                source_reference=source_reference, event_reference=event_id,
+                            )
                 stored.processed_at = datetime.now(timezone.utc)
             elif event_type == "student.conecta.course_completed":
                 account = db.get(Account, identity.account_id) if identity is not None else None
@@ -915,6 +1004,19 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                         completion.completed_at = completed_at
                         completion.source_changed_at = source_changed_at
                         completion.last_event_id = event_id
+                    try:
+                        award_points_for_event(
+                            db, account_id=account.id, event_key="course.completed",
+                            source_reference=source_reference,
+                            context={"product_reference": product_type}, at=completed_at,
+                        )
+                    except LookupError:
+                        # Course points remain opt-in through an explicitly published admin rule.
+                        pass
+                    evaluate_badges_for_event(
+                        db, account_id=account.id, event_key="course.completed",
+                        source_reference=source_reference, product_reference=product_type, at=completed_at,
+                    )
                     stored.processing_status = "processed"
                     outcome = "course_completion_recorded"
                 stored.processed_at = datetime.now(timezone.utc)

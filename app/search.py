@@ -4,7 +4,7 @@ from .taxonomy import interpret_rules, normalize, TOPICS
 STOP={'a','o','as','os','de','do','da','em','um','uma','para','por','com','e','que','quero','preciso','busco','procuro','meu','minha','ajuda','atendimento','profissional','encontrar','me','tem','na','no'}
 
 def public_profile(profile):
-    return {k:v for k,v in profile.items() if k!='email'}
+    return {k:v for k,v in profile.items() if k not in {'email','_account_id','_course_badges'}}
 
 def search_catalog(profiles,query='',profession='',city='',mode='',audience='',topics=(),page=1,page_size=12,accepting=False,interpretation=None):
     interpretation=interpretation or interpret_rules(query)
@@ -31,10 +31,18 @@ def search_catalog(profiles,query='',profession='',city='',mode='',audience='',t
         if query and interpretation['needs_clarification'] and not manual:
             if not tokens or lexical!=len(tokens): continue
         score=len(overlap)*10+lexical
-        # Student seal only breaks relevance ties; it never overrides a better match.
+        query_text=normalize(query)
+        course_priority=0
+        for badge in p.get('_course_badges', []):
+            if badge.get('kind') not in {'course_access', 'course_completion'}:
+                continue
+            badge_topics=badge.get('search_topics', [])
+            if any(normalize(str(topic)) and normalize(str(topic)) in query_text for topic in badge_topics):
+                course_priority=max(course_priority, int(badge.get('priority', 0) or 0))
+        points=int(p.get('gamification_points', 0) or 0)
         student_tiebreak = 0 if p.get('is_vivaion_student') else 1
-        ranked.append((score,student_tiebreak,p['id'],p))
-    ranked.sort(key=lambda v:(-v[0],v[1],v[2]))
+        ranked.append((course_priority,points,score,student_tiebreak,p['id'],p))
+    ranked.sort(key=lambda v:(-v[0],-v[1],-v[2],v[3],v[4]))
     total=len(ranked)
     start=(page-1)*page_size
-    return {'items':[public_profile(p) for _,_,_,p in ranked[start:start+page_size]],'total':total,'page':page,'pages':(total+page_size-1)//page_size,'interpretation':interpretation}
+    return {'items':[public_profile(p) for *_,p in ranked[start:start+page_size]],'total':total,'page':page,'pages':(total+page_size-1)//page_size,'interpretation':interpretation}

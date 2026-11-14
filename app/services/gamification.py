@@ -9,7 +9,10 @@ from datetime import datetime, timezone
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.db.models import GamificationConfig, GamificationPointEntry
+from app.db.models import (
+    Account, GamificationBadgeEvent, GamificationConfig, GamificationPointEntry,
+    StudentCourseCompletion, StudentProductBenefit,
+)
 
 
 def _idempotency_key(*parts: str) -> str:
@@ -48,6 +51,10 @@ def award_points(
         raise LookupError("No published rule is effective for this event")
     if config.payload.get("event_key") != event_key:
         raise ValueError("Event does not match the published rule")
+    expected_product = config.payload.get("product_reference")
+    actual_product = (context or {}).get("product_reference")
+    if expected_product and expected_product != actual_product:
+        raise LookupError("No published rule is effective for this product")
     value_key = "points_per_star" if event_key == "review.received" else "points"
     base_points = config.payload.get(value_key)
     if not isinstance(base_points, int) or isinstance(base_points, bool) or base_points < 1:
@@ -81,6 +88,40 @@ def award_points(
     session.add(row)
     session.flush()
     return row
+
+
+def award_points_for_event(
+    session: Session, *, account_id: uuid.UUID, event_key: str,
+    source_reference: str, multiplier: int = 1, context: dict | None = None,
+    at: datetime | None = None,
+) -> GamificationPointEntry:
+    """Resolve the latest effective rule for this event and optional product."""
+    happened_at = at or datetime.now(timezone.utc)
+    product_reference = (context or {}).get("product_reference")
+    configs = session.scalars(
+        select(GamificationConfig).where(
+            GamificationConfig.config_type == "rule",
+            GamificationConfig.status == "published",
+            GamificationConfig.effective_at <= happened_at,
+        ).order_by(GamificationConfig.config_key, GamificationConfig.version_number.desc())
+    ).all()
+    latest_by_key: dict[str, GamificationConfig] = {}
+    for config in configs:
+        latest_by_key.setdefault(config.config_key, config)
+    matching = [
+        config for config in latest_by_key.values()
+        if config.payload.get("event_key") == event_key
+        and (not config.payload.get("product_reference") or config.payload.get("product_reference") == product_reference)
+    ]
+    matching.sort(key=lambda config: (bool(config.payload.get("product_reference")), config.version_number), reverse=True)
+    if not matching:
+        raise LookupError("No published rule is effective for this event")
+    config = matching[0]
+    return award_points(
+        session, account_id=account_id, event_key=event_key,
+        source_reference=source_reference, rule_key=config.config_key,
+        multiplier=multiplier, context=context, at=happened_at,
+    )
 
 
 def compensate_points(
@@ -126,3 +167,178 @@ def compensate_points(
     session.add(row)
     session.flush()
     return row
+
+
+def _badge_idempotency_key(*parts: str) -> str:
+    return hashlib.sha256("\x1f".join(parts).encode("utf-8")).hexdigest()
+
+
+def evaluate_badges_for_event(
+    session: Session, *, account_id: uuid.UUID, event_key: str,
+    source_reference: str, product_reference: str | None = None,
+    purchase_reference: str | None = None, at: datetime | None = None,
+) -> list[GamificationBadgeEvent]:
+    """Award currently effective badges without rewriting past awards.
+
+    Criteria are evaluated only when their corresponding verified event arrives.
+    Publishing a changed criterion therefore never recalculates earlier badges.
+    """
+    happened_at = at or datetime.now(timezone.utc)
+    session.scalar(select(Account.id).where(Account.id == account_id).with_for_update())
+    configs = session.scalars(
+        select(GamificationConfig).where(
+            GamificationConfig.config_type == "badge",
+            GamificationConfig.status == "published",
+            GamificationConfig.effective_at <= happened_at,
+        ).order_by(GamificationConfig.config_key, GamificationConfig.version_number.desc())
+    ).all()
+    point_total = None
+    awards: list[GamificationBadgeEvent] = []
+    seen_badge_keys: set[str] = set()
+    for config in configs:
+        if config.config_key in seen_badge_keys:
+            continue
+        seen_badge_keys.add(config.config_key)
+        criteria = config.payload.get("criteria", {})
+        kind = criteria.get("type")
+        threshold = criteria.get("threshold")
+        if not isinstance(threshold, int) or isinstance(threshold, bool) or threshold < 1:
+            continue
+        required_product = criteria.get("product_reference")
+        if required_product and product_reference != required_product:
+            continue
+        if kind == "referral_count" and event_key != "referral.verified":
+            continue
+        if kind == "review_count" and event_key not in {"review.submitted", "review.received"}:
+            continue
+        if kind == "course_access" and event_key != "course.access_released":
+            continue
+        if kind == "course_completion" and event_key != "course.completed":
+            continue
+        matched = False
+        if kind == "points_total":
+            if point_total is None:
+                point_total = int(session.scalar(
+                    select(func.coalesce(func.sum(GamificationPointEntry.points_delta), 0))
+                    .where(GamificationPointEntry.account_id == account_id)
+                ) or 0)
+            matched = point_total >= threshold
+        elif kind in {"referral_count", "review_count"}:
+            source_event = "referral.verified" if kind == "referral_count" else "review.submitted"
+            count = session.scalar(
+                select(func.count(func.distinct(GamificationPointEntry.source_reference)))
+                .where(GamificationPointEntry.account_id == account_id, GamificationPointEntry.event_key == source_event)
+            ) or 0
+            matched = int(count) >= threshold
+        elif kind == "course_access":
+            query = select(StudentProductBenefit.id).where(
+                StudentProductBenefit.account_id == account_id,
+                StudentProductBenefit.status == "active",
+            )
+            if required_product:
+                query = query.where(StudentProductBenefit.product_type == required_product)
+            if purchase_reference:
+                query = query.where(StudentProductBenefit.source_reference == purchase_reference)
+            count = session.scalar(select(func.count()).select_from(query.subquery())) or 0
+            matched = int(count) >= threshold
+        elif kind == "course_completion":
+            query = select(StudentCourseCompletion.id).where(StudentCourseCompletion.account_id == account_id)
+            if required_product:
+                query = query.where(StudentCourseCompletion.product_type == required_product)
+            count = session.scalar(select(func.count()).select_from(query.subquery())) or 0
+            matched = int(count) >= threshold
+        if not matched:
+            continue
+        grant_rows = session.scalars(
+            select(GamificationBadgeEvent).where(
+                GamificationBadgeEvent.account_id == account_id,
+                GamificationBadgeEvent.badge_key == config.config_key,
+                GamificationBadgeEvent.badge_version == config.version_number,
+                GamificationBadgeEvent.action == "awarded",
+            )
+        ).all()
+        revoked_ids = set(session.scalars(
+            select(GamificationBadgeEvent.reversal_of).where(
+                GamificationBadgeEvent.action == "revoked",
+                GamificationBadgeEvent.reversal_of.in_([row.id for row in grant_rows] or [uuid.UUID(int=0)]),
+            )
+        ).all())
+        if any(row.id not in revoked_ids for row in grant_rows):
+            continue
+        grant_source = source_reference[:160] or f"{event_key}:{account_id}"
+        key = _badge_idempotency_key(str(account_id), config.config_key, str(config.version_number), grant_source)
+        prior = session.scalar(select(GamificationBadgeEvent).where(GamificationBadgeEvent.idempotency_key == key))
+        if prior is not None:
+            continue
+        row = GamificationBadgeEvent(
+            account_id=account_id, badge_key=config.config_key, badge_version=config.version_number,
+            action="awarded", source_reference=grant_source, idempotency_key=key,
+            event_snapshot={
+                "badge_title": config.title, "badge_config_id": str(config.id),
+                "criteria": criteria, "event_key": event_key, "source_reference": source_reference,
+                "purchase_reference": purchase_reference,
+                "priority": config.payload.get("priority", 0),
+                "search_topics": config.payload.get("search_topics", []),
+            },
+        )
+        session.add(row)
+        session.flush()
+        awards.append(row)
+    return awards
+
+
+def revoke_access_badges(
+    session: Session, *, account_id: uuid.UUID, product_reference: str,
+    source_reference: str, event_reference: str, reason: str = "product_access_revoked",
+) -> list[GamificationBadgeEvent]:
+    """Append revocations only for access badges whose live criteria no longer hold."""
+    grants = session.scalars(
+        select(GamificationBadgeEvent).where(
+            GamificationBadgeEvent.account_id == account_id,
+            GamificationBadgeEvent.action == "awarded",
+        )
+    ).all()
+    if not grants:
+        return []
+    revoked_ids = set(session.scalars(
+        select(GamificationBadgeEvent.reversal_of).where(
+            GamificationBadgeEvent.action == "revoked",
+            GamificationBadgeEvent.reversal_of.in_([row.id for row in grants]),
+        )
+    ).all())
+    created: list[GamificationBadgeEvent] = []
+    for grant in grants:
+        if grant.id in revoked_ids:
+            continue
+        snapshot = grant.event_snapshot if isinstance(grant.event_snapshot, dict) else {}
+        criteria = snapshot.get("criteria", {})
+        if criteria.get("type") != "course_access":
+            continue
+        required_product = criteria.get("product_reference")
+        query = select(StudentProductBenefit.id).where(
+            StudentProductBenefit.account_id == account_id,
+            StudentProductBenefit.status == "active",
+        )
+        if required_product:
+            query = query.where(StudentProductBenefit.product_type == required_product)
+        remaining = int(session.scalar(select(func.count()).select_from(query.subquery())) or 0)
+        threshold = criteria.get("threshold", 1)
+        if remaining >= threshold:
+            continue
+        key = _badge_idempotency_key("revoke", str(grant.id), event_reference)
+        if session.scalar(select(GamificationBadgeEvent.id).where(GamificationBadgeEvent.idempotency_key == key)):
+            continue
+        row = GamificationBadgeEvent(
+            account_id=account_id, badge_key=grant.badge_key, badge_version=grant.badge_version,
+            action="revoked", source_reference=event_reference[:160], idempotency_key=key,
+            event_snapshot={
+                "reason": reason, "product_reference": product_reference,
+                "purchase_reference": source_reference, "remaining_qualifying_products": remaining,
+                "original_award_id": str(grant.id),
+            },
+            reversal_of=grant.id,
+        )
+        session.add(row)
+        session.flush()
+        created.append(row)
+    return created

@@ -260,6 +260,30 @@ class GamificationPointEntry(Base):
     )
 
 
+class GamificationBadgeEvent(Base):
+    """Append-only badge award and revocation history."""
+    __tablename__ = "gamification_badge_ledger"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    account_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("accounts.id", ondelete="RESTRICT"), nullable=False)
+    badge_key: Mapped[str] = mapped_column(String(80), nullable=False)
+    badge_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    action: Mapped[str] = mapped_column(String(16), nullable=False)
+    source_reference: Mapped[str] = mapped_column(String(160), nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String(160), unique=True, nullable=False)
+    event_snapshot: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    reversal_of: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("gamification_badge_ledger.id", ondelete="RESTRICT"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        CheckConstraint("badge_version > 0", name="ck_gamification_badge_version"),
+        CheckConstraint("action IN ('awarded','revoked')", name="ck_gamification_badge_action"),
+        CheckConstraint("(action = 'awarded' AND reversal_of IS NULL) OR (action = 'revoked' AND reversal_of IS NOT NULL)", name="ck_gamification_badge_reversal"),
+        Index("ix_gamification_badge_account_created", "account_id", "created_at"),
+        Index("ix_gamification_badge_lookup", "account_id", "badge_key", "badge_version", "action"),
+    )
+
+
 class ProfessionalDocument(Base):
     __tablename__ = "professional_documents"
 

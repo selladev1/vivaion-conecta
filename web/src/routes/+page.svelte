@@ -16,6 +16,8 @@
     modes: string[];
     audiences: string[];
     topics: string[];
+    badges: string[];
+    gamification_points: number;
     is_vivaion_student: boolean;
   };
   type SearchResult = { items: Profile[]; total: number; interpretation: { message?: string } };
@@ -114,6 +116,8 @@
             <p class="headline">{profile.headline}</p>
             <p class="meta">{profile.city} / {profile.state}</p>
             <div class="tags">{#each profile.audiences.slice(0, 2) as audience}<span>{catalog?.audiences[audience] ?? audience}</span>{/each}</div>
+            {#if profile.badges?.length}<div class="professional-badges" aria-label="Selos do profissional">{#each profile.badges.slice(0, 3) as badge}<span>{badge}</span>{/each}</div>{/if}
+            {#if profile.gamification_points > 0}<p class="points-score">{profile.gamification_points} pontos Vivaion Conecta</p>{/if}
           </article>
         {/each}
       </div>
