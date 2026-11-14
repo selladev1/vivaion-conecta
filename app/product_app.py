@@ -941,7 +941,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 "is_vivaion_student": bool(affiliation and has_student_entitlement),
                 "_account_id": str(professional.account_id),
             })
-        account_ids = {profile["_account_id"] for profile in profiles}
+        account_ids = {uuid.UUID(profile["_account_id"]) for profile in profiles}
         if account_ids:
             with session_factory() as db:
                 totals = db.execute(
@@ -1036,7 +1036,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 source_changed_at = datetime.fromisoformat(str(event.get("consented_at", "")).replace("Z", "+00:00"))
             except ValueError:
                 raise HTTPException(422, "Evento de adesão inválido") from None
-            if (set(event) not in (required, allowed) or event.get("email_verified") is not True
+            if (set(event) not in (required, allowed) or not isinstance(event.get("email_verified"), bool)
                     or (incoming_cpf_fingerprint is not None and (not isinstance(incoming_cpf_fingerprint, str) or not re.fullmatch(r"[a-f0-9]{64}", incoming_cpf_fingerprint)))
                     or not re.fullmatch(r"[^@\s]{1,64}@[^@\s.]+(?:\.[^@\s.]+)+", email)
                     or not isinstance(event.get("consent_version"), str)

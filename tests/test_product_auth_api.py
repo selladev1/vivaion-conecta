@@ -296,7 +296,7 @@ def test_signed_student_opt_in_creates_local_account_and_password_setup(setup_ap
         "issuer": "https://student.vivaion.com.br",
         "subject": subject,
         "email": "student@example.test",
-        "email_verified": True,
+        "email_verified": False,
         "consent_version": "consent-v1",
         "consented_at": datetime.now(timezone.utc).isoformat(),
     }
@@ -347,7 +347,7 @@ def test_student_invitation_stays_durable_when_smtp_fails(setup_api, monkeypatch
     payload = {
         "event_id": event_id, "event_type": "student.conecta.opted_in",
         "issuer": "https://student.vivaion.com.br", "subject": subject,
-        "email": "retry@example.test", "email_verified": True,
+        "email": "retry@example.test", "email_verified": False,
         "consent_version": "consent-v1", "consented_at": datetime.now(timezone.utc).isoformat(),
     }
     response = signed_student_event(client, payload, secret=secret)
@@ -382,11 +382,13 @@ def test_signed_student_event_rejects_bad_or_expired_signature(setup_api, monkey
     payload = {
         "event_id": str(uuid.uuid4()), "event_type": "student.conecta.opted_in",
         "issuer": "https://student.vivaion.com.br", "subject": str(uuid.uuid4()),
-        "email": "student@example.test", "email_verified": True,
+        "email": "student@example.test", "email_verified": False,
         "consent_version": "consent-v1", "consented_at": datetime.now(timezone.utc).isoformat(),
     }
     assert signed_student_event(client, payload, secret=secret, signature_override="0" * 64).status_code == 401
     assert signed_student_event(client, payload, secret=secret, timestamp=int(time.time()) - 301).status_code == 401
+    invalid_verification_claim = {**payload, "event_id": str(uuid.uuid4()), "email_verified": "false"}
+    assert signed_student_event(client, invalid_verification_claim, secret=secret).status_code == 422
     with Session(engine) as db:
         assert db.scalar(select(ProviderEvent)) is None
         assert db.scalar(select(Account)) is None
@@ -402,7 +404,7 @@ def test_signed_student_event_does_not_link_an_existing_account_by_email(setup_a
     payload = {
         "event_id": str(uuid.uuid4()), "event_type": "student.conecta.opted_in",
         "issuer": "https://student.vivaion.com.br", "subject": str(uuid.uuid4()),
-        "email": "already@example.test", "email_verified": True,
+        "email": "already@example.test", "email_verified": False,
         "consent_version": "consent-v1", "consented_at": datetime.now(timezone.utc).isoformat(),
     }
     response = signed_student_event(client, payload, secret=secret)
@@ -424,7 +426,7 @@ def test_revocation_wins_over_stale_student_opt_in(setup_api, monkeypatch):
     opted_in = {
         "event_id": str(uuid.uuid4()), "event_type": "student.conecta.opted_in",
         "issuer": "https://student.vivaion.com.br", "subject": subject,
-        "email": "revoked@example.test", "email_verified": True,
+        "email": "revoked@example.test", "email_verified": False,
         "consent_version": "consent-v1", "consented_at": changed_at.isoformat(),
     }
     assert signed_student_event(client, opted_in, secret=secret).status_code == 202
@@ -522,6 +524,13 @@ def test_public_student_badge_requires_active_link_and_product_entitlement(setup
             id=uuid.uuid4(), professional_id=profile.id, status="exemption_active",
             source="student_link", starts_at=now - timedelta(minutes=1),
             expires_at=now + timedelta(days=30),
+        ))
+        db.add(StudentProductBenefit(
+            id=uuid.uuid4(), account_id=account.id, provider="vivaion_student",
+            source_reference="a" * 64, product_type="curso_livre", status="active",
+            purchased_at=now - timedelta(days=2), access_released_at=now - timedelta(days=2),
+            benefit_fraction=1, source_changed_at=now, last_event_id=str(uuid.uuid4()),
+            benefit_months=3, rule_version=1,
         ))
     result = client.post("/api/v1/public/search", json={}, headers=WRITE_HEADERS)
     assert result.status_code == 200
