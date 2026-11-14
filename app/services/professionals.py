@@ -56,20 +56,34 @@ def submit_profile_version(session: Session, professional_id: uuid.UUID,
 
 
 def decide_profile_version(session: Session, *, professional_id: uuid.UUID,
-                           version_id: uuid.UUID, reviewer_account_id: uuid.UUID,
+                           version_id: uuid.UUID, reviewer_account_id: uuid.UUID | None = None,
+                           reviewer_dashboard_actor_id: str | None = None,
+                           reviewer_role_override: str | None = None,
                            decision: str, reason: str) -> ProfileVersion:
-    """Only an active staff membership may decide; caller must supply session identity."""
-    membership = session.scalar(
-        select(StaffMembership)
-        .join(Account, StaffMembership.account_id == Account.id)
-        .where(
-            StaffMembership.account_id == reviewer_account_id,
-            StaffMembership.active.is_(True),
-            Account.status == "active",
+    """Record a decision from an active Conecta reviewer or signed Dashboard operator."""
+    membership = None
+    if reviewer_dashboard_actor_id:
+        if reviewer_account_id is not None or not reviewer_role_override or reviewer_role_override not in {"dashboard_admin", "dashboard_reviewer"}:
+            raise PermissionError("Invalid signed Dashboard reviewer identity")
+        reviewer_dashboard_actor_id = reviewer_dashboard_actor_id.strip()
+        if not reviewer_dashboard_actor_id:
+            raise PermissionError("Signed Dashboard reviewer identity is required")
+        reviewer_role = reviewer_role_override
+    else:
+        if reviewer_account_id is None:
+            raise PermissionError("Active human reviewer membership is required")
+        membership = session.scalar(
+            select(StaffMembership)
+            .join(Account, StaffMembership.account_id == Account.id)
+            .where(
+                StaffMembership.account_id == reviewer_account_id,
+                StaffMembership.active.is_(True),
+                Account.status == "active",
+            )
         )
-    )
-    if membership is None:
-        raise PermissionError("Active human reviewer membership is required")
+        if membership is None:
+            raise PermissionError("Active human reviewer membership is required")
+        reviewer_role = membership.role
     if decision not in {"approved", "rejected", "changes_requested"}:
         raise ValueError("Unsupported review decision")
     if not reason.strip():
@@ -98,7 +112,8 @@ def decide_profile_version(session: Session, *, professional_id: uuid.UUID,
         id=uuid.uuid4(),
         profile_version_id=version.id,
         reviewer_account_id=reviewer_account_id,
-        reviewer_role=membership.role,
+        reviewer_dashboard_actor_id=reviewer_dashboard_actor_id,
+        reviewer_role=reviewer_role,
         decision=decision,
         reason=reason.strip(),
         reviewed_content=dict(version.content) if isinstance(version.content, dict) else {},

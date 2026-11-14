@@ -185,7 +185,8 @@ class ReviewDecision(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     profile_version_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("profile_versions.id", ondelete="RESTRICT"), unique=True, nullable=False)
-    reviewer_account_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("accounts.id", ondelete="RESTRICT"), nullable=False)
+    reviewer_account_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("accounts.id", ondelete="RESTRICT"))
+    reviewer_dashboard_actor_id: Mapped[str | None] = mapped_column(String(160))
     reviewer_role: Mapped[str] = mapped_column(String(24), nullable=False)
     decision: Mapped[str] = mapped_column(String(24), nullable=False)
     reason: Mapped[str] = mapped_column(String(2000), nullable=False)
@@ -194,8 +195,68 @@ class ReviewDecision(Base):
 
     version: Mapped[ProfileVersion] = relationship(back_populates="decision")
     __table_args__ = (
-        CheckConstraint("reviewer_role IN ('reviewer','admin')", name="ck_review_human_role"),
+        CheckConstraint("reviewer_role IN ('reviewer','admin','dashboard_admin','dashboard_reviewer')", name="ck_review_human_role"),
+        CheckConstraint("(reviewer_account_id IS NULL) <> (reviewer_dashboard_actor_id IS NULL)", name="ck_review_actor_source"),
         CheckConstraint("decision IN ('approved','rejected','changes_requested')", name="ck_review_decision"),
+    )
+
+
+class DashboardAdminRequest(Base):
+    __tablename__ = "dashboard_admin_requests"
+
+    request_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    actor_id: Mapped[str] = mapped_column(String(160), nullable=False)
+    permission: Mapped[str] = mapped_column(String(80), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (Index("ix_dashboard_admin_requests_created_at", "created_at"),)
+
+
+class GamificationConfig(Base):
+    """Versioned admin-authored rules; published payloads are immutable by API contract."""
+    __tablename__ = "gamification_configs"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    config_type: Mapped[str] = mapped_column(String(16), nullable=False)
+    config_key: Mapped[str] = mapped_column(String(80), nullable=False)
+    version_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="draft")
+    title: Mapped[str] = mapped_column(String(160), nullable=False)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    created_by: Mapped[str] = mapped_column(String(160), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    effective_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (
+        UniqueConstraint("config_type", "config_key", "version_number", name="uq_gamification_config_version"),
+        CheckConstraint("config_type IN ('rule','badge')", name="ck_gamification_config_type"),
+        CheckConstraint("status IN ('draft','published','archived')", name="ck_gamification_config_status"),
+        CheckConstraint("version_number > 0", name="ck_gamification_config_version"),
+        Index("ix_gamification_config_lookup", "config_type", "config_key", "status", "effective_at"),
+    )
+
+
+class GamificationPointEntry(Base):
+    """Append-only point ledger. Corrections are separate compensating entries."""
+    __tablename__ = "gamification_point_ledger"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    account_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("accounts.id", ondelete="RESTRICT"), nullable=False)
+    event_key: Mapped[str] = mapped_column(String(80), nullable=False)
+    source_reference: Mapped[str] = mapped_column(String(160), nullable=False)
+    rule_key: Mapped[str] = mapped_column(String(80), nullable=False)
+    rule_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    points_delta: Mapped[int] = mapped_column(Integer, nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String(160), nullable=False, unique=True)
+    award_snapshot: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    reversal_of: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("gamification_point_ledger.id", ondelete="RESTRICT"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        CheckConstraint("points_delta <> 0", name="ck_gamification_points_nonzero"),
+        CheckConstraint("rule_version > 0", name="ck_gamification_points_rule_version"),
+        Index("ix_gamification_ledger_account_created", "account_id", "created_at"),
     )
 
 

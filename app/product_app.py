@@ -29,7 +29,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from app.db.session import create_product_engine, create_session_factory
 from app.commercial_access import commercial_entitlement_accessible
 from app.db.models import (
-    Account, AccountCredential, AuditEvent, CommercialEntitlement, EmailOutbox, ExternalIdentity, PasswordSetupToken,
+    Account, AccountCredential, AuditEvent, CommercialEntitlement, DashboardAdminRequest, EmailOutbox, ExternalIdentity, GamificationConfig, GamificationPointEntry, PasswordSetupToken,
     ProfessionalDocument, ProfessionalProfile, ProfileVersion, ProviderEvent, StaffMembership,
     StudentAffiliation, StudentCourseCompletion, StudentProductBenefit,
 )
@@ -136,6 +136,30 @@ class ReviewDecisionInput(StrictModel):
         return str(uuid.UUID(value))
 
 
+class GamificationConfigInput(StrictModel):
+    config_type: str
+    config_key: str = Field(min_length=2, max_length=80, pattern=r"^[a-z0-9][a-z0-9._-]*$")
+    title: str = Field(min_length=2, max_length=160)
+    payload: dict
+
+    @field_validator("config_type")
+    @classmethod
+    def valid_config_type(cls, value: str) -> str:
+        if value not in {"rule", "badge"}:
+            raise ValueError("Invalid configuration type")
+        return value
+
+
+class GamificationPublishInput(StrictModel):
+    config_id: str
+    effective_at: datetime | None = None
+
+    @field_validator("config_id")
+    @classmethod
+    def valid_config_id(cls, value: str) -> str:
+        return str(uuid.UUID(value))
+
+
 class PublicSearchInput(StrictModel):
     query: str = Field(default="", max_length=600)
     profession: str = Field(default="", max_length=32)
@@ -187,10 +211,11 @@ class ProductRequestGuard(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
         if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
             signed_student_event = request.method == "POST" and request.url.path == "/api/v1/integrations/vivaion/events"
+            signed_dashboard_admin = request.url.path.startswith("/api/v1/admin/") and bool(request.headers.get("x-conecta-dashboard-signature"))
             document_upload = request.method == "POST" and request.url.path == "/api/v1/professionals/documents"
-            if not signed_student_event and request.headers.get("origin") not in self.origins:
+            if not signed_student_event and not signed_dashboard_admin and request.headers.get("origin") not in self.origins:
                 return JSONResponse({"detail": "Origem não autorizada"}, 403, headers={"Cache-Control": "no-store"})
-            if not signed_student_event and request.headers.get("x-conecta-request") != "product":
+            if not signed_student_event and not signed_dashboard_admin and request.headers.get("x-conecta-request") != "product":
                 return JSONResponse({"detail": "Cabeçalho de requisição ausente"}, 403)
             content_type = request.headers.get("content-type", "").split(";")[0].strip().lower()
             if document_upload:
@@ -271,6 +296,83 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
     app.state.limiter = RequestLimiter()
     app.add_middleware(ProductRequestGuard, origins=origins, limiter=app.state.limiter, secure=secure)
 
+    def verify_dashboard_admin_request(request: Request, permission: str) -> tuple[str, str] | None:
+        header_names = (
+            "x-conecta-dashboard-timestamp", "x-conecta-dashboard-request-id",
+            "x-conecta-dashboard-actor", "x-conecta-dashboard-permission",
+            "x-conecta-dashboard-signature",
+        )
+        supplied = [request.headers.get(name, "").strip() for name in header_names]
+        if not any(supplied):
+            return None
+        timestamp, request_id, actor_id, granted_permission, signature = supplied
+        secret = os.getenv("CONECTA_ADMIN_HMAC_SECRET", "").strip()
+        if len(secret) < 32:
+            raise HTTPException(503, "Integração administrativa não configurada")
+        try:
+            timestamp_int = int(timestamp)
+            uuid.UUID(request_id)
+            uuid.UUID(actor_id)
+        except (TypeError, ValueError):
+            raise HTTPException(401, "Credencial administrativa inválida") from None
+        if abs(int(time.time()) - timestamp_int) > 60 or granted_permission != permission:
+            raise HTTPException(401, "Credencial administrativa expirada ou sem escopo")
+        body = getattr(request, "_body", b"")
+        if not isinstance(body, bytes):
+            body = bytes(body)
+        body_digest = hashlib.sha256(body).hexdigest()
+        canonical = "\n".join((timestamp, request_id, request.method.upper(), request.url.path, body_digest, actor_id, permission))
+        expected = hmac.new(secret.encode(), canonical.encode(), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(expected, signature):
+            raise HTTPException(401, "Assinatura administrativa inválida")
+        return actor_id, request_id
+
+    def record_dashboard_admin_request(db: Session, identity: tuple[str, str], permission: str) -> str:
+        actor_id, request_id = identity
+        db.add(DashboardAdminRequest(request_id=request_id, actor_id=actor_id, permission=permission))
+        try:
+            db.flush()
+        except IntegrityError:
+            raise HTTPException(409, "Comando administrativo repetido") from None
+        return actor_id
+
+    def require_admin_actor(db: Session, request: Request, identity: tuple[str, str] | None) -> tuple[str, str | None]:
+        if identity is not None:
+            return identity[0], identity[1]
+        raw_session = request.cookies.get("conecta_session", "")
+        result = get_session(db, raw_session) if raw_session else None
+        if result is None:
+            raise HTTPException(401, "Autenticação necessária")
+        _session_row, account = result
+        membership = db.scalar(select(StaffMembership).where(
+            StaffMembership.account_id == account.id, StaffMembership.active.is_(True)
+        ))
+        if membership is None:
+            raise HTTPException(403, "Acesso de administração necessário")
+        return str(account.id), None
+
+    def validate_gamification_payload(config_type: str, payload: dict) -> None:
+        if len(json.dumps(payload, ensure_ascii=False).encode("utf-8")) > 10_000:
+            raise HTTPException(422, "A configuração excede o limite permitido")
+        if config_type == "rule":
+            event_key = payload.get("event_key")
+            if event_key not in {"referral.verified", "review.submitted", "review.received", "course.access_released", "course.completed"}:
+                raise HTTPException(422, "Evento de gamificação não reconhecido")
+            if payload.get("recipient") not in {"actor", "target"}:
+                raise HTTPException(422, "Informe um destinatário válido")
+            points = payload.get("points", payload.get("points_per_star"))
+            if not isinstance(points, int) or isinstance(points, bool) or not 1 <= points <= 10_000:
+                raise HTTPException(422, "A pontuação precisa ser um inteiro positivo")
+            if event_key == "review.received" and "points_per_star" not in payload:
+                raise HTTPException(422, "Avaliação recebida precisa configurar pontos por estrela")
+        else:
+            criteria = payload.get("criteria")
+            if not isinstance(criteria, dict) or not criteria.get("type"):
+                raise HTTPException(422, "O selo precisa de um critério configurado")
+            threshold = criteria.get("threshold")
+            if threshold is not None and (not isinstance(threshold, int) or isinstance(threshold, bool) or threshold < 1):
+                raise HTTPException(422, "O limite do selo precisa ser um inteiro positivo")
+
     @app.get("/api/v1/healthz", include_in_schema=False)
     def healthz():
         try:
@@ -283,6 +385,175 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
     @app.exception_handler(RequestValidationError)
     async def validation_error(_request, _exc):
         return JSONResponse({"detail": "Confira os campos enviados."}, 422, headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/v1/admin/dashboard")
+    def dashboard_admin_summary(request: Request):
+        identity = verify_dashboard_admin_request(request, "conecta:admin:read")
+        with session_factory() as db:
+            if identity is None:
+                raw_session = request.cookies.get("conecta_session", "")
+                result = get_session(db, raw_session) if raw_session else None
+                if result is None:
+                    raise HTTPException(401, "Autenticação necessária")
+                _session_row, account = result
+                membership = db.scalar(select(StaffMembership).where(
+                    StaffMembership.account_id == account.id, StaffMembership.active.is_(True)
+                ))
+                if membership is None:
+                    raise HTTPException(403, "Acesso de administração necessário")
+            pending_reviews = db.scalar(select(func.count()).select_from(ProfileVersion).where(ProfileVersion.status == "pending_review")) or 0
+            approved_profiles = db.scalar(select(func.count()).select_from(ProfessionalProfile).where(ProfessionalProfile.professional_status == "approved")) or 0
+            active_benefits = db.scalar(select(func.count()).select_from(StudentProductBenefit).where(StudentProductBenefit.status == "active")) or 0
+            linked_students = db.scalar(select(func.count()).select_from(StudentAffiliation).where(StudentAffiliation.status == "active")) or 0
+            pending_documents = db.scalar(select(func.count()).select_from(ProfessionalDocument).where(ProfessionalDocument.scan_status == "quarantined")) or 0
+            provider_events = db.execute(select(ProviderEvent.processing_status, func.count()).group_by(ProviderEvent.processing_status)).all()
+            return {
+                "environment": env,
+                "pending_reviews": int(pending_reviews),
+                "approved_profiles": int(approved_profiles),
+                "active_product_benefits": int(active_benefits),
+                "linked_students": int(linked_students),
+                "quarantined_documents": int(pending_documents),
+                "provider_events": {str(status): int(count) for status, count in provider_events},
+            }
+
+    @app.get("/api/v1/admin/benefits")
+    def dashboard_admin_benefits(request: Request):
+        identity = verify_dashboard_admin_request(request, "conecta:benefits:read")
+        with session_factory() as db:
+            require_admin_actor(db, request, identity)
+            rows = db.execute(
+                select(StudentProductBenefit, Account.email_normalized)
+                .join(Account, Account.id == StudentProductBenefit.account_id)
+                .order_by(StudentProductBenefit.updated_at.desc()).limit(100)
+            ).all()
+            counts = db.execute(select(StudentProductBenefit.status, func.count()).group_by(StudentProductBenefit.status)).all()
+            return {
+                "totals": {str(status): int(count) for status, count in counts},
+                "items": [{
+                    "benefit_id": str(benefit.id), "account_id": str(benefit.account_id),
+                    "email_masked": (email[:1] + "***@" + email.split("@", 1)[1]) if "@" in email else "***",
+                    "product_type": benefit.product_type, "status": benefit.status,
+                    "purchased_at": benefit.purchased_at.isoformat(),
+                    "access_released_at": benefit.access_released_at.isoformat(),
+                    "benefit_months": benefit.benefit_months, "rule_version": benefit.rule_version,
+                    "updated_at": benefit.updated_at.isoformat() if benefit.updated_at else None,
+                } for benefit, email in rows],
+                "limit": 100,
+            }
+
+    @app.get("/api/v1/admin/events")
+    def dashboard_admin_events(request: Request):
+        identity = verify_dashboard_admin_request(request, "conecta:admin:read")
+        with session_factory() as db:
+            require_admin_actor(db, request, identity)
+            counts = db.execute(select(ProviderEvent.processing_status, func.count()).group_by(ProviderEvent.processing_status)).all()
+            rows = db.scalars(select(ProviderEvent).order_by(ProviderEvent.received_at.desc()).limit(100)).all()
+            return {
+                "totals": {str(status): int(count) for status, count in counts},
+                "items": [{
+                    "provider": row.provider, "event_id": row.provider_event_id,
+                    "status": row.processing_status, "received_at": row.received_at.isoformat(),
+                    "processed_at": row.processed_at.isoformat() if row.processed_at else None,
+                    "payload_sha256": row.payload_sha256,
+                } for row in rows],
+                "limit": 100,
+            }
+
+    @app.get("/api/v1/admin/gamification")
+    def dashboard_admin_gamification(request: Request):
+        identity = verify_dashboard_admin_request(request, "conecta:gamification:read")
+        with session_factory() as db:
+            require_admin_actor(db, request, identity)
+            configs = db.scalars(select(GamificationConfig).order_by(
+                GamificationConfig.config_type, GamificationConfig.config_key, GamificationConfig.version_number.desc()
+            ).limit(300)).all()
+            entries = db.execute(
+                select(GamificationPointEntry, Account.email_normalized)
+                .join(Account, Account.id == GamificationPointEntry.account_id)
+                .order_by(GamificationPointEntry.created_at.desc()).limit(100)
+            ).all()
+            total = db.scalar(select(func.coalesce(func.sum(GamificationPointEntry.points_delta), 0))) or 0
+            return {
+                "total_points_issued": int(total),
+                "configs": [{
+                    "id": str(row.id), "type": row.config_type, "key": row.config_key,
+                    "version": row.version_number, "status": row.status, "title": row.title,
+                    "payload": row.payload, "created_by": row.created_by,
+                    "created_at": row.created_at.isoformat(),
+                    "published_at": row.published_at.isoformat() if row.published_at else None,
+                    "effective_at": row.effective_at.isoformat() if row.effective_at else None,
+                } for row in configs],
+                "ledger": [{
+                    "id": str(entry.id), "account_id": str(entry.account_id),
+                    "email_masked": (email[:1] + "***@" + email.split("@", 1)[1]) if "@" in email else "***",
+                    "event_key": entry.event_key, "source_reference": entry.source_reference,
+                    "rule_key": entry.rule_key, "rule_version": entry.rule_version,
+                    "points_delta": entry.points_delta, "reversal_of": str(entry.reversal_of) if entry.reversal_of else None,
+                    "created_at": entry.created_at.isoformat(),
+                } for entry, email in entries],
+            }
+
+    def save_gamification_config(request: Request, data: GamificationConfigInput, expected_type: str):
+        if data.config_type != expected_type:
+            raise HTTPException(422, "Tipo de configuração não corresponde à rota")
+        validate_gamification_payload(data.config_type, data.payload)
+        permission = "conecta:gamification:write"
+        identity = verify_dashboard_admin_request(request, permission)
+        with session_factory() as db:
+            actor, request_id = require_admin_actor(db, request, identity)
+            if request_id:
+                record_dashboard_admin_request(db, (actor, request_id), permission)
+            latest = db.scalar(select(func.max(GamificationConfig.version_number)).where(
+                GamificationConfig.config_type == data.config_type,
+                GamificationConfig.config_key == data.config_key,
+            )) or 0
+            row = GamificationConfig(
+                config_type=data.config_type, config_key=data.config_key, version_number=int(latest) + 1,
+                status="draft", title=data.title.strip(), payload=data.payload, created_by=actor,
+            )
+            db.add(row)
+            db.add(AuditEvent(actor_account_id=None, action="gamification.draft_created", target_type="gamification_config",
+                              target_id=f"{data.config_type}:{data.config_key}:v{int(latest)+1}",
+                              details={"dashboard_actor_id": actor, "request_id": request_id, "payload_digest": hashlib.sha256(json.dumps(data.payload, sort_keys=True).encode()).hexdigest()}))
+            db.commit()
+            return {"id": str(row.id), "type": row.config_type, "key": row.config_key, "version": row.version_number, "status": row.status}
+
+    @app.post("/api/v1/admin/gamification/rules", status_code=201)
+    def dashboard_admin_create_rule(data: GamificationConfigInput, request: Request):
+        return save_gamification_config(request, data, "rule")
+
+    @app.post("/api/v1/admin/gamification/badges", status_code=201)
+    def dashboard_admin_create_badge(data: GamificationConfigInput, request: Request):
+        return save_gamification_config(request, data, "badge")
+
+    @app.post("/api/v1/admin/gamification/publish")
+    def dashboard_admin_publish(data: GamificationPublishInput, request: Request):
+        permission = "conecta:gamification:publish"
+        identity = verify_dashboard_admin_request(request, permission)
+        with session_factory() as db:
+            actor, request_id = require_admin_actor(db, request, identity)
+            if request_id:
+                record_dashboard_admin_request(db, (actor, request_id), permission)
+            row = db.get(GamificationConfig, uuid.UUID(data.config_id))
+            if row is None:
+                raise HTTPException(404, "Configuração não encontrada")
+            if row.status != "draft":
+                raise HTTPException(409, "Somente rascunhos podem ser publicados")
+            validate_gamification_payload(row.config_type, row.payload)
+            effective_at = data.effective_at or datetime.now(timezone.utc)
+            if effective_at.tzinfo is None:
+                raise HTTPException(422, "A vigência precisa incluir fuso horário")
+            row.status = "published"
+            row.published_at = datetime.now(timezone.utc)
+            row.effective_at = effective_at
+            db.add(AuditEvent(actor_account_id=None, action="gamification.config_published", target_type="gamification_config",
+                              target_id=str(row.id), details={"dashboard_actor_id": actor, "request_id": request_id,
+                                                               "config_type": row.config_type, "config_key": row.config_key,
+                                                               "version": row.version_number, "effective_at": effective_at.isoformat()}))
+            db.commit()
+            return {"id": str(row.id), "type": row.config_type, "key": row.config_key,
+                    "version": row.version_number, "status": row.status, "effective_at": row.effective_at.isoformat()}
 
     @app.get("/api/v1/public/catalog")
     def public_catalog():
@@ -991,17 +1262,19 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
 
     @app.get("/api/v1/admin/reviews")
     def list_pending_reviews(request: Request):
+        identity = verify_dashboard_admin_request(request, "conecta:reviews:read")
         raw_session = request.cookies.get("conecta_session", "")
         with session_factory() as db:
-            result = get_session(db, raw_session) if raw_session else None
-            if result is None:
-                raise HTTPException(401, "Autenticação necessária")
-            _session_row, account = result
-            membership = db.scalar(select(StaffMembership).where(
-                StaffMembership.account_id == account.id, StaffMembership.active.is_(True)
-            ))
-            if membership is None:
-                raise HTTPException(403, "Acesso de avaliador necessário")
+            if identity is None:
+                result = get_session(db, raw_session) if raw_session else None
+                if result is None:
+                    raise HTTPException(401, "Autenticação necessária")
+                _session_row, account = result
+                membership = db.scalar(select(StaffMembership).where(
+                    StaffMembership.account_id == account.id, StaffMembership.active.is_(True)
+                ))
+                if membership is None:
+                    raise HTTPException(403, "Acesso de avaliador necessário")
             rows = db.execute(
                 select(ProfessionalProfile, ProfileVersion)
                 .join(ProfileVersion, ProfileVersion.professional_id == ProfessionalProfile.id)
@@ -1034,18 +1307,27 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
 
     @app.post("/api/v1/admin/reviews/decision")
     def decide_pending_review(data: ReviewDecisionInput, request: Request):
+        identity = verify_dashboard_admin_request(request, "conecta:reviews:write")
         raw_session = request.cookies.get("conecta_session", "")
         csrf_cookie = request.cookies.get("conecta_csrf", "")
         csrf_header = request.headers.get("x-csrf-token", "")
         professional_id = uuid.UUID(data.professional_id)
         version_id = uuid.UUID(data.version_id)
         with session_factory() as db, db.begin():
-            result = get_session(db, raw_session) if raw_session else None
-            if result is None:
-                raise HTTPException(401, "Autenticação necessária")
-            session_row, reviewer = result
-            if not check_csrf(session_row, csrf_cookie, csrf_header):
-                raise HTTPException(403, "Token CSRF inválido")
+            if identity is None:
+                result = get_session(db, raw_session) if raw_session else None
+                if result is None:
+                    raise HTTPException(401, "Autenticação necessária")
+                session_row, reviewer = result
+                if not check_csrf(session_row, csrf_cookie, csrf_header):
+                    raise HTTPException(403, "Token CSRF inválido")
+                reviewer_account_id = reviewer.id
+                reviewer_dashboard_actor_id = None
+                reviewer_role_override = None
+            else:
+                reviewer_dashboard_actor_id = record_dashboard_admin_request(db, identity, "conecta:reviews:write")
+                reviewer_account_id = None
+                reviewer_role_override = "dashboard_reviewer"
             docs = db.scalars(select(ProfessionalDocument.scan_status).where(
                 ProfessionalDocument.profile_version_id == version_id
             )).all()
@@ -1056,7 +1338,10 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             try:
                 version = decide_profile_version(
                     db, professional_id=professional_id, version_id=version_id,
-                    reviewer_account_id=reviewer.id, decision=data.decision, reason=data.reason,
+                    reviewer_account_id=reviewer_account_id,
+                    reviewer_dashboard_actor_id=reviewer_dashboard_actor_id,
+                    reviewer_role_override=reviewer_role_override,
+                    decision=data.decision, reason=data.reason,
                 )
             except PermissionError:
                 raise HTTPException(403, "Acesso de avaliador necessário") from None
@@ -1065,31 +1350,41 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             except ValueError as exc:
                 raise HTTPException(409, str(exc)) from None
             db.add(AuditEvent(
-                id=uuid.uuid4(), actor_account_id=reviewer.id,
+                id=uuid.uuid4(), actor_account_id=reviewer_account_id,
                 action="professional.review_decided", target_type="profile_version",
                 target_id=str(version.id), details={
-                    "decision": data.decision, "reviewer_role": "human", "reason": data.reason,
+                    "decision": data.decision, "reviewer_role": reviewer_role_override or "human",
+                    "dashboard_actor_id": reviewer_dashboard_actor_id,
+                    "dashboard_request_id": identity[1] if identity else None,
+                    "reason": data.reason,
                 },
             ))
             return {"version_id": str(version.id), "status": version.status, "decision": data.decision}
 
     @app.get("/api/v1/admin/documents/{document_id}")
     def download_review_document(document_id: str, request: Request):
+        identity = verify_dashboard_admin_request(request, "conecta:reviews:read")
         raw_session = request.cookies.get("conecta_session", "")
         try:
             parsed_document_id = uuid.UUID(document_id)
         except ValueError:
             raise HTTPException(404, "Documento não encontrado") from None
         with session_factory() as db, db.begin():
-            result = get_session(db, raw_session) if raw_session else None
-            if result is None:
-                raise HTTPException(401, "Autenticação necessária")
-            _session_row, reviewer = result
-            membership = db.scalar(select(StaffMembership).where(
-                StaffMembership.account_id == reviewer.id, StaffMembership.active.is_(True)
-            ))
-            if membership is None:
-                raise HTTPException(403, "Acesso de avaliador necessário")
+            reviewer_id = None
+            dashboard_actor_id = None
+            if identity is None:
+                result = get_session(db, raw_session) if raw_session else None
+                if result is None:
+                    raise HTTPException(401, "Autenticação necessária")
+                _session_row, reviewer = result
+                membership = db.scalar(select(StaffMembership).where(
+                    StaffMembership.account_id == reviewer.id, StaffMembership.active.is_(True)
+                ))
+                if membership is None:
+                    raise HTTPException(403, "Acesso de avaliador necessário")
+                reviewer_id = reviewer.id
+            else:
+                dashboard_actor_id = identity[0]
             document = db.get(ProfessionalDocument, parsed_document_id)
             if document is None:
                 raise HTTPException(404, "Documento não encontrado")
@@ -1111,9 +1406,9 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             if path != candidate or path.parent != resolved_root or not path.is_file():
                 raise HTTPException(404, "Documento não encontrado")
             db.add(AuditEvent(
-                id=uuid.uuid4(), actor_account_id=reviewer.id,
+                id=uuid.uuid4(), actor_account_id=reviewer_id,
                 action="professional.document_downloaded", target_type="professional_document",
-                target_id=str(document.id), details={},
+                target_id=str(document.id), details={"dashboard_actor_id": dashboard_actor_id},
             ))
             media_type = document.media_type
         return FileResponse(path, media_type=media_type, filename=f"documento-{parsed_document_id}.bin")

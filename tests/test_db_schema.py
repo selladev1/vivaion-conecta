@@ -28,6 +28,9 @@ def test_product_metadata_creates_complete_isolated_schema_on_sqlite():
         "student_product_benefits",
         "student_course_completions",
         "email_outbox",
+        "dashboard_admin_requests",
+        "gamification_configs",
+        "gamification_point_ledger",
     }
 
 
