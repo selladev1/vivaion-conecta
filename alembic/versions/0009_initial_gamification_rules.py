@@ -8,7 +8,7 @@ depends_on = None
 
 
 def upgrade():
-    op.execute("""
+    op.get_bind().exec_driver_sql("""
         INSERT INTO gamification_configs
             (id, config_type, config_key, version_number, status, title, payload, created_by, published_at, effective_at)
         VALUES
