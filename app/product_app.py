@@ -29,7 +29,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from app.db.session import create_product_engine, create_session_factory
 from app.commercial_access import commercial_entitlement_accessible
 from app.db.models import (
-    Account, AccountCredential, AuditEvent, BenefitRule, CommercialEntitlement, DashboardAdminRequest, EmailOutbox, ExternalIdentity, GamificationBadgeEvent, GamificationConfig, GamificationPointEntry, PasswordSetupToken,
+    Account, AccountCredential, AccountReferralCode, AuditEvent, BenefitRule, CommercialEntitlement, DashboardAdminRequest, EmailOutbox, EmailVerificationToken, ExternalIdentity, GamificationBadgeEvent, GamificationConfig, GamificationPointEntry, PasswordSetupToken, ReferralAttribution,
     ProfessionalDocument, ProfessionalProfile, ProfileVersion, ProviderEvent, StaffMembership,
     StudentAffiliation, StudentCourseCompletion, StudentProductBenefit,
 )
@@ -68,6 +68,7 @@ class StrictModel(BaseModel):
 class RegistrationInput(StrictModel):
     email: str = Field(min_length=5, max_length=320)
     password: str = Field(min_length=12, max_length=128)
+    referral_code: str | None = Field(default=None, min_length=16, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
 
     @field_validator("email")
     @classmethod
@@ -562,6 +563,13 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             configs = db.scalars(select(GamificationConfig).order_by(
                 GamificationConfig.config_type, GamificationConfig.config_key, GamificationConfig.version_number.desc()
             ).limit(300)).all()
+            verified_referrals = db.scalar(select(func.count()).select_from(ReferralAttribution).where(ReferralAttribution.status == "verified")) or 0
+            referral_awards = db.execute(
+                select(GamificationPointEntry, Account.email_normalized)
+                .join(Account, Account.id == GamificationPointEntry.account_id)
+                .where(GamificationPointEntry.event_key == "referral.verified")
+                .order_by(GamificationPointEntry.created_at.desc()).limit(100)
+            ).all()
             entries = db.execute(
                 select(GamificationPointEntry, Account.email_normalized)
                 .join(Account, Account.id == GamificationPointEntry.account_id)
@@ -581,6 +589,14 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             total = db.scalar(select(func.coalesce(func.sum(GamificationPointEntry.points_delta), 0))) or 0
             return {
                 "total_points_issued": int(total),
+                "verified_referrals": int(verified_referrals),
+                "referral_awards": [{
+                    "account_id": str(entry.account_id),
+                    "email_masked": (email[:1] + "***@" + email.split("@", 1)[1]) if "@" in email else "***",
+                    "source_reference": entry.source_reference,
+                    "points_delta": entry.points_delta,
+                    "created_at": entry.created_at.isoformat(),
+                } for entry, email in referral_awards],
                 "configs": [{
                     "id": str(row.id), "type": row.config_type, "key": row.config_key,
                     "version": row.version_number, "status": row.status, "title": row.title,
@@ -1171,6 +1187,30 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             token.consumed_at = now
         return {"ok": True, "message": "Senha definida. Agora entre na sua conta Conecta."}
 
+    @app.post("/api/v1/referrals/code")
+    def create_referral_link(request: Request):
+        raw_session = request.cookies.get("conecta_session", "")
+        csrf_cookie = request.cookies.get("conecta_csrf", "")
+        csrf_header = request.headers.get("x-csrf-token", "")
+        with session_factory() as db, db.begin():
+            result = get_session(db, raw_session) if raw_session else None
+            if result is None:
+                raise HTTPException(401, "Autenticação necessária")
+            session_row, account = result
+            if not check_csrf(session_row, csrf_cookie, csrf_header):
+                raise HTTPException(403, "Token CSRF inválido")
+            if account.status != "active":
+                raise HTTPException(403, "A conta precisa estar ativa")
+            row = db.get(AccountReferralCode, account.id)
+            if row is None:
+                row = AccountReferralCode(account_id=account.id, code=secrets.token_urlsafe(24))
+                db.add(row)
+                db.flush()
+            base = str(os.environ.get("APP_PUBLIC_URL", "")).rstrip("/")
+            if not base:
+                raise HTTPException(503, "Link de indicação indisponível")
+            return {"code": row.code, "referral_url": f"{base}/conta?mode=register&ref={row.code}"}
+
     @app.post("/api/v1/auth/register", status_code=202)
     def register(data: RegistrationInput):
         if app.state.mailer is None:
@@ -1178,6 +1218,15 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
         try:
             with session_factory() as db, db.begin():
                 account, token = create_pending_account(db, data.email, data.password)
+                if data.referral_code:
+                    code = db.scalar(select(AccountReferralCode).where(AccountReferralCode.code == data.referral_code).with_for_update())
+                    if code is not None and code.account_id != account.id:
+                        referrer = db.get(Account, code.account_id)
+                        if referrer is not None and referrer.status == "active":
+                            db.add(ReferralAttribution(
+                                id=uuid.uuid4(), referrer_account_id=referrer.id, referred_account_id=account.id,
+                                referral_code=code.code, status="pending",
+                            ))
                 try:
                     app.state.mailer.send_verification(account.email_normalized, token)
                 except Exception:
@@ -1192,7 +1241,29 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
     @app.post("/api/v1/auth/verify-email")
     def confirm_email(data: VerifyInput):
         with session_factory() as db, db.begin():
+            token_hash = hashlib.sha256(data.token.encode("utf-8")).hexdigest()
+            verification = db.scalar(select(EmailVerificationToken).where(EmailVerificationToken.token_hash == token_hash).with_for_update())
             verified = verify_email(db, data.token)
+            if verified and verification is not None:
+                attribution = db.scalar(select(ReferralAttribution).where(
+                    ReferralAttribution.referred_account_id == verification.account_id,
+                    ReferralAttribution.status == "pending",
+                ).with_for_update())
+                if attribution is not None:
+                    now = datetime.now(timezone.utc)
+                    attribution.status = "verified"
+                    attribution.verified_at = now
+                    try:
+                        award_points_for_event(
+                            db, account_id=attribution.referrer_account_id, event_key="referral.verified",
+                            source_reference=str(attribution.id), at=now,
+                        )
+                    except LookupError:
+                        pass
+                    evaluate_badges_for_event(
+                        db, account_id=attribution.referrer_account_id, event_key="referral.verified",
+                        source_reference=str(attribution.id), at=now,
+                    )
         if not verified:
             raise HTTPException(400, "Link de confirmação inválido ou expirado")
         return {"ok": True, "message": "E-mail confirmado. Entre para continuar."}

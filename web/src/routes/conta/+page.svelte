@@ -7,6 +7,7 @@
   let busy = $state(false);
   let message = $state('');
   let error = $state('');
+  let referralCode = $state('');
 
   function requestHeaders() {
     return { 'Content-Type': 'application/json', 'X-Conecta-Request': 'product' };
@@ -21,6 +22,7 @@
     }
     const params = new URLSearchParams(window.location.search);
     if (params.get('mode') === 'register') mode = 'register';
+    referralCode = params.get('ref') ?? '';
   });
 
   async function submit(event: SubmitEvent) {
@@ -33,7 +35,7 @@
         method: 'POST',
         headers: requestHeaders(),
         credentials: 'same-origin',
-        body: JSON.stringify({ email, password })
+        body: JSON.stringify({ email, password, ...(mode === 'register' && referralCode ? { referral_code: referralCode } : {}) })
       });
       const result = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(result.detail ?? 'Não foi possível concluir agora. Tente novamente.');

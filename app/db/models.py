@@ -237,6 +237,32 @@ class GamificationConfig(Base):
     )
 
 
+class AccountReferralCode(Base):
+    __tablename__ = "account_referral_codes"
+
+    account_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("accounts.id", ondelete="RESTRICT"), primary_key=True)
+    code: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ReferralAttribution(Base):
+    __tablename__ = "referral_attributions"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    referrer_account_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("accounts.id", ondelete="RESTRICT"), nullable=False)
+    referred_account_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("accounts.id", ondelete="RESTRICT"), unique=True, nullable=False)
+    referral_code: Mapped[str] = mapped_column(String(64), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (
+        CheckConstraint("referrer_account_id <> referred_account_id", name="ck_referral_not_self"),
+        CheckConstraint("status IN ('pending','verified','disqualified')", name="ck_referral_status"),
+        Index("ix_referral_referrer_status", "referrer_account_id", "status", "created_at"),
+    )
+
+
 class GamificationPointEntry(Base):
     """Append-only point ledger. Corrections are separate compensating entries."""
     __tablename__ = "gamification_point_ledger"

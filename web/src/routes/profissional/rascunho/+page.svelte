@@ -30,10 +30,21 @@
   let reviewReason = $state('');
   let accessSeals = $state<AccessSeal[]>([]);
   let completionSeals = $state<CompletionSeal[]>([]);
+  let referralUrl = $state('');
+  let referralMessage = $state('');
 
   function csrfToken() {
     const token = document.cookie.split('; ').find((part) => part.startsWith('conecta_csrf='))?.split('=').slice(1).join('=');
     return token ? decodeURIComponent(token) : '';
+  }
+
+  async function copyReferralLink() {
+    try {
+      await navigator.clipboard.writeText(referralUrl);
+      referralMessage = 'Link copiado. A indicação será validada quando a nova conta confirmar o e-mail.';
+    } catch {
+      referralMessage = 'Copie o link exibido e compartilhe com a pessoa indicada.';
+    }
   }
 
   async function logout() {
@@ -55,6 +66,12 @@
     try {
       const session = await fetch('/api/v1/auth/me', { credentials: 'same-origin' });
       if (!session.ok) { window.location.replace('/conta?next=/profissional/rascunho'); return; }
+      const referralResponse = await fetch('/api/v1/referrals/code', {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', 'X-Conecta-Request': 'product', 'X-CSRF-Token': csrfToken() },
+        body: JSON.stringify({})
+      });
+      if (referralResponse.ok) referralUrl = (await referralResponse.json()).referral_url ?? '';
       const response = await fetch('/api/v1/professionals/draft', { credentials: 'same-origin' });
       if (response.ok) {
         const draft: Draft = await response.json();
@@ -227,6 +244,15 @@
     {/if}
     {/if}
     {#if reviewStatus === 'pending_review'}<p class="review-state">Seu perfil está aguardando avaliação humana da equipe Vivaion.</p>{:else if reviewStatus === 'changes_requested'}<p class="review-state">A equipe Vivaion solicitou ajustes: {reviewReason}</p>{:else if reviewStatus === 'approved' || reviewStatus === 'rejected' || reviewStatus === 'suspended'}<p class="review-state">Situação profissional: {reviewStatus === 'approved' ? 'aprovado' : reviewStatus === 'rejected' ? 'reprovado' : 'suspenso'}.</p>{/if}
+    {#if referralUrl}
+      <section class="student-seals" aria-labelledby="referral-heading">
+        <h2 id="referral-heading">Convide alguém para o Conecta</h2>
+        <p>Compartilhe seu link. A indicação só conta quando a nova pessoa cria a conta e confirma o e-mail.</p>
+        <label>Seu link de indicação<input readonly value={referralUrl} aria-label="Seu link de indicação" /></label>
+        <button type="button" onclick={copyReferralLink}>Copiar link</button>
+        {#if referralMessage}<p class="success" role="status">{referralMessage}</p>{/if}
+      </section>
+    {/if}
     {#if accessSeals.length || completionSeals.length}
       <section class="student-seals" aria-labelledby="student-seals-heading">
         <h2 id="student-seals-heading">Seus vínculos Vivaion</h2>
