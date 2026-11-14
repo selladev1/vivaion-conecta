@@ -678,8 +678,36 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             require_admin_actor(db, request, identity)
             counts = db.execute(select(ProviderEvent.processing_status, func.count()).group_by(ProviderEvent.processing_status)).all()
             rows = db.scalars(select(ProviderEvent).order_by(ProviderEvent.received_at.desc()).limit(100)).all()
+            active_student_links = int(db.scalar(select(func.count()).select_from(StudentAffiliation).where(
+                StudentAffiliation.status == "active",
+            )) or 0)
+            processed_opt_ins = int(db.scalar(select(func.count()).select_from(ProviderEvent).where(
+                ProviderEvent.provider == "vivaion_student",
+                ProviderEvent.processing_status == "processed",
+                ProviderEvent.normalized_data["event_type"].as_string() == "student.conecta.opted_in",
+            )) or 0)
+            receiver_configured = (
+                len(os.getenv("VIVAION_WEBHOOK_SECRET", "")) >= 32
+                and bool(os.getenv("VIVAION_STUDENT_ISSUER", "https://student.vivaion.com.br").strip())
+            )
+            integration_status = (
+                "not_configured" if not receiver_configured
+                else "receiving_opt_ins" if processed_opt_ins > 0
+                else "awaiting_student_opt_in"
+            )
+            latest = rows[0] if rows else None
             return {
                 "totals": {str(status): int(count) for status, count in counts},
+                "integration": {
+                    "provider": "vivaion_student",
+                    "status": integration_status,
+                    "receiver_configured": receiver_configured,
+                    "active_student_links": active_student_links,
+                    "processed_opt_ins": processed_opt_ins,
+                    "last_event_at": latest.received_at.isoformat() if latest else None,
+                    "last_event_status": latest.processing_status if latest else None,
+                    "last_event_type": (latest.normalized_data or {}).get("event_type") if latest else None,
+                },
                 "items": [{
                     "provider": row.provider, "event_id": row.provider_event_id,
                     "status": row.processing_status, "received_at": row.received_at.isoformat(),
