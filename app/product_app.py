@@ -436,11 +436,12 @@ class ProductRequestGuard(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
         if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
             signed_student_event = request.method == "POST" and request.url.path == "/api/v1/integrations/vivaion/events"
+            signed_eduzz_event = request.method == "POST" and request.url.path == "/api/v1/integrations/eduzz/webhook"
             signed_dashboard_admin = request.url.path.startswith("/api/v1/admin/") and bool(request.headers.get("x-conecta-dashboard-signature"))
             document_upload = request.method == "POST" and request.url.path == "/api/v1/professionals/documents"
-            if not signed_student_event and not signed_dashboard_admin and request.headers.get("origin") not in self.origins:
+            if not signed_student_event and not signed_eduzz_event and not signed_dashboard_admin and request.headers.get("origin") not in self.origins:
                 return JSONResponse({"detail": "Origem não autorizada"}, 403, headers={"Cache-Control": "no-store"})
-            if not signed_student_event and not signed_dashboard_admin and request.headers.get("x-conecta-request") != "product":
+            if not signed_student_event and not signed_eduzz_event and not signed_dashboard_admin and request.headers.get("x-conecta-request") != "product":
                 return JSONResponse({"detail": "Cabeçalho de requisição ausente"}, 403)
             content_type = request.headers.get("content-type", "").split(";")[0].strip().lower()
             if document_upload:
@@ -450,7 +451,7 @@ class ProductRequestGuard(BaseHTTPMiddleware):
             else:
                 if content_type != "application/json":
                     return JSONResponse({"detail": "Use application/json"}, 415)
-                max_body_size = 16384
+                max_body_size = 65536 if signed_eduzz_event else 16384
             size = 0
             chunks = []
             async for chunk in request.stream():
@@ -463,7 +464,7 @@ class ProductRequestGuard(BaseHTTPMiddleware):
         if request.url.path.startswith("/api/v1/"):
             client = request.client.host if request.client else "unknown"
             route = request.url.path.rsplit("/", 1)[-1]
-            limits = {"register": 5, "login": 10, "verify-email": 10, "set-password": 5, "request-reset": 3, "reset-password": 5, "events": 60, "draft": 30, "logout": 30, "search": 60, "documents": 8, "submit": 5, "decision": 30, "student-link": 5, "invitations": 20, "service-reviews": 5}
+            limits = {"register": 5, "login": 10, "verify-email": 10, "set-password": 5, "request-reset": 3, "reset-password": 5, "events": 60, "webhook": 120, "draft": 30, "logout": 30, "search": 60, "documents": 8, "submit": 5, "decision": 30, "student-link": 5, "invitations": 20, "service-reviews": 5}
             if request.method in {"POST", "PUT"} and route in limits and not self.limiter.allow(client, route, limits[route]):
                 return JSONResponse({"detail": "Muitas tentativas. Tente novamente em um minuto."}, 429,
                                     headers={"Retry-After": "60", "Cache-Control": "no-store"})
@@ -895,6 +896,10 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 len(os.getenv("VIVAION_WEBHOOK_SECRET", "")) >= 32
                 and bool(os.getenv("VIVAION_STUDENT_ISSUER", "https://student.vivaion.com.br").strip())
             )
+            eduzz_events = int(db.scalar(select(func.count()).select_from(ProviderEvent).where(
+                ProviderEvent.provider == "eduzz",
+            )) or 0)
+            eduzz_receiver_configured = len(os.getenv("CONECTA_EDUZZ_WEBHOOK_SECRET", "")) >= 32
             integration_status = (
                 "not_configured" if not receiver_configured
                 else "opt_in_event_seen" if processed_opt_ins > 0
@@ -903,6 +908,13 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             latest = rows[0] if rows else None
             return {
                 "totals": {str(status): int(count) for status, count in counts},
+                "billing_integration": {
+                    "provider": "eduzz",
+                    "receiver_configured": eduzz_receiver_configured,
+                    "events_received": eduzz_events,
+                    "entitlements_automated": False,
+                    "status": "awaiting_provider_configuration" if not eduzz_receiver_configured else "receiver_ready_processing_disabled",
+                },
                 "integration": {
                     "provider": "vivaion_student",
                     "status": integration_status,
@@ -1261,6 +1273,82 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             profiles, query=data.query, profession=data.profession,
             city=data.city, page=data.page, page_size=data.page_size,
         )
+
+    @app.post("/api/v1/integrations/eduzz/webhook", status_code=202)
+    async def receive_eduzz_webhook(request: Request):
+        # This endpoint only records authenticated Eduzz events. Subscription
+        # entitlements stay unchanged until product mapping and the billing ledger
+        # are explicitly configured and reconciled.
+        secret = os.getenv("CONECTA_EDUZZ_WEBHOOK_SECRET", "")
+        if len(secret) < 32:
+            raise HTTPException(503, "Integração temporariamente indisponível")
+        raw_body = await request.body()
+        signature = request.headers.get("x-signature", "").strip().lower()
+        if not re.fullmatch(r"[a-f0-9]{64}", signature):
+            raise HTTPException(401, "Assinatura inválida")
+        expected = hmac.new(secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(expected, signature):
+            raise HTTPException(401, "Assinatura inválida")
+        try:
+            event = json.loads(raw_body)
+            event_id = str(event["id"])
+            event_type = event["event"]
+            payload = event["data"]
+        except (ValueError, TypeError, KeyError, json.JSONDecodeError):
+            raise HTTPException(422, "Evento inválido") from None
+        supported_events = {
+            "myeduzz.invoice_paid", "myeduzz.invoice_refunded", "myeduzz.invoice_chargeback",
+        }
+        if (not isinstance(event_id, str) or not event_id or len(event_id) > 160
+                or not isinstance(event_type, str) or event_type not in supported_events
+                or not isinstance(payload, dict)):
+            raise HTTPException(422, "Evento inválido")
+        invoice_id = payload.get("id")
+        if not isinstance(invoice_id, (str, int)) or not str(invoice_id) or len(str(invoice_id)) > 160:
+            raise HTTPException(422, "Fatura inválida")
+        items = payload.get("items", [])
+        if not isinstance(items, list) or len(items) > 50:
+            raise HTTPException(422, "Itens da fatura inválidos")
+        product_ids = []
+        for item in items:
+            if not isinstance(item, dict):
+                raise HTTPException(422, "Itens da fatura inválidos")
+            product_id = item.get("productId")
+            if product_id is not None:
+                if not isinstance(product_id, (str, int)) or len(str(product_id)) > 160:
+                    raise HTTPException(422, "Produto inválido")
+                product_ids.append(str(product_id))
+        buyer = payload.get("buyer")
+        if buyer is not None and not isinstance(buyer, dict):
+            raise HTTPException(422, "Comprador inválido")
+
+        digest = hashlib.sha256(raw_body).hexdigest()
+        with session_factory() as db, db.begin():
+            if db.bind is not None and db.bind.dialect.name == "postgresql":
+                db.execute(select(func.pg_advisory_xact_lock(func.hashtext(f"eduzz:{event_id}"))))
+            stored = db.scalar(select(ProviderEvent).where(
+                ProviderEvent.provider == "eduzz",
+                ProviderEvent.provider_event_id == event_id,
+            ).with_for_update())
+            if stored is not None:
+                if not hmac.compare_digest(stored.payload_sha256, digest):
+                    raise HTTPException(409, "Identificador de evento reutilizado")
+                return {"accepted": True, "outcome": "duplicate"}
+            db.add(ProviderEvent(
+                id=uuid.uuid4(), provider="eduzz", provider_event_id=event_id,
+                payload_sha256=digest,
+                normalized_data={
+                    "event": event_type,
+                    "invoice_id": str(invoice_id),
+                    "status": str(payload.get("status", ""))[:32],
+                    "product_ids": sorted(set(product_ids)),
+                    "buyer_document_present": bool(buyer and buyer.get("document")),
+                    "entitlement_applied": False,
+                    "reason": "billing_configuration_pending",
+                },
+                processing_status="received",
+            ))
+        return {"accepted": True, "outcome": "recorded_pending_configuration"}
 
     @app.post("/api/v1/integrations/vivaion/events", status_code=202)
     async def receive_vivaion_event(request: Request):
