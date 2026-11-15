@@ -5,6 +5,7 @@
     professions: Record<string, string>;
     audiences: Record<string, string>;
     cities: string[];
+    has_public_professionals: boolean;
   };
   type Profile = {
     id: string;
@@ -146,7 +147,15 @@
         {/each}
       </div>
     {:else if catalog && !loading && !error}
-      <p class="empty">Nenhum profissional aprovado e disponível corresponde a essa busca.</p>
+      {#if catalog && !catalog.has_public_professionals}
+        <div class="empty empty-state" aria-live="polite">
+          <strong>Ainda não há profissionais com perfil liberado para exibição.</strong>
+          <p>Cada perfil passa por avaliação profissional e precisa estar com a conta regular antes de aparecer na busca.</p>
+          <a class="empty-link" href="/conta?mode=register">É profissional? Crie sua conta para começar.</a>
+        </div>
+      {:else}
+        <p class="empty" aria-live="polite">Nenhum profissional aprovado e disponível corresponde a essa busca. Tente mudar o tema, a profissão ou a cidade.</p>
+      {/if}
     {/if}
   </section>
 </main>
@@ -198,6 +207,9 @@
   .professional-badge strong { font-size:12px; }
   .professional-badge small { color:#687985; font-size:10px; }
   .notice, .empty { margin-top:24px; padding:16px; border-radius:9px; background:#fff2df; color:#754d26; }
+  .empty-state strong { color:var(--color-vivaion-navy); }
+  .empty-state p { margin:8px 0 12px; line-height:1.55; }
+  .empty-link { color:#174f82; font-weight:700; }
   footer { max-width:1240px; margin:auto; padding:25px 28px; display:flex; justify-content:space-between; color:#61717b; font-size:12px; }
   footer strong { color:var(--color-vivaion-navy); }
   @media(max-width:850px) { .search-panel { grid-template-columns:1fr 1fr; } .query-field { grid-column:1/-1; } .cards { grid-template-columns:repeat(2,1fr); } }

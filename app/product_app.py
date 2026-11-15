@@ -1702,7 +1702,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             for row in rows if isinstance(row, dict) and row.get("city") and row.get("state")
         })
         professions = {item.profession_code: item.label for item in active_rules}
-        return {"professions": professions, "profession_requirements": [{"code": item.profession_code, "label": item.label, "classification": item.classification, "council_name": item.requirements.get("council_name", ""), "requires_registration": bool(item.requirements.get("requires_registration")), "required_document_types": item.requirements.get("required_document_types", []), "specialty_document_required": bool(item.requirements.get("specialty_document_required")), "guidance": item.requirements.get("guidance", "")} for item in active_rules], "audiences": AUDIENCES, "cities": cities}
+        return {"professions": professions, "profession_requirements": [{"code": item.profession_code, "label": item.label, "classification": item.classification, "council_name": item.requirements.get("council_name", ""), "requires_registration": bool(item.requirements.get("requires_registration")), "required_document_types": item.requirements.get("required_document_types", []), "specialty_document_required": bool(item.requirements.get("specialty_document_required")), "guidance": item.requirements.get("guidance", "")} for item in active_rules], "audiences": AUDIENCES, "cities": cities, "has_public_professionals": bool(rows)}
 
     @app.post("/api/v1/public/search")
     def public_search(data: PublicSearchInput):
