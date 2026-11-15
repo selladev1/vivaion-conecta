@@ -19,6 +19,7 @@ class AppmaxVerificationError(RuntimeError):
 AUTH_URL = "https://auth.sandboxappmax.com.br/oauth2/token"
 API_URL = "https://api.sandboxappmax.com.br"
 _TIMEOUT = httpx.Timeout(1.25, connect=0.5)
+_CHECKOUT_TIMEOUT = httpx.Timeout(6.0, connect=1.0)
 
 
 def is_configured() -> bool:
@@ -113,3 +114,185 @@ async def verify_appmax_event(event: dict[str, Any], subscription_id: str,
             }
     except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
         raise AppmaxVerificationError("Appmax API verification failed") from exc
+
+
+class AppmaxCheckoutError(RuntimeError):
+    pass
+
+
+def is_checkout_configured() -> bool:
+    return is_configured() and bool(os.getenv("APPMAX_SANDBOX_EXTERNAL_ID", "").strip())
+
+
+def sandbox_external_id() -> str | None:
+    value = os.getenv("APPMAX_SANDBOX_EXTERNAL_ID", "").strip()
+    return value if value else None
+
+
+async def _merchant_access_token(client: httpx.AsyncClient) -> str:
+    client_id = os.getenv("APPMAX_SANDBOX_CLIENT_ID", "").strip()
+    client_secret = os.getenv("APPMAX_SANDBOX_CLIENT_SECRET", "").strip()
+    if not client_id or not client_secret:
+        raise AppmaxCheckoutError("Appmax sandbox credentials are incomplete")
+    response = await client.post(AUTH_URL, data={
+        "grant_type": "client_credentials",
+        "client_id": client_id,
+        "client_secret": client_secret,
+    }, headers={"Accept": "application/json"})
+    response.raise_for_status()
+    data = response.json()
+    token = data.get("access_token") if isinstance(data, dict) else None
+    if not isinstance(token, str) or not token:
+        raise AppmaxCheckoutError("Appmax authentication returned no token")
+    return token
+
+
+def _appmax_data(response: httpx.Response) -> dict[str, Any]:
+    response.raise_for_status()
+    body = response.json()
+    data = body.get("data") if isinstance(body, dict) else None
+    if not isinstance(data, dict):
+        raise AppmaxCheckoutError("Appmax returned an invalid response")
+    return data
+
+
+async def create_customer_and_order(*, email: str, full_name: str, phone: str,
+                                   document_number: str, ip: str,
+                                   amount_cents: int) -> dict[str, str]:
+    """Create a customer and a single monthly digital order; never logs buyer PII."""
+    if not is_checkout_configured():
+        raise AppmaxConfigurationError("Appmax sandbox checkout is not configured")
+    if not 100 <= amount_cents <= 1_000_000:
+        raise AppmaxCheckoutError("Configured checkout price is invalid")
+    names = " ".join(full_name.split()).split(" ", 1)
+    first_name = names[0]
+    last_name = names[1] if len(names) > 1 else names[0]
+    phone_digits = "".join(ch for ch in phone if ch.isdigit())
+    try:
+        async with httpx.AsyncClient(timeout=_CHECKOUT_TIMEOUT, trust_env=False, follow_redirects=False) as client:
+            token = await _merchant_access_token(client)
+            headers = {"Authorization": f"Bearer {token}", "Accept": "application/json", "Content-Type": "application/json"}
+            customer_response = await client.post(f"{API_URL}/v1/customers", headers=headers, json={
+                "first_name": first_name,
+                "last_name": last_name,
+                "email": email,
+                "phone": phone_digits,
+                "ip": ip,
+                "document_number": document_number,
+            })
+            customer_data = _appmax_data(customer_response)
+            customer = customer_data.get("customer")
+            customer_id = customer.get("id") if isinstance(customer, dict) else None
+            if not isinstance(customer_id, (int, str)) or not str(customer_id).isdigit():
+                raise AppmaxCheckoutError("Appmax customer response has no valid identifier")
+            order_response = await client.post(f"{API_URL}/v1/orders", headers=headers, json={
+                "customer_id": int(customer_id),
+                "products_value": amount_cents,
+                "discount_value": 0,
+                "shipping_value": 0,
+                "products": [{
+                    "sku": "VIVAION-CONECTA-MENSAL",
+                    "name": "Assinatura mensal Vivaion Conecta",
+                    "quantity": 1,
+                    "unit_value": amount_cents,
+                    "type": "digital",
+                }],
+            })
+            order_data = _appmax_data(order_response)
+            order = order_data.get("order")
+            order_id = order.get("id") if isinstance(order, dict) else None
+            status = order.get("status") if isinstance(order, dict) else None
+            if not isinstance(order_id, (int, str)) or not str(order_id).isdigit():
+                raise AppmaxCheckoutError("Appmax order response has no valid identifier")
+            return {"customer_id": str(customer_id), "order_id": str(order_id),
+                    "order_status": str(status or "pendente").strip().lower()}
+    except AppmaxCheckoutError:
+        raise
+    except (httpx.HTTPError, ValueError, TypeError, KeyError) as exc:
+        raise AppmaxCheckoutError("Appmax could not create the checkout order") from exc
+
+
+async def charge_card_order(*, customer_id: str, order_id: str, token: str,
+                            document_number: str, holder_name: str) -> str:
+    """Submit only an Appmax JS token; raw card fields never reach the Conecta API."""
+    if not is_checkout_configured():
+        raise AppmaxConfigurationError("Appmax sandbox checkout is not configured")
+    if not customer_id.isdigit() or not order_id.isdigit():
+        raise AppmaxCheckoutError("Invalid Appmax checkout identifiers")
+    try:
+        async with httpx.AsyncClient(timeout=_CHECKOUT_TIMEOUT, trust_env=False, follow_redirects=False) as client:
+            token_value = await _merchant_access_token(client)
+            response = await client.post(f"{API_URL}/v1/payments/credit-card", headers={
+                "Authorization": f"Bearer {token_value}", "Accept": "application/json",
+                "Content-Type": "application/json",
+            }, json={
+                "order_id": int(order_id),
+                "customer_id": int(customer_id),
+                "payment_data": {"credit_card": {
+                    "token": token,
+                    "holder_document_number": document_number,
+                    "holder_name": holder_name,
+                    "installments": 1,
+                    "soft_descriptor": "VIVAION",
+                }},
+            })
+            data = _appmax_data(response)
+            order = data.get("order")
+            if not isinstance(order, dict) or str(order.get("id")) != order_id:
+                raise AppmaxCheckoutError("Appmax payment response does not match the order")
+            return str(order.get("status", "")).strip().lower()
+    except AppmaxCheckoutError:
+        raise
+    except (httpx.HTTPError, ValueError, TypeError, KeyError) as exc:
+        raise AppmaxCheckoutError("Appmax could not process the tokenized payment") from exc
+
+
+async def get_appmax_order(order_id: str) -> dict[str, Any]:
+    if not is_configured() or not order_id.isdigit():
+        raise AppmaxConfigurationError("Appmax order verification is not configured")
+    try:
+        async with httpx.AsyncClient(timeout=_CHECKOUT_TIMEOUT, trust_env=False, follow_redirects=False) as client:
+            token = await _merchant_access_token(client)
+            response = await client.get(f"{API_URL}/v1/orders/{order_id}", headers={
+                "Authorization": f"Bearer {token}", "Accept": "application/json",
+            })
+            data = _appmax_data(response)
+            order = data.get("order")
+            if not isinstance(order, dict) or str(order.get("id")) != order_id:
+                raise AppmaxCheckoutError("Appmax order identity mismatch")
+            return order
+    except AppmaxCheckoutError:
+        raise
+    except (httpx.HTTPError, ValueError, TypeError, KeyError) as exc:
+        raise AppmaxCheckoutError("Appmax order verification failed") from exc
+
+
+async def create_subscription_from_order(order_id: str) -> dict[str, str]:
+    if not is_checkout_configured() or not order_id.isdigit():
+        raise AppmaxConfigurationError("Appmax sandbox checkout is not configured")
+    try:
+        async with httpx.AsyncClient(timeout=_CHECKOUT_TIMEOUT, trust_env=False, follow_redirects=False) as client:
+            token = await _merchant_access_token(client)
+            headers = {"Authorization": f"Bearer {token}", "Accept": "application/json", "Content-Type": "application/json"}
+            response = await client.get(f"{API_URL}/v1/orders/{order_id}", headers=headers)
+            data = _appmax_data(response)
+            order = data.get("order")
+            if not isinstance(order, dict) or str(order.get("id")) != order_id:
+                raise AppmaxCheckoutError("Appmax order identity mismatch")
+            if str(order.get("status", "")).strip().lower() not in {"aprovado", "integrado"}:
+                raise AppmaxCheckoutError("Appmax order is not approved for a subscription")
+            response = await client.post(f"{API_URL}/v1/subscriptions", headers=headers, json={
+                "order_id": int(order_id), "interval": "month", "interval_count": 1,
+            })
+            sub_data = _appmax_data(response)
+            subscription_id = sub_data.get("id", sub_data.get("subscription_id"))
+            status = str(sub_data.get("status", "")).strip().lower()
+            if not isinstance(subscription_id, (int, str)) or not str(subscription_id).isdigit() or status != "active":
+                raise AppmaxCheckoutError("Appmax subscription response is incomplete")
+            next_charge = sub_data.get("next_charge_at")
+            return {"subscription_id": str(subscription_id), "status": status,
+                    "next_charge_at": str(next_charge) if next_charge else ""}
+    except AppmaxCheckoutError:
+        raise
+    except (httpx.HTTPError, ValueError, TypeError, KeyError) as exc:
+        raise AppmaxCheckoutError("Appmax subscription creation failed") from exc

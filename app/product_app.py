@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 import hashlib
 import hmac
+import ipaddress
 import json
 import os
 import secrets
@@ -29,7 +30,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from app.db.session import create_product_engine, create_session_factory
 from app.commercial_access import commercial_entitlement_accessible
 from app.db.models import (
-    Account, AccountBillingProfile, AccountContact, AccountCredential, AccountSession, AccountNotification, AccountReferralCode, AuditEvent, BenefitRule, CommercialEntitlement, CommercialPayment, CommercialSubscription, CommercialSubscriptionPolicy, DashboardAdminRequest, EmailOutbox, EmailVerificationToken, ExternalIdentity, GamificationBadgeEvent, GamificationConfig, GamificationPointEntry, PasswordSetupToken, PasswordResetToken, ReferralAttribution, ServiceReview, ServiceReviewInvitation,
+    Account, AccountBillingProfile, AccountContact, AccountCredential, AccountSession, AccountNotification, AccountReferralCode, AuditEvent, BenefitRule, CommercialCheckoutAttempt, CommercialEntitlement, CommercialPayment, CommercialSubscription, CommercialSubscriptionPolicy, DashboardAdminRequest, EmailOutbox, EmailVerificationToken, ExternalIdentity, GamificationBadgeEvent, GamificationConfig, GamificationPointEntry, PasswordSetupToken, PasswordResetToken, ReferralAttribution, ServiceReview, ServiceReviewInvitation,
     ProfessionalDocument, ProfessionalProfile, ProfileVersion, ProviderEvent, StaffMembership,
     StudentAffiliation, StudentCourseCompletion, StudentProductBenefit,
 )
@@ -353,6 +354,49 @@ class SubscriptionPolicyInput(StrictModel):
     def preserve_student_benefit_pause(cls, value: bool) -> bool:
         if value is not True:
             raise ValueError("A cobrança deve pausar durante o benefício Student")
+        return value
+
+
+class SubscriptionCheckoutStartInput(StrictModel):
+    idempotency_key: str = Field(min_length=36, max_length=36)
+    ip: str = Field(min_length=7, max_length=45)
+    cpf: str = Field(min_length=11, max_length=20)
+
+    @field_validator("idempotency_key")
+    @classmethod
+    def valid_idempotency_key(cls, value: str) -> str:
+        return str(uuid.UUID(value))
+
+    @field_validator("ip")
+    @classmethod
+    def valid_checkout_ip(cls, value: str) -> str:
+        try:
+            return str(ipaddress.ip_address(value.strip()))
+        except ValueError as exc:
+            raise ValueError("IP inválido") from exc
+
+    @field_validator("cpf")
+    @classmethod
+    def valid_checkout_cpf(cls, value: str) -> str:
+        return normalize_valid_cpf(value)
+
+
+class SubscriptionCheckoutPaymentInput(StrictModel):
+    token: str | None = Field(default=None, min_length=16, max_length=256, pattern=r"^[A-Za-z0-9_-]+$")
+    cpf: str = Field(min_length=11, max_length=20)
+    holder_name: str = Field(default="", max_length=120)
+
+    @field_validator("cpf")
+    @classmethod
+    def valid_checkout_payment_cpf(cls, value: str) -> str:
+        return normalize_valid_cpf(value)
+
+    @field_validator("holder_name")
+    @classmethod
+    def normalize_checkout_holder(cls, value: str) -> str:
+        value = " ".join(value.split())
+        if value and len(value) < 2:
+            raise ValueError("Nome do titular inválido")
         return value
 
 
@@ -830,7 +874,19 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             unlinked_appmax_rows = db.scalars(select(ProviderEvent).where(
                 unlinked_condition,
             ).order_by(ProviderEvent.received_at.desc()).limit(100)).all()
+            checkout_attention = db.execute(
+                select(CommercialCheckoutAttempt, Account.email_normalized)
+                .join(Account, Account.id == CommercialCheckoutAttempt.account_id)
+                .where(CommercialCheckoutAttempt.status.in_(["initiating", "processing", "review"]))
+                .order_by(CommercialCheckoutAttempt.updated_at.asc()).limit(100)
+            ).all()
+            checkout_attention_count = int(db.scalar(select(func.count()).select_from(CommercialCheckoutAttempt).where(
+                CommercialCheckoutAttempt.status.in_(["initiating", "processing", "review"]),
+            )) or 0)
             active_policy = next((row for row in policies if row.active), None)
+            from app.services.appmax_api import is_checkout_configured, is_configured
+            appmax_webhook_configured = is_configured()
+            appmax_checkout_ready = bool(is_checkout_configured() and active_policy is not None)
             return {
                 "policy": ({
                     "version": active_policy.version,
@@ -874,6 +930,17 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     "received_at": row.received_at.isoformat() if row.received_at else None,
                 } for row in unlinked_appmax_rows],
                 "unlinked_appmax_count": unlinked_appmax_count,
+                "checkout_attention_count": checkout_attention_count,
+                "checkout_attention": [{
+                    "attempt_id": str(row.id),
+                    "account_email_masked": (email[:1] + "***@" + email.split("@", 1)[1]) if "@" in email else "***",
+                    "provider_order_id": row.provider_order_id,
+                    "status": row.status,
+                    "amount_cents": row.amount_cents,
+                    "policy_version": row.policy_version,
+                    "created_at": row.created_at.isoformat() if row.created_at else None,
+                    "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+                } for row, email in checkout_attention],
                 "payments": [{
                     "id": str(row.id),
                     "account_email_masked": (email[:1] + "***@" + email.split("@", 1)[1]) if "@" in email else "***",
@@ -890,20 +957,20 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 "ledger_limit": 100,
                 "billing_provider": {
                     "provider": "appmax",
-                    "configured": all(os.getenv(key, "").strip() for key in (
-                        "APPMAX_SANDBOX_CLIENT_ID", "APPMAX_SANDBOX_CLIENT_SECRET",
-                        "APPMAX_SANDBOX_SITE_ID", "APPMAX_SANDBOX_APP_ID",
-                    )),
-                    "status": "awaiting_sandbox_credentials" if not all(os.getenv(key, "").strip() for key in (
-                        "APPMAX_SANDBOX_CLIENT_ID", "APPMAX_SANDBOX_CLIENT_SECRET",
-                        "APPMAX_SANDBOX_SITE_ID", "APPMAX_SANDBOX_APP_ID",
-                    )) else "checkout_and_account_link_pending",
+                    "configured": appmax_webhook_configured,
+                    "checkout_configured": is_checkout_configured(),
+                    "status": (
+                        "awaiting_sandbox_credentials" if not appmax_webhook_configured else
+                        "awaiting_checkout_configuration" if not is_checkout_configured() else
+                        "awaiting_commercial_policy" if active_policy is None else "sandbox_checkout_ready_for_homologation"
+                    ),
                     "verified_webhook_ledger": True,
-                    "checkout_ready": False,
+                    "checkout_ready": appmax_checkout_ready,
+                    "checkout_homologated": False,
                     "entitlements_automated": False,
                     "unlinked_events": unlinked_appmax_count,
                 },
-                "note": "Eventos de cobrança com assinatura já vinculada atualizam o ledger e a concessão após verificação na Appmax. Checkout e vínculo inicial da assinatura à conta ainda não foram implementados; eventos sem vínculo permanecem em revisão e não concedem acesso.",
+                "note": "Checkout sandbox cria uma tentativa vinculada à conta e só concede acesso após confirmar pagamento e assinatura na Appmax. Estados ambíguos permanecem em revisão; faltam homologação real do checkout, conciliação administrativa completa e automação idempotente de ciclos, estornos e pausa durante isenção.",
             }
 
     @app.post("/api/v1/admin/subscriptions/policy", status_code=201)
@@ -2095,6 +2162,345 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             account.status = "active"
             token.consumed_at = now
         return {"ok": True, "message": "Senha definida. Agora entre na sua conta Conecta."}
+
+    @app.get("/api/v1/account/subscription/checkout-config")
+    def get_subscription_checkout_config(request: Request):
+        raw_session = request.cookies.get("conecta_session", "")
+        from app.services.appmax_api import is_checkout_configured, sandbox_external_id
+        with session_factory() as db:
+            result = get_session(db, raw_session) if raw_session else None
+            if result is None:
+                raise HTTPException(401, "Autenticação necessária")
+            _session_row, account = result
+            profile = db.get(AccountBillingProfile, account.id)
+            policy = db.scalar(select(CommercialSubscriptionPolicy).where(
+                CommercialSubscriptionPolicy.active.is_(True),
+            ).order_by(CommercialSubscriptionPolicy.version.desc()).limit(1))
+            professional = db.scalar(select(ProfessionalProfile).where(
+                ProfessionalProfile.account_id == account.id,
+            ))
+            now = datetime.now(timezone.utc)
+            active_benefit = False
+            if professional is not None:
+                active_benefit = db.scalar(select(CommercialEntitlement.id).where(
+                    CommercialEntitlement.professional_id == professional.id,
+                    CommercialEntitlement.source == "student_link",
+                    CommercialEntitlement.status == "exemption_active",
+                    CommercialEntitlement.starts_at <= now,
+                    or_(CommercialEntitlement.expires_at.is_(None), CommercialEntitlement.expires_at > now),
+                ).limit(1)) is not None
+            active_subscription = db.scalar(select(CommercialSubscription.id).where(
+                CommercialSubscription.account_id == account.id,
+                CommercialSubscription.status.in_(["active", "paused", "past_due"]),
+            ).limit(1)) is not None
+            enabled = bool(is_checkout_configured() and policy and profile and account.cpf_fingerprint
+                           and professional and not active_benefit and not active_subscription)
+            return {
+                "enabled": enabled,
+                "provider": "appmax_sandbox",
+                "external_id": sandbox_external_id() if is_checkout_configured() else None,
+                "script_url": "https://scripts.sandboxappmax.com.br/appmax.min.js" if is_checkout_configured() else None,
+                "price_cents": policy.monthly_price_cents if policy else None,
+                "currency": "BRL",
+                "billing_interval": "month",
+                "grace_days": policy.grace_days if policy else 60,
+                "billing_identity_ready": bool(profile and account.cpf_fingerprint),
+                "professional_profile_ready": professional is not None,
+                "student_benefit_active": active_benefit,
+                "subscription_already_exists": active_subscription,
+                "reason": (
+                    "checkout_not_configured" if not is_checkout_configured() else
+                    "commercial_policy_missing" if policy is None else
+                    "billing_identity_required" if not profile or not account.cpf_fingerprint else
+                    "professional_profile_required" if professional is None else
+                    "student_benefit_active" if active_benefit else
+                    "subscription_already_exists" if active_subscription else None
+                ),
+            }
+
+    @app.post("/api/v1/account/subscription/checkout", status_code=201)
+    async def start_subscription_checkout(data: SubscriptionCheckoutStartInput, request: Request):
+        raw_session = request.cookies.get("conecta_session", "")
+        csrf_cookie = request.cookies.get("conecta_csrf", "")
+        csrf_header = request.headers.get("x-csrf-token", "")
+        from app.services.appmax_api import AppmaxCheckoutError, AppmaxConfigurationError, create_customer_and_order, is_checkout_configured
+        if not is_checkout_configured():
+            raise HTTPException(503, "Checkout Appmax HML ainda não está configurado")
+        try:
+            fingerprint = cpf_fingerprint(data.cpf)
+        except RuntimeError:
+            raise HTTPException(503, "Checkout temporariamente indisponível") from None
+        with session_factory() as db, db.begin():
+            result = get_session(db, raw_session) if raw_session else None
+            if result is None:
+                raise HTTPException(401, "Autenticação necessária")
+            session_row, account = result
+            if account.status != "active":
+                raise HTTPException(403, "Confirme seu e-mail antes de contratar")
+            if not check_csrf(session_row, csrf_cookie, csrf_header):
+                raise HTTPException(403, "Token CSRF inválido")
+            if not account.cpf_fingerprint or not hmac.compare_digest(account.cpf_fingerprint, fingerprint):
+                raise HTTPException(409, "O CPF não corresponde ao vínculo protegido desta conta")
+            # Serialize checkout creation per account so two tabs cannot create two provider orders.
+            db.scalar(select(Account.id).where(Account.id == account.id).with_for_update())
+            billing = db.get(AccountBillingProfile, account.id)
+            if billing is None:
+                raise HTTPException(409, "Cadastre seus dados privados de cobrança antes de contratar")
+            professional = db.scalar(select(ProfessionalProfile).where(
+                ProfessionalProfile.account_id == account.id,
+            ).with_for_update())
+            if professional is None:
+                raise HTTPException(409, "Salve primeiro seu rascunho profissional")
+            policy = db.scalar(select(CommercialSubscriptionPolicy).where(
+                CommercialSubscriptionPolicy.active.is_(True),
+            ).order_by(CommercialSubscriptionPolicy.version.desc()).limit(1).with_for_update())
+            if policy is None:
+                raise HTTPException(503, "Política comercial ainda não configurada")
+            now = datetime.now(timezone.utc)
+            benefit = db.scalar(select(CommercialEntitlement.id).where(
+                CommercialEntitlement.professional_id == professional.id,
+                CommercialEntitlement.source == "student_link",
+                CommercialEntitlement.status == "exemption_active",
+                CommercialEntitlement.starts_at <= now,
+                or_(CommercialEntitlement.expires_at.is_(None), CommercialEntitlement.expires_at > now),
+            ).limit(1))
+            if benefit is not None:
+                raise HTTPException(409, "Seu benefício Vivaion cobre o período atual; não é necessário iniciar uma cobrança")
+            active_subscription = db.scalar(select(CommercialSubscription.id).where(
+                CommercialSubscription.account_id == account.id,
+                CommercialSubscription.status.in_(["active", "paused", "past_due"]),
+            ).limit(1))
+            if active_subscription is not None:
+                raise HTTPException(409, "Esta conta já possui uma assinatura Conecta")
+            existing = db.scalar(select(CommercialCheckoutAttempt).where(
+                CommercialCheckoutAttempt.account_id == account.id,
+                CommercialCheckoutAttempt.idempotency_key == data.idempotency_key,
+            ).with_for_update())
+            if existing is not None:
+                if existing.status in {"payment_pending", "authorized"} and existing.provider_order_id:
+                    return {"attempt_id": str(existing.id), "order_id": existing.provider_order_id,
+                            "status": existing.status, "amount_cents": existing.amount_cents}
+                raise HTTPException(409, "Este checkout já foi iniciado; atualize o estado antes de tentar novamente")
+            active_attempt = db.scalar(select(CommercialCheckoutAttempt.id).where(
+                CommercialCheckoutAttempt.account_id == account.id,
+                CommercialCheckoutAttempt.status.in_(["initiating", "payment_pending", "processing", "authorized", "review"]),
+            ).limit(1))
+            if active_attempt is not None:
+                raise HTTPException(409, "Já existe um checkout em andamento nesta conta")
+            attempt = CommercialCheckoutAttempt(
+                id=uuid.uuid4(), account_id=account.id, professional_id=professional.id,
+                provider="appmax", idempotency_key=data.idempotency_key,
+                status="initiating", amount_cents=policy.monthly_price_cents,
+                policy_version=policy.version,
+            )
+            db.add(attempt)
+            attempt_id = attempt.id
+            email = account.email_normalized
+            full_name = billing.full_name
+            phone = billing.phone_e164
+            amount_cents = policy.monthly_price_cents
+        try:
+            provider_order = await create_customer_and_order(
+                email=email, full_name=full_name, phone=phone, document_number=data.cpf,
+                ip=data.ip, amount_cents=amount_cents,
+            )
+        except (AppmaxCheckoutError, AppmaxConfigurationError):
+            with session_factory() as db, db.begin():
+                failed_attempt = db.scalar(select(CommercialCheckoutAttempt).where(
+                    CommercialCheckoutAttempt.id == attempt_id,
+                ).with_for_update())
+                if failed_attempt is not None and failed_attempt.status == "initiating":
+                    failed_attempt.status = "review"
+            raise HTTPException(503, "Não foi possível preparar a cobrança; a solicitação ficou registrada para reconciliação segura") from None
+        with session_factory() as db, db.begin():
+            saved_attempt = db.scalar(select(CommercialCheckoutAttempt).where(
+                CommercialCheckoutAttempt.id == attempt_id,
+            ).with_for_update())
+            if saved_attempt is None or saved_attempt.status != "initiating":
+                raise HTTPException(409, "O checkout precisa de conciliação administrativa")
+            saved_attempt.provider_customer_id = provider_order["customer_id"]
+            saved_attempt.provider_order_id = provider_order["order_id"]
+            saved_attempt.status = "payment_pending"
+        return {"attempt_id": str(attempt_id), "order_id": provider_order["order_id"],
+                "status": "payment_pending", "amount_cents": amount_cents}
+
+    @app.get("/api/v1/account/subscription/checkout/{attempt_id}")
+    def get_subscription_checkout_attempt(attempt_id: str, request: Request):
+        raw_session = request.cookies.get("conecta_session", "")
+        try:
+            parsed_attempt_id = uuid.UUID(attempt_id)
+        except ValueError:
+            raise HTTPException(404, "Checkout não encontrado") from None
+        with session_factory() as db:
+            result = get_session(db, raw_session) if raw_session else None
+            if result is None:
+                raise HTTPException(401, "Autenticação necessária")
+            _session_row, account = result
+            attempt = db.scalar(select(CommercialCheckoutAttempt).where(
+                CommercialCheckoutAttempt.id == parsed_attempt_id,
+                CommercialCheckoutAttempt.account_id == account.id,
+            ))
+            if attempt is None:
+                raise HTTPException(404, "Checkout não encontrado")
+            return {"attempt_id": str(attempt.id), "status": attempt.status,
+                    "amount_cents": attempt.amount_cents}
+
+    @app.post("/api/v1/account/subscription/checkout/{attempt_id}/pay", status_code=202)
+    async def pay_subscription_checkout(attempt_id: str, data: SubscriptionCheckoutPaymentInput, request: Request):
+        raw_session = request.cookies.get("conecta_session", "")
+        csrf_cookie = request.cookies.get("conecta_csrf", "")
+        csrf_header = request.headers.get("x-csrf-token", "")
+        from app.services.appmax_api import (AppmaxCheckoutError, AppmaxConfigurationError,
+            charge_card_order, create_subscription_from_order, get_appmax_order)
+        try:
+            parsed_attempt_id = uuid.UUID(attempt_id)
+            fingerprint = cpf_fingerprint(data.cpf)
+        except (ValueError, RuntimeError):
+            raise HTTPException(422, "Checkout inválido") from None
+        with session_factory() as db, db.begin():
+            result = get_session(db, raw_session) if raw_session else None
+            if result is None:
+                raise HTTPException(401, "Autenticação necessária")
+            session_row, account = result
+            if not check_csrf(session_row, csrf_cookie, csrf_header):
+                raise HTTPException(403, "Token CSRF inválido")
+            if not account.cpf_fingerprint or not hmac.compare_digest(account.cpf_fingerprint, fingerprint):
+                raise HTTPException(409, "O CPF não corresponde ao vínculo protegido desta conta")
+            attempt = db.scalar(select(CommercialCheckoutAttempt).where(
+                CommercialCheckoutAttempt.id == parsed_attempt_id,
+                CommercialCheckoutAttempt.account_id == account.id,
+            ).with_for_update())
+            if attempt is None:
+                raise HTTPException(404, "Checkout não encontrado")
+            if attempt.status == "active":
+                return {"attempt_id": str(attempt.id), "status": "active", "message": "Assinatura Conecta ativa"}
+            if attempt.status not in {"payment_pending", "authorized"} or not attempt.provider_customer_id or not attempt.provider_order_id:
+                raise HTTPException(409, "Este checkout não está pronto para pagamento")
+            checkout_attempt_status = attempt.status
+            if checkout_attempt_status == "payment_pending" and (not data.token or len(data.holder_name) < 2):
+                raise HTTPException(422, "Token e nome do titular são obrigatórios para iniciar o pagamento")
+            attempt.status = "processing"
+            checkout_order_id = attempt.provider_order_id
+            checkout_customer_id = attempt.provider_customer_id
+            checkout_amount_cents = attempt.amount_cents
+            checkout_account_id = attempt.account_id
+            checkout_professional_id = attempt.professional_id
+            checkout_policy_version = attempt.policy_version
+            holder_name = data.holder_name
+        try:
+            if checkout_attempt_status == "payment_pending":
+                upstream_status = await charge_card_order(
+                    customer_id=checkout_customer_id, order_id=checkout_order_id,
+                    token=data.token, document_number=data.cpf, holder_name=holder_name,
+                )
+            else:
+                # Authorized payments may settle asynchronously; reconcile by querying Appmax,
+                # never charge the card again when the user only checks the payment status.
+                verified_order = await get_appmax_order(checkout_order_id)
+                upstream_status = str(verified_order.get("status", "")).strip().lower()
+        except (AppmaxCheckoutError, AppmaxConfigurationError):
+            with session_factory() as db, db.begin():
+                row = db.scalar(select(CommercialCheckoutAttempt).where(
+                    CommercialCheckoutAttempt.id == parsed_attempt_id,
+                ).with_for_update())
+                if row is not None and row.status != "active":
+                    row.status = "review"
+            raise HTTPException(503, "O estado do pagamento precisa ser confirmado com segurança antes de uma nova tentativa") from None
+        if upstream_status not in {"aprovado", "integrado"}:
+            status = "authorized" if upstream_status in {"autorizado", "pendente", "pendente_integracao", "pendente_integracao_em_analise"} else "failed"
+            with session_factory() as db, db.begin():
+                row = db.scalar(select(CommercialCheckoutAttempt).where(
+                    CommercialCheckoutAttempt.id == parsed_attempt_id,
+                ).with_for_update())
+                if row is not None and row.status != "active":
+                    row.status = status
+            return {"attempt_id": str(parsed_attempt_id), "status": status,
+                    "message": "Pagamento em análise; o acesso será ativado após a confirmação da Appmax" if status == "authorized" else "A Appmax não confirmou o pagamento"}
+        try:
+            provider_subscription = await create_subscription_from_order(checkout_order_id)
+            order = await get_appmax_order(checkout_order_id)
+            if str(order.get("status", "")).strip().lower() not in {"aprovado", "integrado"}:
+                raise AppmaxCheckoutError("Paid order verification failed")
+            paid_cents = order.get("total_paid")
+            if not isinstance(paid_cents, int) or paid_cents != checkout_amount_cents:
+                raise AppmaxCheckoutError("Paid order amount does not match the approved policy")
+            next_charge_raw = provider_subscription.get("next_charge_at")
+            try:
+                next_charge_at = datetime.fromisoformat(next_charge_raw) if next_charge_raw else None
+            except ValueError:
+                next_charge_at = None
+            now = datetime.now(timezone.utc)
+            if next_charge_at is not None and next_charge_at.tzinfo is None:
+                next_charge_at = next_charge_at.replace(tzinfo=timezone.utc)
+            next_charge_at = next_charge_at or (now + timedelta(days=31))
+        except (AppmaxCheckoutError, AppmaxConfigurationError):
+            with session_factory() as db, db.begin():
+                row = db.scalar(select(CommercialCheckoutAttempt).where(
+                    CommercialCheckoutAttempt.id == parsed_attempt_id,
+                ).with_for_update())
+                if row is not None and row.status != "active":
+                    row.status = "review"
+            raise HTTPException(202, "Pagamento aprovado; a ativação da assinatura está em conciliação segura") from None
+
+        with session_factory() as db, db.begin():
+            row = db.scalar(select(CommercialCheckoutAttempt).where(
+                CommercialCheckoutAttempt.id == parsed_attempt_id,
+            ).with_for_update())
+            if row is None or row.account_id != checkout_account_id:
+                raise HTTPException(409, "Checkout precisa de conciliação administrativa")
+            existing_subscription = db.scalar(select(CommercialSubscription).where(
+                CommercialSubscription.provider == "appmax",
+                CommercialSubscription.provider_subscription_id == provider_subscription["subscription_id"],
+            ).with_for_update())
+            if existing_subscription is None:
+                subscription = CommercialSubscription(
+                    id=uuid.uuid4(), account_id=checkout_account_id,
+                    professional_id=checkout_professional_id, provider="appmax",
+                    provider_subscription_id=provider_subscription["subscription_id"],
+                    status="active", provider_status=provider_subscription["status"],
+                    monthly_price_cents=checkout_amount_cents, policy_version=checkout_policy_version,
+                    current_period_starts_at=now, current_period_ends_at=next_charge_at,
+                    next_billing_at=next_charge_at, last_verified_at=now,
+                )
+                db.add(subscription)
+                db.flush()
+                db.add(CommercialPayment(
+                    id=uuid.uuid4(), subscription_id=subscription.id, provider="appmax",
+                    provider_order_id=checkout_order_id, amount_cents=paid_cents,
+                    refunded_amount_cents=0, currency="BRL", status="paid",
+                    paid_at=now, settled_at=now,
+                ))
+                entitlement = db.scalar(select(CommercialEntitlement).where(
+                    CommercialEntitlement.professional_id == checkout_professional_id,
+                    CommercialEntitlement.source == "subscription",
+                    CommercialEntitlement.source_reference == provider_subscription["subscription_id"],
+                ).with_for_update())
+                if entitlement is None:
+                    db.add(CommercialEntitlement(
+                        id=uuid.uuid4(), professional_id=checkout_professional_id,
+                        status="subscription_active", source="subscription",
+                        source_reference=provider_subscription["subscription_id"],
+                        starts_at=now, expires_at=next_charge_at,
+                        rule_version=checkout_policy_version,
+                    ))
+                row.provider_subscription_id = provider_subscription["subscription_id"]
+                row.status = "active"
+                row.updated_at = now
+                db.add(AuditEvent(
+                    actor_account_id=checkout_account_id, action="commercial.subscription_checkout_completed",
+                    target_type="commercial_subscription", target_id=provider_subscription["subscription_id"],
+                    details={"provider": "appmax", "checkout_attempt_id": str(row.id),
+                             "policy_version": checkout_policy_version, "amount_cents": paid_cents},
+                ))
+            elif existing_subscription.account_id == checkout_account_id:
+                row.provider_subscription_id = existing_subscription.provider_subscription_id
+                row.status = "active"
+            else:
+                row.status = "review"
+                raise HTTPException(409, "A assinatura precisa de conciliação administrativa")
+        return {"attempt_id": str(parsed_attempt_id), "status": "active",
+                "subscription_id": provider_subscription["subscription_id"],
+                "next_billing_at": next_charge_at.isoformat()}
 
     @app.get("/api/v1/account/billing-identity")
     def get_billing_identity(request: Request):

@@ -71,7 +71,7 @@
     <h1>Dados de cobrança.</h1>
     <p class="intro">Estes dados serão usados para identificar sua conta em uma futura cobrança do Conecta. Eles não aparecem no seu perfil público.</p>
     {#if loading}<p class="notice" role="status">Carregando…</p>{:else}
-      {#if identity.configured}<p class="notice">Há dados de cobrança protegidos cadastrados. O CPF informado precisa corresponder ao vínculo já associado a esta conta.</p>{/if}
+      {#if identity.configured}<p class="notice">Há dados de cobrança protegidos cadastrados. O CPF informado precisa corresponder ao vínculo já associado a esta conta. <a href="/conta/assinar">Iniciar assinatura do Conecta →</a></p>{/if}
       <form onsubmit={save}>
         <label>Nome completo para pagamento<input bind:value={fullName} autocomplete="name" maxlength="120" required /></label>
         <label>Telefone<input bind:value={phone} type="tel" autocomplete="tel" placeholder="+55 11 99999-9999" maxlength="24" required /></label>

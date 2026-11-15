@@ -27,8 +27,14 @@ As credenciais devem existir somente em `/etc/vivaion-conecta-product-hml.env`, 
 
 A aplicacao precisa de escopos de leitura de assinaturas e pedidos para validar callbacks. Pausa/retomada automatica exigira os escopos de escrita correspondentes, adicionados apenas quando a rotina de cobranca for validada.
 
-## Estado atual
+## Checkout e ligacao comercial
 
-O endpoint apenas recebe e registra eventos confirmados pela API; nao cria/pausa/retoma assinatura e nao altera beneficios nem publicacao. Ainda faltam produto e checkout sandbox, ledger de ciclos e pagamentos, conciliacao de estornos/chargebacks, associacao segura do contrato a uma conta Conecta e execucao idempotente de pausa/retomada pelo periodo de isencao. Ativar a automacao antes de concluir esses itens pode cobrar durante uma isencao ou conceder acesso indevido.
+O checkout sandbox usa a tabela `commercial_checkout_attempts` para associar conta, profissional, politica comercial, pedido Appmax e assinatura. A chave idempotente e unica por conta; a criacao do pedido tambem serializa tentativas por conta. O checkout recebe o IP pelo callback `onIp` do Appmax JS. O numero do cartao e o CVV ficam no browser e a API Conecta recebe somente o token da Appmax. O CPF e validado contra o fingerprint HMAC ja associado a conta; o numero em claro so e enviado no pedido ao provedor e nao e persistido no Conecta.
 
-No painel, `Credenciais presentes` informa somente que as quatro variaveis existem; nao prova que o token tenha os escopos necessarios nem que haja um produto ou evento real de sandbox validado.
+A tela `/conta/assinar` fica fechada ate a configuracao sandbox completa. O pagamento so cria assinatura e entitlement depois que a API Appmax confirma pedido `aprovado` ou `integrado` e valor total igual ao da politica vigente. `autorizado` fica sem acesso e pode ser consultado sem reenviar cobranca. Estados ambíguos viram `review`; a aplicacao falha fechada e nao libera acesso automaticamente.
+
+## Estado e limites atuais
+
+O webhook de assinatura valida callbacks pela API Appmax e atualiza o ledger de pagamentos/entitlements quando a assinatura ja esta ligada a conta. Ainda faltam conciliacao administrativa integral dos estados `review` e dos callbacks de pedido/assinatura criados pelo checkout inicial, ledger de ciclos e conciliacao automatica de estornos/chargebacks, bem como execucao idempotente de pausa/retomada durante isencoes. A automacao desses casos deve permanecer desligada ate haver uma trilha comprovada por eventos e revisao operacional.
+
+A tela administrativa `Credenciais presentes` informa somente que as quatro variaveis do webhook existem; nao prova escopos, instalacao Appmax, produto, `external_id` do sandbox ou evento real validado. Para tokenizacao, tambem e obrigatorio `APPMAX_SANDBOX_EXTERNAL_ID`. O fluxo nao pode ser testado ponta a ponta ate que as credenciais e o identificador dedicados da sandbox estejam configurados e uma homologacao Appmax seja executada.

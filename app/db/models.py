@@ -505,6 +505,34 @@ class CommercialSubscription(Base):
     )
 
 
+class CommercialCheckoutAttempt(Base):
+    """Minimal server-side link from a Conecta account to a pending Appmax order."""
+    __tablename__ = "commercial_checkout_attempts"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    account_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("accounts.id", ondelete="RESTRICT"), nullable=False)
+    professional_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("professional_profiles.id", ondelete="RESTRICT"))
+    provider: Mapped[str] = mapped_column(String(32), nullable=False, default="appmax")
+    idempotency_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    provider_customer_id: Mapped[str | None] = mapped_column(String(96))
+    provider_order_id: Mapped[str | None] = mapped_column(String(96), unique=True)
+    provider_subscription_id: Mapped[str | None] = mapped_column(String(96), unique=True)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="initiating")
+    amount_cents: Mapped[int] = mapped_column(Integer, nullable=False)
+    policy_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+    __table_args__ = (
+        UniqueConstraint("account_id", "idempotency_key", name="uq_checkout_attempt_account_key"),
+        CheckConstraint("provider = 'appmax'", name="ck_checkout_attempt_provider"),
+        CheckConstraint("status IN ('initiating','payment_pending','processing','authorized','active','failed','canceled','review')", name="ck_checkout_attempt_status"),
+        CheckConstraint("amount_cents BETWEEN 100 AND 1000000", name="ck_checkout_attempt_amount"),
+        CheckConstraint("policy_version > 0", name="ck_checkout_attempt_policy_version"),
+        Index("ix_checkout_attempt_account_status", "account_id", "status", "updated_at"),
+    )
+
+
 class CommercialPayment(Base):
     """Minimal payment/adjustment ledger; no raw gateway payload or card data."""
     __tablename__ = "commercial_payments"
