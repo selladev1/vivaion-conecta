@@ -5,6 +5,9 @@ import unicodedata
 PROFESSIONS = {
     "fono": "Fonoaudiologia", "psi": "Psicologia",
     "to": "Terapia ocupacional", "nutri": "Nutri\u00e7\u00e3o", "fisio": "Fisioterapia",
+    "medicina": "Medicina · Psiquiatria", "assistente_social": "Serviço Social",
+    "enfermagem": "Enfermagem em Saúde Mental", "psicopedagogia": "Psicopedagogia",
+    "psicanalise": "Psicanálise", "psicoterapia": "Psicoterapia",
 }
 AUDIENCES = {"crianca": "Crian\u00e7as", "adolescente": "Adolescentes", "adulto": "Adultos", "idoso": "Pessoas idosas"}
 TOPICS = {
@@ -38,7 +41,7 @@ TOPICS = {
  "alimentacao": {"label": "Alimenta\u00e7\u00e3o e nutri\u00e7\u00e3o", "professions": ["nutri", "fono", "to"], "terms": ["alimentacao", "alimentar", "seletividade", "nutricao", "nutricionista", "comida", "comer"]},
  "reabilitacao": {"label": "Movimento e reabilita\u00e7\u00e3o", "professions": ["fisio"], "terms": ["fisioterapia", "fisioterapeuta", "reabilitacao", "mobilidade", "dor nas costas", "equilibrio", "movimento"]},
 }
-PROFESSION_TERMS={"fono":["fonoaudiologia","fonoaudiologo","fonoaudiologa","fono"],"psi":["psicologia","psicologo","psicologa"],"to":["terapeuta ocupacional","terapia ocupacional"],"nutri":["nutricao","nutricionista"],"fisio":["fisioterapia","fisioterapeuta"]}
+PROFESSION_TERMS={"fono":["fonoaudiologia","fonoaudiologo","fonoaudiologa","fono"],"psi":["psicologia","psicologo","psicologa"],"to":["terapeuta ocupacional","terapia ocupacional"],"nutri":["nutricao","nutricionista"],"fisio":["fisioterapia","fisioterapeuta"],"medicina":["psiquiatria","psiquiatra"],"assistente_social":["assistente social","servico social"],"enfermagem":["enfermagem","enfermeiro","enfermeira"],"psicopedagogia":["psicopedagogia","psicopedagogo","psicopedagoga"],"psicanalise":["psicanalise","psicanalista"],"psicoterapia":["psicoterapia","psicoterapeuta"]}
 
 def normalize(text: str) -> str:
     return re.sub(r"\s+", " ", "".join(c for c in unicodedata.normalize("NFKD", text.lower()) if not unicodedata.combining(c))).strip()

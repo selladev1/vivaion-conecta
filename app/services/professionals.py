@@ -18,7 +18,7 @@ from app.db.models import (
 
 
 def submit_profile_version(session: Session, professional_id: uuid.UUID,
-                           content: dict[str, Any]) -> ProfileVersion:
+                           content: dict[str, Any], *, requirements_snapshot: dict[str, Any] | None = None) -> ProfileVersion:
     """Create a pending snapshot; never mutate the currently approved snapshot."""
     profile = session.scalar(
         select(ProfessionalProfile)
@@ -45,6 +45,7 @@ def submit_profile_version(session: Session, professional_id: uuid.UUID,
         professional_id=professional_id,
         version_number=latest + 1,
         content=dict(content),
+        requirements_snapshot=dict(requirements_snapshot or {}),
         status="pending_review",
         submitted_at=datetime.now(timezone.utc),
     )

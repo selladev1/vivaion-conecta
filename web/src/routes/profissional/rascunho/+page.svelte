@@ -5,11 +5,8 @@
   type Draft = { status?: string; version_id: string; profession_code: string; content: { display_name?: string; headline?: string; city?: string; state?: string; about?: string; registry_name?: string; registry_number?: string; registry_state?: string; specialty_registration?: string } };
   type AccessSeal = { nature: string; status: string; access_released_at: string; benefit_months: number };
   type CompletionSeal = { nature: string; status: string; completed_at: string };
-  const professions = [
-    { code: 'fono', label: 'Fonoaudiologia' }, { code: 'psi', label: 'Psicologia' },
-    { code: 'to', label: 'Terapia ocupacional' }, { code: 'nutri', label: 'Nutrição' },
-    { code: 'fisio', label: 'Fisioterapia' }
-  ];
+  type ProfessionRule = { code: string; label: string; classification: string; council_name: string; requires_registration: boolean; required_document_types: string[]; specialty_document_required: boolean; guidance: string };
+  let professions = $state<ProfessionRule[]>([]);
   let profession = $state('fono');
   let displayName = $state('');
   let headline = $state('');
@@ -123,6 +120,12 @@
     try {
       const session = await fetch('/api/v1/auth/me', { credentials: 'same-origin' });
       if (!session.ok) { window.location.replace('/conta?next=/profissional/rascunho'); return; }
+      const catalogResponse = await fetch('/api/v1/public/catalog', { credentials: 'same-origin' });
+      if (catalogResponse.ok) {
+        const catalog = await catalogResponse.json();
+        professions = Array.isArray(catalog.profession_requirements) ? catalog.profession_requirements : [];
+        if (professions.length && !professions.some((item) => item.code === profession)) profession = professions[0].code;
+      }
       const referralResponse = await fetch('/api/v1/referrals/code', {
         method: 'POST', credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json', 'X-Conecta-Request': 'product', 'X-CSRF-Token': csrfToken() },
@@ -280,15 +283,19 @@
     {#if reviewStatus !== 'pending_review'}
     <form onsubmit={save}>
       <label>Nome profissional<input bind:value={displayName} required minlength="2" maxlength="100" autocomplete="name" placeholder="Como deseja aparecer no perfil" /></label>
-      <label>Profissão<select bind:value={profession}>{#each professions as item}<option value={item.code}>{item.label}</option>{/each}</select><small>Alterar a profissão depois poderá exigir nova avaliação.</small></label>
+      <label>Profissão ou área<select bind:value={profession} required>{#each professions as item}<option value={item.code}>{item.label}</option>{/each}</select><small>Alterar a profissão depois poderá exigir nova avaliação.</small></label>
+      {#if professions.find((item) => item.code === profession)}
+        {@const selectedRule = professions.find((item) => item.code === profession)}
+        <div class="hint" role="note">{selectedRule?.guidance} {selectedRule?.requires_registration ? `Registro exigido: ${selectedRule.council_name}.` : 'A área não exige registro em conselho específico nesta configuração.'}</div>
+      {/if}
       <label>Frase de apresentação<input bind:value={headline} required minlength="8" maxlength="160" placeholder="Ex.: Cuidado em linguagem e comunicação" /></label>
       <div class="row"><label>Cidade<input bind:value={city} required minlength="2" maxlength="100" autocomplete="address-level2" /></label><label>Estado (UF)<input bind:value={region} required minlength="2" maxlength="2" autocomplete="address-level1" placeholder="SP" oninput={(event) => region = event.currentTarget.value.toUpperCase()} /></label></div>
       <fieldset class="registry-fields">
         <legend>Registro profissional para conferência</legend>
-        <p class="hint">Informe o conselho e o registro aplicáveis à sua profissão. A equipe Vivaion confere os dados e os documentos; preencher esta área não aprova nem publica o perfil.</p>
-        <div class="row"><label>Conselho ou órgão emissor<input bind:value={registryName} maxlength="80" placeholder="Ex.: conselho profissional" /></label><label>UF do registro<input bind:value={registryState} maxlength="2" placeholder="SP" oninput={(event) => registryState = event.currentTarget.value.toUpperCase()} /></label></div>
+        <p class="hint">Preencha os dados de registro quando forem exigidos para sua área. A equipe Vivaion confere os dados e os documentos; preencher esta área não aprova nem publica o perfil.</p>
+        <div class="row"><label>Conselho ou órgão emissor<input bind:value={registryName} maxlength="80" placeholder="Ex.: CRP, CRM, CREFITO" /></label><label>UF do registro<input bind:value={registryState} maxlength="2" placeholder="SP" oninput={(event) => registryState = event.currentTarget.value.toUpperCase()} /></label></div>
         <label>Número do registro<input bind:value={registryNumber} maxlength="80" autocomplete="off" placeholder="Número como consta no registro" /></label>
-        <label>Qualificação ou título adicional<input bind:value={specialtyRegistration} maxlength="160" placeholder="Ex.: título, RQE ou habilitação, se aplicável" /></label>
+        <label>Qualificação ou título adicional<input bind:value={specialtyRegistration} maxlength="160" placeholder="Ex.: RQE ou título de especialista, quando aplicável" /></label>
       </fieldset>
       <label>Sobre seu trabalho<textarea bind:value={about} required minlength="20" maxlength="1200" rows="6" placeholder="Conte brevemente sua abordagem e as pessoas que atende."></textarea></label>
       <p class="count">{about.length}/1200 caracteres</p>

@@ -20,7 +20,7 @@ from fastapi import BackgroundTasks, FastAPI, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from pathlib import Path
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from sqlalchemy import select, and_, or_, func, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError
@@ -31,7 +31,7 @@ from app.db.session import create_product_engine, create_session_factory
 from app.commercial_access import commercial_entitlement_accessible
 from app.db.models import (
     Account, AccountBillingProfile, AccountContact, AccountCredential, AccountSession, AccountNotification, AccountReferralCode, AuditEvent, BenefitRule, CommercialCheckoutAttempt, CommercialEntitlement, CommercialPayment, CommercialSubscription, CommercialSubscriptionOperation, CommercialSubscriptionPolicy, DashboardAdminRequest, EmailOutbox, EmailVerificationToken, ExternalIdentity, GamificationBadgeEvent, GamificationConfig, GamificationPointEntry, PasswordSetupToken, PasswordResetToken, ReferralAttribution, ServiceReview, ServiceReviewInvitation,
-    ProfessionalDocument, ProfessionalProfile, ProfileVersion, ProviderEvent, StaffMembership,
+    ProfessionalDocument, ProfessionalProfile, ProfessionalRequirement, ProfileVersion, ProviderEvent, StaffMembership,
     StudentAffiliation, StudentCourseCompletion, StudentProductBenefit,
 )
 from app.taxonomy import PROFESSIONS, AUDIENCES, TOPICS
@@ -192,8 +192,9 @@ class ProfessionalDraftInput(StrictModel):
     @field_validator("profession_code")
     @classmethod
     def known_profession(cls, value: str) -> str:
-        if value not in PROFESSIONS:
-            raise ValueError("Unknown profession")
+        value = value.strip().lower()
+        if not re.fullmatch(r"[a-z][a-z0-9_]{1,31}", value):
+            raise ValueError("Invalid profession code")
         return value
 
     @field_validator("display_name", "headline", "city", "state", "about")
@@ -458,6 +459,53 @@ class GamificationLedgerSearchInput(StrictModel):
             raise ValueError("Informe a data com fuso horário")
         return value.astimezone(timezone.utc) if value is not None else None
 
+class ProfessionalRequirementInput(StrictModel):
+    profession_code: str = Field(min_length=2, max_length=32, pattern=r"^[a-z][a-z0-9_]+$")
+    label: str = Field(min_length=2, max_length=100)
+    classification: str
+    council_name: str = Field(max_length=160)
+    requires_registration: bool
+    required_document_types: list[str] = Field(default_factory=list, max_length=4)
+    specialty_document_required: bool = False
+    guidance: str = Field(min_length=8, max_length=1000)
+    source_urls: list[str] = Field(min_length=1, max_length=10)
+
+    @field_validator("classification")
+    @classmethod
+    def validate_classification(cls, value: str) -> str:
+        if value not in {"regulated_profession", "regulated_specialty", "unregulated_activity"}:
+            raise ValueError("Invalid classification")
+        return value
+
+    @field_validator("required_document_types")
+    @classmethod
+    def validate_document_types(cls, values: list[str]) -> list[str]:
+        allowed = {"diploma", "professional_registration", "specialty_certificate", "other"}
+        if len(values) != len(set(values)) or any(value not in allowed for value in values):
+            raise ValueError("Invalid document requirement")
+        return values
+
+    @field_validator("source_urls")
+    @classmethod
+    def validate_sources(cls, values: list[str]) -> list[str]:
+        cleaned = [value.strip() for value in values]
+        if len(cleaned) != len(set(cleaned)) or any(not value.startswith("https://") or len(value) > 500 for value in cleaned):
+            raise ValueError("Use unique HTTPS sources")
+        return cleaned
+
+    @model_validator(mode="after")
+    def consistent_requirements(self):
+        if self.classification in {"regulated_profession", "regulated_specialty"} and not self.requires_registration:
+            raise ValueError("A atividade regulamentada deve exigir registro profissional")
+        if self.requires_registration and (not self.council_name.strip() or "professional_registration" not in self.required_document_types):
+            raise ValueError("Registro obrigatório exige conselho informado e documento de registro")
+        if self.specialty_document_required and "specialty_certificate" not in self.required_document_types:
+            raise ValueError("Comprovante de especialidade precisa constar nos documentos obrigatórios")
+        if self.classification == "regulated_specialty" and not self.specialty_document_required:
+            raise ValueError("Especialidade regulamentada deve exigir comprovante específico")
+        return self
+
+
 class GamificationPublishInput(StrictModel):
     config_id: str
     effective_at: datetime | None = None
@@ -488,8 +536,9 @@ class PublicSearchInput(StrictModel):
     @field_validator("profession")
     @classmethod
     def known_profession_or_empty(cls, value: str) -> str:
-        if value and value not in PROFESSIONS:
-            raise ValueError("Unknown profession")
+        value = value.strip().lower()
+        if value and not re.fullmatch(r"[a-z][a-z0-9_]{1,31}", value):
+            raise ValueError("Invalid profession code")
         return value
 
 
@@ -743,6 +792,40 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
     @app.exception_handler(RequestValidationError)
     async def validation_error(_request, _exc):
         return JSONResponse({"detail": "Confira os campos enviados."}, 422, headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/v1/admin/professional-requirements")
+    def dashboard_admin_professional_requirements(request: Request):
+        identity = verify_dashboard_admin_request(request, "conecta:requirements:read")
+        if identity is None:
+            raise HTTPException(403, "Acesso administrativo assinado pelo Dashboard necessário")
+        with session_factory() as db:
+            require_admin_actor(db, request, identity)
+            rows = db.scalars(select(ProfessionalRequirement).order_by(ProfessionalRequirement.profession_code, ProfessionalRequirement.version.desc()).limit(500)).all()
+            return {"items": [{"profession_code": row.profession_code, "version": row.version, "label": row.label, "classification": row.classification, "requirements": row.requirements, "source_urls": row.source_urls, "active": row.active, "created_by": row.created_by, "created_at": row.created_at.isoformat() if row.created_at else None} for row in rows]}
+
+    @app.post("/api/v1/admin/professional-requirements", status_code=201)
+    def dashboard_admin_set_professional_requirements(data: ProfessionalRequirementInput, request: Request):
+        permission = "conecta:requirements:write"
+        identity = verify_dashboard_admin_request(request, permission)
+        if identity is None:
+            raise HTTPException(403, "Acesso administrativo assinado pelo Dashboard necessário")
+        with session_factory() as db, db.begin():
+            actor, request_id = require_admin_actor(db, request, identity)
+            if request_id:
+                record_dashboard_admin_request(db, (actor, request_id), permission)
+            if db.bind is not None and db.bind.dialect.name == "postgresql":
+                db.execute(select(func.pg_advisory_xact_lock(func.hashtext("conecta-profession-requirement:" + data.profession_code))))
+            prior = db.scalars(select(ProfessionalRequirement).where(ProfessionalRequirement.profession_code == data.profession_code).order_by(ProfessionalRequirement.version.desc()).with_for_update()).all()
+            version = (prior[0].version if prior else 0) + 1
+            for item in prior:
+                if item.active:
+                    item.active = False
+            requirement_data = {"council_name": data.council_name.strip(), "requires_registration": data.requires_registration, "required_document_types": data.required_document_types, "specialty_document_required": data.specialty_document_required, "guidance": data.guidance.strip()}
+            row = ProfessionalRequirement(profession_code=data.profession_code, version=version, label=" ".join(data.label.split()), classification=data.classification, requirements=requirement_data, source_urls=data.source_urls, active=True, created_by=actor)
+            db.add(row)
+            db.add(AuditEvent(actor_account_id=None, action="professional.requirement_version_created", target_type="professional_requirement", target_id=f"{data.profession_code}:v{version}", details={"dashboard_actor_id": actor, "request_id": request_id, "classification": data.classification, "existing_submissions_unchanged": True}))
+            db.flush()
+            return {"profession_code": row.profession_code, "version": row.version, "label": row.label, "active": row.active}
 
     @app.get("/api/v1/admin/dashboard")
     def dashboard_admin_summary(request: Request):
@@ -1398,16 +1481,22 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
         )
         with session_factory() as db:
             rows = db.scalars(stmt.limit(5001)).all()
+            active_rules = db.scalars(select(ProfessionalRequirement).where(ProfessionalRequirement.active.is_(True)).order_by(ProfessionalRequirement.label)).all()
         if len(rows) > 5000:
             raise HTTPException(503, "Catálogo temporariamente indisponível")
         cities = sorted({
             f"{row.get('city', '').strip()} / {row.get('state', '').strip().upper()}"
             for row in rows if isinstance(row, dict) and row.get("city") and row.get("state")
         })
-        return {"professions": PROFESSIONS, "audiences": AUDIENCES, "cities": cities}
+        professions = {item.profession_code: item.label for item in active_rules}
+        return {"professions": professions, "profession_requirements": [{"code": item.profession_code, "label": item.label, "classification": item.classification, "council_name": item.requirements.get("council_name", ""), "requires_registration": bool(item.requirements.get("requires_registration")), "required_document_types": item.requirements.get("required_document_types", []), "specialty_document_required": bool(item.requirements.get("specialty_document_required")), "guidance": item.requirements.get("guidance", "")} for item in active_rules], "audiences": AUDIENCES, "cities": cities}
 
     @app.post("/api/v1/public/search")
     def public_search(data: PublicSearchInput):
+        if data.profession:
+            with session_factory() as db:
+                if db.scalar(select(ProfessionalRequirement.id).where(ProfessionalRequirement.profession_code == data.profession, ProfessionalRequirement.active.is_(True))) is None:
+                    raise HTTPException(422, "Área profissional indisponível")
         now = datetime.now(timezone.utc)
         active_entitlement = select(CommercialEntitlement.id).where(
             CommercialEntitlement.professional_id == ProfessionalProfile.id,
@@ -3071,6 +3160,9 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             session_row, account = result
             if not check_csrf(session_row, csrf_cookie, csrf_header):
                 raise HTTPException(403, "Token CSRF inválido")
+            active_requirement = db.scalar(select(ProfessionalRequirement).where(ProfessionalRequirement.profession_code == data.profession_code, ProfessionalRequirement.active.is_(True)))
+            if active_requirement is None:
+                raise HTTPException(422, "Área profissional indisponível para cadastro")
             try:
                 return save_profile_draft(db, account.id, data.model_dump())
             except LookupError:
@@ -3295,8 +3387,22 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             ).with_for_update()).all()
             if not documents or any(document.scan_status != "clean" for document in documents):
                 raise HTTPException(409, "Envie ao menos um documento verificado antes da avaliação")
+            active_requirement = db.scalar(select(ProfessionalRequirement).where(ProfessionalRequirement.profession_code == profile.profession_code, ProfessionalRequirement.active.is_(True)))
+            if active_requirement is None:
+                raise HTTPException(409, "A área profissional precisa de requisitos válidos antes do envio")
+            requirements = dict(active_requirement.requirements or {})
+            content = dict(draft.content)
+            if requirements.get("requires_registration") and not all(str(content.get(field, "")).strip() for field in ("registry_name", "registry_number", "registry_state")):
+                raise HTTPException(409, "Informe conselho, número e UF do registro profissional")
+            clean_document_types = {document.document_type for document in documents if document.scan_status == "clean"}
+            missing_documents = set(requirements.get("required_document_types", [])) - clean_document_types
+            if missing_documents:
+                raise HTTPException(409, "Envie os documentos obrigatórios para esta área profissional")
+            if requirements.get("specialty_document_required") and (not content.get("specialty_registration", "").strip() or "specialty_certificate" not in clean_document_types):
+                raise HTTPException(409, "Informe a qualificação e envie o documento comprobatório exigido")
+            snapshot = {"profession_code": active_requirement.profession_code, "version": active_requirement.version, "label": active_requirement.label, "classification": active_requirement.classification, "requirements": requirements, "source_urls": active_requirement.source_urls}
             try:
-                version = submit_profile_version(db, profile.id, dict(draft.content))
+                version = submit_profile_version(db, profile.id, content, requirements_snapshot=snapshot)
             except ValueError as exc:
                 raise HTTPException(409, str(exc)) from None
             for document in documents:
@@ -3343,6 +3449,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 results.append({
                     "professional_id": str(profile.id), "version_id": str(version.id),
                     "version_number": version.version_number, "profession_code": profile.profession_code,
+                    "requirements_snapshot": version.requirements_snapshot or {},
                     "submitted_at": version.submitted_at.isoformat() if version.submitted_at else None,
                     "public_profile": {key: content.get(key) for key in (
                         "display_name", "headline", "city", "state", "about",

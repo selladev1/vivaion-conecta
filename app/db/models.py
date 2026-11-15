@@ -262,6 +262,7 @@ class ProfileVersion(Base):
     professional_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("professional_profiles.id", ondelete="CASCADE"), nullable=False)
     version_number: Mapped[int] = mapped_column(Integer, nullable=False)
     content: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    requirements_snapshot: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
     status: Mapped[str] = mapped_column(String(24), nullable=False, default="draft")
     submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
@@ -275,6 +276,29 @@ class ProfileVersion(Base):
         UniqueConstraint("id", "professional_id", name="uq_profile_version_owner"),
         CheckConstraint("version_number > 0", name="ck_profile_version_positive"),
         CheckConstraint("status IN ('draft','pending_review','changes_requested','approved','rejected')", name="ck_profile_version_status"),
+    )
+
+
+class ProfessionalRequirement(Base):
+    """Append-only versions of the professional eligibility guidance catalog."""
+    __tablename__ = "professional_requirements"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    profession_code: Mapped[str] = mapped_column(String(32), nullable=False)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    label: Mapped[str] = mapped_column(String(100), nullable=False)
+    classification: Mapped[str] = mapped_column(String(24), nullable=False)
+    requirements: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    source_urls: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    active: Mapped[bool] = mapped_column(nullable=False, default=True)
+    created_by: Mapped[str] = mapped_column(String(160), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        UniqueConstraint("profession_code", "version", name="uq_professional_requirement_version"),
+        CheckConstraint("version > 0", name="ck_professional_requirement_version"),
+        CheckConstraint("classification IN ('regulated_profession','regulated_specialty','unregulated_activity')", name="ck_professional_requirement_classification"),
+        Index("ix_professional_requirement_current", "profession_code", "active", "version"),
     )
 
 
