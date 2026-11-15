@@ -1146,7 +1146,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     "entitlements_automated": False,
                     "unlinked_events": unlinked_appmax_count,
                 },
-                "note": "Checkout sandbox cria uma tentativa vinculada à conta e só concede acesso após confirmar pagamento e assinatura na Appmax. Estados ambíguos permanecem em revisão; faltam homologação real do checkout, conciliação administrativa completa e automação idempotente de ciclos, estornos e pausa durante isenção.",
+                "note": "O checkout só cria assinatura e acesso após a Appmax confirmar pedido, valor e assinatura. Eventos de estorno e contestação ficam em fila e exigem conciliação humana com MFA e auditoria. A homologação de cobrança real e a automação integral de ciclos e pausa por benefício ainda dependem de credenciais e escopos sandbox.",
             }
 
     @app.post("/api/v1/admin/subscriptions/appmax-events/resolve")
