@@ -43,6 +43,24 @@ class Account(Base):
     __table_args__ = (CheckConstraint("status IN ('pending_verification','active','blocked','closed')", name="ck_accounts_status"),)
 
 
+class AccountBillingProfile(Base):
+    """Private billing contact; government ID remains only as Account HMAC fingerprint."""
+    __tablename__ = "account_billing_profiles"
+
+    account_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("accounts.id", ondelete="CASCADE"), primary_key=True)
+    full_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    phone_e164: Mapped[str] = mapped_column(String(16), nullable=False)
+    consent_version: Mapped[str] = mapped_column(String(40), nullable=False)
+    consented_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+    __table_args__ = (
+        CheckConstraint("length(trim(full_name)) BETWEEN 2 AND 120", name="ck_billing_profile_name"),
+        CheckConstraint("phone_e164 ~ '^[+][1-9][0-9]{7,14}$'", name="ck_billing_profile_phone"),
+    )
+
+
 class AccountCredential(Base):
     __tablename__ = "account_credentials"
 

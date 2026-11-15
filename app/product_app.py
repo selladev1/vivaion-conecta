@@ -29,7 +29,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from app.db.session import create_product_engine, create_session_factory
 from app.commercial_access import commercial_entitlement_accessible
 from app.db.models import (
-    Account, AccountContact, AccountCredential, AccountSession, AccountNotification, AccountReferralCode, AuditEvent, BenefitRule, CommercialEntitlement, CommercialPayment, CommercialSubscription, CommercialSubscriptionPolicy, DashboardAdminRequest, EmailOutbox, EmailVerificationToken, ExternalIdentity, GamificationBadgeEvent, GamificationConfig, GamificationPointEntry, PasswordSetupToken, PasswordResetToken, ReferralAttribution, ServiceReview, ServiceReviewInvitation,
+    Account, AccountBillingProfile, AccountContact, AccountCredential, AccountSession, AccountNotification, AccountReferralCode, AuditEvent, BenefitRule, CommercialEntitlement, CommercialPayment, CommercialSubscription, CommercialSubscriptionPolicy, DashboardAdminRequest, EmailOutbox, EmailVerificationToken, ExternalIdentity, GamificationBadgeEvent, GamificationConfig, GamificationPointEntry, PasswordSetupToken, PasswordResetToken, ReferralAttribution, ServiceReview, ServiceReviewInvitation,
     ProfessionalDocument, ProfessionalProfile, ProfileVersion, ProviderEvent, StaffMembership,
     StudentAffiliation, StudentCourseCompletion, StudentProductBenefit,
 )
@@ -90,6 +90,38 @@ def cpf_fingerprint(digits: str) -> str:
 
 class StudentCpfLinkInput(StrictModel):
     cpf: str = Field(min_length=11, max_length=20)
+
+    @field_validator("cpf")
+    @classmethod
+    def valid_cpf(cls, value: str) -> str:
+        return normalize_valid_cpf(value)
+
+
+class BillingIdentityInput(StrictModel):
+    full_name: str = Field(min_length=2, max_length=120)
+    phone: str = Field(min_length=8, max_length=24)
+    cpf: str = Field(min_length=11, max_length=20)
+    consent: bool
+
+    @field_validator("full_name")
+    @classmethod
+    def normalized_name(cls, value: str) -> str:
+        value = " ".join(value.split())
+        if len(value) < 2:
+            raise ValueError("Nome inválido")
+        return value
+
+    @field_validator("phone")
+    @classmethod
+    def normalized_phone(cls, value: str) -> str:
+        digits = re.sub(r"\D", "", value)
+        if value.strip().startswith("+"):
+            digits = digits
+        elif digits.startswith("0"):
+            digits = digits.lstrip("0")
+        if not 8 <= len(digits) <= 15 or digits.startswith("0"):
+            raise ValueError("Telefone inválido")
+        return "+" + digits
 
     @field_validator("cpf")
     @classmethod
@@ -465,7 +497,7 @@ class ProductRequestGuard(BaseHTTPMiddleware):
         if request.url.path.startswith("/api/v1/"):
             client = request.client.host if request.client else "unknown"
             route = request.url.path.rsplit("/", 1)[-1]
-            limits = {"register": 5, "login": 10, "verify-email": 10, "set-password": 5, "request-reset": 3, "reset-password": 5, "events": 60, "webhook": 120, "draft": 30, "logout": 30, "search": 60, "documents": 8, "submit": 5, "decision": 30, "student-link": 5, "invitations": 20, "service-reviews": 5}
+            limits = {"register": 5, "login": 10, "verify-email": 10, "set-password": 5, "request-reset": 3, "reset-password": 5, "events": 60, "webhook": 120, "draft": 30, "logout": 30, "search": 60, "documents": 8, "submit": 5, "decision": 30, "student-link": 5, "billing-identity": 5, "invitations": 20, "service-reviews": 5}
             if request.method in {"POST", "PUT"} and route in limits and not self.limiter.allow(client, route, limits[route]):
                 return JSONResponse({"detail": "Muitas tentativas. Tente novamente em um minuto."}, 429,
                                     headers={"Retry-After": "60", "Cache-Control": "no-store"})
@@ -1928,6 +1960,71 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             account.status = "active"
             token.consumed_at = now
         return {"ok": True, "message": "Senha definida. Agora entre na sua conta Conecta."}
+
+    @app.get("/api/v1/account/billing-identity")
+    def get_billing_identity(request: Request):
+        raw_session = request.cookies.get("conecta_session", "")
+        with session_factory() as db:
+            result = get_session(db, raw_session) if raw_session else None
+            if result is None:
+                raise HTTPException(401, "Autenticação necessária")
+            _session_row, account = result
+            profile = db.get(AccountBillingProfile, account.id)
+            return {
+                "configured": profile is not None and bool(account.cpf_fingerprint),
+                "full_name": profile.full_name if profile else "",
+                "phone": profile.phone_e164 if profile else "",
+                "cpf_configured": bool(account.cpf_fingerprint),
+                "consent_version": profile.consent_version if profile else None,
+            }
+
+    @app.put("/api/v1/account/billing-identity")
+    def save_billing_identity(data: BillingIdentityInput, request: Request):
+        raw_session = request.cookies.get("conecta_session", "")
+        csrf_cookie = request.cookies.get("conecta_csrf", "")
+        csrf_header = request.headers.get("x-csrf-token", "")
+        if data.consent is not True:
+            raise HTTPException(422, "Confirme o uso dos dados para cobrança")
+        with session_factory() as db, db.begin():
+            result = get_session(db, raw_session) if raw_session else None
+            if result is None:
+                raise HTTPException(401, "Autenticação necessária")
+            session_row, account = result
+            if account.status != "active":
+                raise HTTPException(403, "Confirme seu e-mail antes de cadastrar os dados de cobrança")
+            if not check_csrf(session_row, csrf_cookie, csrf_header):
+                raise HTTPException(403, "Token CSRF inválido")
+            try:
+                fingerprint = cpf_fingerprint(data.cpf)
+            except RuntimeError:
+                raise HTTPException(503, "Cadastro de cobrança temporariamente indisponível") from None
+            collision = db.scalar(select(Account.id).where(
+                Account.cpf_fingerprint == fingerprint, Account.id != account.id,
+            ).with_for_update())
+            if collision is not None:
+                raise HTTPException(409, "Este CPF já está vinculado a outra conta Conecta")
+            if account.cpf_fingerprint and not hmac.compare_digest(account.cpf_fingerprint, fingerprint):
+                raise HTTPException(409, "O CPF não corresponde ao vínculo já protegido desta conta")
+            account.cpf_fingerprint = fingerprint
+            profile = db.get(AccountBillingProfile, account.id)
+            now = datetime.now(timezone.utc)
+            if profile is None:
+                profile = AccountBillingProfile(
+                    account_id=account.id, full_name=data.full_name, phone_e164=data.phone,
+                    consent_version="conecta-billing-identity-v1", consented_at=now,
+                )
+                db.add(profile)
+            else:
+                profile.full_name = data.full_name
+                profile.phone_e164 = data.phone
+                profile.consent_version = "conecta-billing-identity-v1"
+                profile.consented_at = now
+            db.add(AuditEvent(
+                actor_account_id=account.id, action="account.billing_identity_saved",
+                target_type="account_billing_profile", target_id=str(account.id),
+                details={"cpf_storage": "hmac_fingerprint_only", "consent_version": profile.consent_version},
+            ))
+        return {"ok": True, "configured": True, "message": "Dados privados de cobrança salvos; o CPF não foi armazenado em claro."}
 
     @app.post("/api/v1/account/student-link")
     def link_student_identity(data: StudentCpfLinkInput, request: Request):
