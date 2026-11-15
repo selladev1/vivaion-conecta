@@ -3447,9 +3447,12 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             return {"version_id": str(version.id), "version_number": version.version_number, "status": version.status}
 
     @app.get("/api/v1/admin/reviews")
-    def list_pending_reviews(request: Request):
+    def list_pending_reviews(request: Request, page: int = 1):
         identity = verify_dashboard_admin_request(request, "conecta:reviews:read")
+        if page < 1 or page > 10000:
+            raise HTTPException(422, "Página inválida")
         raw_session = request.cookies.get("conecta_session", "")
+        page_size = 50
         with session_factory() as db:
             if identity is None:
                 result = get_session(db, raw_session) if raw_session else None
@@ -3461,12 +3464,15 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 ))
                 if membership is None:
                     raise HTTPException(403, "Acesso de avaliador necessário")
-            rows = db.execute(
+            query = (
                 select(ProfessionalProfile, ProfileVersion)
                 .join(ProfileVersion, ProfileVersion.professional_id == ProfessionalProfile.id)
                 .where(ProfileVersion.status == "pending_review")
-                .order_by(ProfileVersion.submitted_at, ProfileVersion.id)
-                .limit(100)
+            )
+            total = db.scalar(select(func.count()).select_from(query.subquery())) or 0
+            rows = db.execute(
+                query.order_by(ProfileVersion.submitted_at, ProfileVersion.id)
+                .offset((page - 1) * page_size).limit(page_size)
             ).all()
             results = []
             for profile, version in rows:
@@ -3493,13 +3499,18 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                                    "document_type": doc.document_type} for doc in docs],
                     },
                 })
-            return {"items": results, "limit": 100}
+            return {"items": results, "page": page, "page_size": page_size, "total": total, "pages": max(1, (total + page_size - 1) // page_size)}
 
     @app.get("/api/v1/admin/professionals")
-    def list_published_professionals_for_admin(request: Request):
+    def list_published_professionals_for_admin(request: Request, page: int = 1):
         identity = verify_dashboard_admin_request(request, "conecta:reviews:read")
+        if page < 1 or page > 10000:
+            raise HTTPException(422, "Página inválida")
+        page_size = 50
         with session_factory() as db:
             require_admin_actor(db, request, identity)
+            eligible = ProfessionalProfile.professional_status.in_(["approved", "suspended"])
+            total = db.scalar(select(func.count()).select_from(ProfessionalProfile).where(eligible)) or 0
             rows = db.execute(
                 select(ProfessionalProfile, Account.email_normalized, ProfileVersion.content)
                 .join(Account, Account.id == ProfessionalProfile.account_id)
@@ -3507,9 +3518,9 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     ProfileVersion.id == ProfessionalProfile.approved_version_id,
                     ProfileVersion.professional_id == ProfessionalProfile.id,
                 ))
-                .where(ProfessionalProfile.professional_status.in_(["approved", "suspended"]))
+                .where(eligible)
                 .order_by(ProfessionalProfile.updated_at.desc(), ProfessionalProfile.id)
-                .limit(200)
+                .offset((page - 1) * page_size).limit(page_size)
             ).all()
             return {"items": [{
                 "professional_id": str(profile.id),
@@ -3521,7 +3532,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 "professional_status": profile.professional_status,
                 "suspended": bool(profile.suspended),
                 "updated_at": profile.updated_at.isoformat() if profile.updated_at else None,
-            } for profile, email, content in rows], "limit": 200}
+            } for profile, email, content in rows], "page": page, "page_size": page_size, "total": total, "pages": max(1, (total + page_size - 1) // page_size)}
 
     @app.post("/api/v1/admin/professionals/suspension")
     def set_professional_suspension(data: ProfessionalSuspensionInput, request: Request):
