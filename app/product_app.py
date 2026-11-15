@@ -1199,6 +1199,14 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             require_admin_actor(db, request, identity)
             counts = db.execute(select(ProviderEvent.processing_status, func.count()).group_by(ProviderEvent.processing_status)).all()
             rows = db.scalars(select(ProviderEvent).order_by(ProviderEvent.received_at.desc()).limit(100)).all()
+            event_type = ProviderEvent.normalized_data["event_type"].as_string()
+            student_event_counts = db.execute(
+                select(event_type, ProviderEvent.processing_status, func.count())
+                .where(ProviderEvent.provider == "vivaion_student")
+                .group_by(event_type, ProviderEvent.processing_status)
+                .order_by(event_type, ProviderEvent.processing_status)
+            ).all()
+            course_completion_count = int(db.scalar(select(func.count()).select_from(StudentCourseCompletion)) or 0)
             active_student_links = int(db.scalar(select(func.count()).select_from(StudentAffiliation).where(
                 StudentAffiliation.status == "active",
             )) or 0)
@@ -1231,6 +1239,8 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             latest = rows[0] if rows else None
             return {
                 "totals": {str(status): int(count) for status, count in counts},
+                "student_event_counts": [{"event_type": str(kind or "unknown"), "status": str(status), "count": int(count)} for kind, status, count in student_event_counts],
+                "student_course_completion_count": course_completion_count,
                 "billing_integration": {
                     "provider": "appmax",
                     "receiver_configured": appmax_receiver_configured,
