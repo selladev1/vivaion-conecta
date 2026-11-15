@@ -948,6 +948,11 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             email_outbox_dead = db.scalar(select(func.count()).select_from(EmailOutbox).where(
                 EmailOutbox.status == "dead",
             )) or 0
+            email_outbox_recent = db.execute(select(
+                EmailOutbox.template, EmailOutbox.status, EmailOutbox.attempt_count,
+                EmailOutbox.last_error_code, EmailOutbox.created_at,
+                EmailOutbox.next_attempt_at, EmailOutbox.sent_at,
+            ).order_by(EmailOutbox.created_at.desc()).limit(20)).all()
             provider_events = db.execute(select(ProviderEvent.processing_status, func.count()).group_by(ProviderEvent.processing_status)).all()
             return {
                 "environment": env,
@@ -962,6 +967,13 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 "subscription_operations_attention": int(subscription_operations_attention),
                 "email_outbox_pending": int(email_outbox_pending),
                 "email_outbox_dead": int(email_outbox_dead),
+                "email_outbox_recent": [{
+                    "template": row.template, "status": row.status,
+                    "attempt_count": int(row.attempt_count), "last_error_code": row.last_error_code,
+                    "created_at": row.created_at.isoformat() if row.created_at else None,
+                    "next_attempt_at": row.next_attempt_at.isoformat() if row.next_attempt_at else None,
+                    "sent_at": row.sent_at.isoformat() if row.sent_at else None,
+                } for row in email_outbox_recent],
                 "provider_events": {str(status): int(count) for status, count in provider_events},
             }
 
