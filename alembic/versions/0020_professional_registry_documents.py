@@ -1,7 +1,7 @@
 """Add professional registration metadata and document categories."""
 from alembic import op
 
-revision = "0020_professional_registry_documents"
+revision = "0020_professional_docs"
 down_revision = "0019_checkout_attempts"
 branch_labels = None
 depends_on = None
