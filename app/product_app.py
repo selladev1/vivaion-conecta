@@ -819,6 +819,17 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             subscription_counts = db.execute(select(
                 CommercialSubscription.status, func.count()
             ).group_by(CommercialSubscription.status)).all()
+            unlinked_condition = and_(
+                ProviderEvent.provider == "appmax",
+                ProviderEvent.processing_status == "received",
+                ProviderEvent.normalized_data["reason"].as_string() == "subscription_not_linked_to_account",
+            )
+            unlinked_appmax_count = int(db.scalar(select(func.count()).select_from(ProviderEvent).where(
+                unlinked_condition,
+            )) or 0)
+            unlinked_appmax_rows = db.scalars(select(ProviderEvent).where(
+                unlinked_condition,
+            ).order_by(ProviderEvent.received_at.desc()).limit(100)).all()
             active_policy = next((row for row in policies if row.active), None)
             return {
                 "policy": ({
@@ -855,6 +866,14 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     "canceled_at": row.canceled_at.isoformat() if row.canceled_at else None,
                     "updated_at": row.updated_at.isoformat() if row.updated_at else None,
                 } for row, email in subscription_rows],
+                "unlinked_appmax_events": [{
+                    "event_id": row.provider_event_id,
+                    "subscription_id": (row.normalized_data or {}).get("subscription_id"),
+                    "order_id": (row.normalized_data or {}).get("order_id"),
+                    "event": (row.normalized_data or {}).get("event"),
+                    "received_at": row.received_at.isoformat() if row.received_at else None,
+                } for row in unlinked_appmax_rows],
+                "unlinked_appmax_count": unlinked_appmax_count,
                 "payments": [{
                     "id": str(row.id),
                     "account_email_masked": (email[:1] + "***@" + email.split("@", 1)[1]) if "@" in email else "***",
@@ -875,10 +894,16 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                         "APPMAX_SANDBOX_CLIENT_ID", "APPMAX_SANDBOX_CLIENT_SECRET",
                         "APPMAX_SANDBOX_SITE_ID", "APPMAX_SANDBOX_APP_ID",
                     )),
-                    "status": "awaiting_sandbox_credentials",
+                    "status": "awaiting_sandbox_credentials" if not all(os.getenv(key, "").strip() for key in (
+                        "APPMAX_SANDBOX_CLIENT_ID", "APPMAX_SANDBOX_CLIENT_SECRET",
+                        "APPMAX_SANDBOX_SITE_ID", "APPMAX_SANDBOX_APP_ID",
+                    )) else "checkout_and_account_link_pending",
+                    "verified_webhook_ledger": True,
+                    "checkout_ready": False,
                     "entitlements_automated": False,
+                    "unlinked_events": unlinked_appmax_count,
                 },
-                "note": "A política fica versionada. A Appmax HML ainda precisa de credenciais sandbox, catálogo, ledger e validação ponta a ponta.",
+                "note": "Eventos de cobrança com assinatura já vinculada atualizam o ledger e a concessão após verificação na Appmax. Checkout e vínculo inicial da assinatura à conta ainda não foram implementados; eventos sem vínculo permanecem em revisão e não concedem acesso.",
             }
 
     @app.post("/api/v1/admin/subscriptions/policy", status_code=201)
@@ -1001,8 +1026,10 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     "provider": "appmax",
                     "receiver_configured": appmax_receiver_configured,
                     "events_received": appmax_events,
+                    "verified_webhook_ledger": True,
+                    "checkout_ready": False,
                     "entitlements_automated": False,
-                    "status": "awaiting_provider_configuration" if not appmax_receiver_configured else "upstream_verification_ready_billing_disabled",
+                    "status": "awaiting_provider_configuration" if not appmax_receiver_configured else "checkout_and_account_link_pending",
                 },
                 "integration": {
                     "provider": "vivaion_student",
