@@ -12,8 +12,8 @@
 
 ### Estado operacional do produto Conecta — 15/11/2026
 
-- Produto HML release `ab32747`; API FastAPI e frontend SvelteKit ativos. Banco PostgreSQL isolado `vivaion_conecta_hml`, migration `0020_professional_docs`; a role de runtime não acessa `unyomdb`.
-- A área administrativa HML está em `/admin-dashboard/`, com BFF separado e acesso autenticado pela plataforma. Release atual `a7e7d28`; tem abas para revisão profissional e de atendimento, perfis publicados, benefícios, assinaturas, selos/pontos, integrações e auditoria.
+- Produto HML release `fa6cbbb`; API FastAPI e frontend SvelteKit ativos. Banco PostgreSQL isolado `vivaion_conecta_hml`, migration `0021_subscription_ops`; a role de runtime não acessa `unyomdb`.
+- A área administrativa HML está em `/admin-dashboard/`, com BFF separado e acesso autenticado pela plataforma. Release atual `37af418`; tem abas para revisão profissional e de atendimento, perfis publicados, benefícios, assinaturas, selos/pontos, integrações e auditoria. A aba comercial também expõe fila de pausa/retomada de assinatura por benefício Student.
 - Perfil profissional agora aceita dados informados de conselho/registro e qualificação. O candidato classifica cada upload como diploma, registro profissional, título/habilitação ou outro. A equipe vê esses dados na fila privada; isso não faz validação automática nem aparece no perfil público.
 - Documentos permanecem privados, limitados a 8 MB e em quarentena até a verificação do ClamAV. SMTP dedicado, outbox de e-mail e timer de avisos estão ativos no HML.
 - Student HML está ativo em stack Docker isolado. Configuração HML do worker e segredo estão presentes; o Conecta registrou 5 eventos `vivaion_student` processados e 1 ignorado. Eventos agregados: 1 opt-in, 2 concessões e 2 revogações processadas; 1 concessão foi ignorada. Isso comprova integração HML, não autorização para sincronizar a produção Student.
@@ -45,7 +45,7 @@ uma amostra apos carga, nao pico nem compromisso de consumo. Nao extrapolar para
 
 ## Lacunas que ainda impedem o aceite completo
 
-- Concluir checkout Appmax sandbox com credenciais válidas, pedido pago de teste, criação de assinatura e reconciliação do webhook; automatizar pausa/retomada durante benefício Student.
+- Concluir checkout Appmax sandbox com credenciais válidas, pedido pago de teste, criação de assinatura e reconciliação do webhook; homologar pausa/retomada durante benefício Student no Appmax sandbox; a rotina está instalada e desativada até credenciais/escopos e confirmação dos casos de extensão, estorno e expiração.
 - Validar o evento de conclusão acadêmica no stack Student HML; até aqui foram confirmados opt-in, concessão e revogação.
 - Tornar o catálogo regulatório específico por profissão: conselho/UF, registro, título adicional, documentos exigidos e fonte oficial de validação. Os campos atuais apenas capturam informação para conferência humana.
 - Confirmar acesso da equipe avaliadora, procedimento operacional de decisões e retenção documental; revisar política jurídica/privacidade e recuperação de backup.

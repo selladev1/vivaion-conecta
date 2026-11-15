@@ -2,7 +2,7 @@
 
 ## Ambientes e dados
 
-A plataforma de produção e o Conecta HML são separados. Produto HML está na release `ab32747`, banco `vivaion_conecta_hml`, migration `0020_professional_docs`. A role de runtime permanece sem acesso a `unyomdb`. Administração HML está na release `a7e7d28` em `/admin-dashboard/`, com BFF separado. O processo `plataformaVivaion` foi conferido online, com zero reinícios.
+A plataforma de produção e o Conecta HML são separados. Produto HML está na release `fa6cbbb`, banco `vivaion_conecta_hml`, migration `0021_subscription_ops`. A role de runtime permanece sem acesso a `unyomdb`. Administração HML está na release `37af418` em `/admin-dashboard/`, com BFF separado e fila administrativa de sincronização de assinaturas. O processo `plataformaVivaion` foi conferido online, com zero reinícios.
 
 Student HML está em stack Docker, tenant e banco sintéticos dedicados; worker habilitado somente nesse stack. Student e Dashboard de produção não foram alterados nem receberam flag de sincronização.
 
@@ -20,10 +20,10 @@ A origem Student envia eventos mínimos assinados e deduplicáveis. Em HML, o wo
 
 Checkout Appmax mensal de R$ 9,90 está implementado para sandbox, com tokenização do cartão no browser, tentativa vinculada à conta e reconciliação fail-closed. Faltam credenciais/identificadores sandbox; sem homologação não ativar cobrança real.
 
-Carência comercial definida: 60 dias. Pausa/retomada da assinatura na Appmax durante os períodos gratuitos Student permanece por implementar. Eventos de chargeback, estorno e pedido ambíguo não devem conceder acesso.
+Carência comercial definida: 60 dias. A fila transacional e o timer de pausa/retomada durante os períodos gratuitos Student estão instalados. A chamada ao provedor está desativada até receber credenciais e escopos sandbox e homologar a pausa, extensão, retomada e falhas. Eventos de chargeback, estorno e pedido ambíguo não devem conceder acesso.
 
 ## Evidência atual e limites
 
-Em 15/11/2026: serviços HML de produto e painel ativos; rotas HTTPS locais `/`, `/profissional/rascunho`, `/admin-dashboard/` e `/admin-dashboard/conecta` retornaram 200; health do BFF respondeu `ok`; sem sessão, APIs protegidas recusam acesso. Migração 0020 aplicada. Não foram feitos testes com cartão real nem ativação comercial.
+Em 15/11/2026: serviços HML de produto e painel ativos; rotas HTTPS locais `/`, `/profissional/rascunho`, `/admin-dashboard/` e `/admin-dashboard/conecta` retornaram 200; health do BFF respondeu `ok`; sem sessão, APIs protegidas recusam acesso. Migração 0021 aplicada. Não foram feitos testes com cartão real nem ativação comercial.
 
-Antes de produção: concluir checkout sandbox, pausa/retomada, conclusão Student, matriz oficial de conselhos/documentos, revisão de privacidade e retenção, restauração de backups, monitoramento, suporte e piloto aprovado.
+Antes de produção: concluir checkout sandbox, homologar a pausa/retomada já instalada, validar conclusão Student, matriz oficial de conselhos/documentos, revisão de privacidade e retenção, restauração de backups, monitoramento, suporte e piloto aprovado.
