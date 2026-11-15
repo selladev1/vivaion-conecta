@@ -965,7 +965,11 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
 
 
     @app.get("/api/v1/admin/subscriptions")
-    def dashboard_admin_subscriptions(request: Request):
+    def dashboard_admin_subscriptions(request: Request, subscription_page: int = 1,
+                                      payment_page: int = 1, event_page: int = 1,
+                                      page_size: int = 50):
+        if min(subscription_page, payment_page, event_page, page_size) < 1 or page_size > 100:
+            raise HTTPException(422, "Parâmetros de paginação inválidos")
         identity = verify_dashboard_admin_request(request, "conecta:subscriptions:read")
         with session_factory() as db:
             require_admin_actor(db, request, identity)
@@ -974,16 +978,20 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             entitlement_counts = db.execute(select(
                 CommercialEntitlement.status, func.count()
             ).group_by(CommercialEntitlement.status)).all()
+            subscription_total = int(db.scalar(select(func.count()).select_from(CommercialSubscription)) or 0)
             subscription_rows = db.execute(
                 select(CommercialSubscription, Account.email_normalized)
                 .join(Account, Account.id == CommercialSubscription.account_id)
-                .order_by(CommercialSubscription.updated_at.desc()).limit(100)
+                .order_by(CommercialSubscription.updated_at.desc())
+                .limit(page_size).offset((subscription_page - 1) * page_size)
             ).all()
+            payment_total = int(db.scalar(select(func.count()).select_from(CommercialPayment)) or 0)
             payment_rows = db.execute(
                 select(CommercialPayment, CommercialSubscription.provider_subscription_id, Account.email_normalized)
                 .join(CommercialSubscription, CommercialSubscription.id == CommercialPayment.subscription_id)
                 .join(Account, Account.id == CommercialSubscription.account_id)
-                .order_by(CommercialPayment.created_at.desc()).limit(100)
+                .order_by(CommercialPayment.created_at.desc())
+                .limit(page_size).offset((payment_page - 1) * page_size)
             ).all()
             subscription_counts = db.execute(select(
                 CommercialSubscription.status, func.count()
@@ -997,7 +1005,8 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             )) or 0)
             unlinked_appmax_rows = db.scalars(select(ProviderEvent).where(
                 appmax_attention_condition,
-            ).order_by(ProviderEvent.received_at.desc()).limit(100)).all()
+            ).order_by(ProviderEvent.received_at.desc())
+                .limit(page_size).offset((event_page - 1) * page_size)).all()
             checkout_attention = db.execute(
                 select(CommercialCheckoutAttempt, Account.email_normalized)
                 .join(Account, Account.id == CommercialCheckoutAttempt.account_id)
@@ -1085,6 +1094,18 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     "received_at": row.received_at.isoformat() if row.received_at else None,
                 } for row in unlinked_appmax_rows],
                 "unlinked_appmax_count": unlinked_appmax_count,
+                "appmax_events_pagination": {
+                    "page": event_page, "page_size": page_size, "total": unlinked_appmax_count,
+                    "pages": max(1, (unlinked_appmax_count + page_size - 1) // page_size),
+                },
+                "subscriptions_pagination": {
+                    "page": subscription_page, "page_size": page_size, "total": subscription_total,
+                    "pages": max(1, (subscription_total + page_size - 1) // page_size),
+                },
+                "payments_pagination": {
+                    "page": payment_page, "page_size": page_size, "total": payment_total,
+                    "pages": max(1, (payment_total + page_size - 1) // page_size),
+                },
                 "checkout_attention_count": checkout_attention_count,
                 "checkout_attention": [{
                     "attempt_id": str(row.id),
@@ -1109,7 +1130,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     "paid_at": row.paid_at.isoformat() if row.paid_at else None,
                     "created_at": row.created_at.isoformat() if row.created_at else None,
                 } for row, provider_subscription_id, email in payment_rows],
-                "ledger_limit": 100,
+                "ledger_limit": page_size,
                 "billing_provider": {
                     "provider": "appmax",
                     "configured": appmax_webhook_configured,
