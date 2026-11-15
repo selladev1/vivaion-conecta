@@ -116,6 +116,44 @@ async def verify_appmax_event(event: dict[str, Any], subscription_id: str,
         raise AppmaxVerificationError("Appmax API verification failed") from exc
 
 
+async def verify_appmax_order_event(event: dict[str, Any], order_id: str) -> dict[str, str | int | None]:
+    """Authenticate order callbacks and fetch canonical order state for review."""
+    client_id = os.getenv("APPMAX_SANDBOX_CLIENT_ID", "").strip()
+    client_secret = os.getenv("APPMAX_SANDBOX_CLIENT_SECRET", "").strip()
+    site_id = os.getenv("APPMAX_SANDBOX_SITE_ID", "").strip()
+    app_id = os.getenv("APPMAX_SANDBOX_APP_ID", "").strip()
+    if not all((client_id, client_secret, site_id, app_id)):
+        raise AppmaxConfigurationError("Appmax sandbox settings are incomplete")
+    if event.get("site_id") != site_id or event.get("app_id") != app_id:
+        raise AppmaxVerificationError("Appmax webhook tenant mismatch")
+    if not order_id.isdigit() or len(order_id) > 32:
+        raise AppmaxVerificationError("Invalid Appmax order identifier")
+    try:
+        async with httpx.AsyncClient(timeout=_TIMEOUT, trust_env=False, follow_redirects=False) as client:
+            token_response = await client.post(AUTH_URL, data={
+                "grant_type": "client_credentials", "client_id": client_id,
+                "client_secret": client_secret,
+            }, headers={"Accept": "application/json"})
+            token_response.raise_for_status()
+            token = token_response.json().get("access_token")
+            if not isinstance(token, str) or not token:
+                raise AppmaxVerificationError("Appmax returned no access token")
+            response = await client.get(f"{API_URL}/v1/orders/{order_id}", headers={
+                "Authorization": f"Bearer {token}", "Accept": "application/json",
+            })
+            response.raise_for_status()
+            envelope = response.json()
+            order = envelope.get("data", {}).get("order") if isinstance(envelope, dict) else None
+            if not isinstance(order, dict) or str(order.get("id")) != order_id:
+                raise AppmaxVerificationError("Appmax order identity mismatch")
+            total_paid = order.get("total_paid")
+            amount_cents = total_paid if isinstance(total_paid, int) and total_paid >= 0 else None
+            return {"order_status": str(order.get("status", "")).strip().lower(),
+                    "order_amount_cents": amount_cents}
+    except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+        raise AppmaxVerificationError("Appmax order verification failed") from exc
+
+
 class AppmaxCheckoutError(RuntimeError):
     pass
 

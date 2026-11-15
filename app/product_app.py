@@ -974,16 +974,15 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             subscription_counts = db.execute(select(
                 CommercialSubscription.status, func.count()
             ).group_by(CommercialSubscription.status)).all()
-            unlinked_condition = and_(
+            appmax_attention_condition = and_(
                 ProviderEvent.provider == "appmax",
                 ProviderEvent.processing_status == "received",
-                ProviderEvent.normalized_data["reason"].as_string() == "subscription_not_linked_to_account",
             )
             unlinked_appmax_count = int(db.scalar(select(func.count()).select_from(ProviderEvent).where(
-                unlinked_condition,
+                appmax_attention_condition,
             )) or 0)
             unlinked_appmax_rows = db.scalars(select(ProviderEvent).where(
-                unlinked_condition,
+                appmax_attention_condition,
             ).order_by(ProviderEvent.received_at.desc()).limit(100)).all()
             checkout_attention = db.execute(
                 select(CommercialCheckoutAttempt, Account.email_normalized)
@@ -1066,6 +1065,9 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     "subscription_id": (row.normalized_data or {}).get("subscription_id"),
                     "order_id": (row.normalized_data or {}).get("order_id"),
                     "event": (row.normalized_data or {}).get("event"),
+                    "event_type": (row.normalized_data or {}).get("event_type", "subscription"),
+                    "reason": (row.normalized_data or {}).get("reason"),
+                    "verified_status": (row.normalized_data or {}).get("verified_order_status", (row.normalized_data or {}).get("verified_status")),
                     "received_at": row.received_at.isoformat() if row.received_at else None,
                 } for row in unlinked_appmax_rows],
                 "unlinked_appmax_count": unlinked_appmax_count,
@@ -1227,7 +1229,6 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             unlinked_appmax_count = int(db.scalar(select(func.count()).select_from(ProviderEvent).where(
                 ProviderEvent.provider == "appmax",
                 ProviderEvent.processing_status == "received",
-                ProviderEvent.normalized_data["reason"].as_string() == "subscription_not_linked_to_account",
             )) or 0)
             appmax_receiver_configured = all(os.getenv(key, "").strip() for key in (
                 "APPMAX_SANDBOX_CLIENT_ID", "APPMAX_SANDBOX_CLIENT_SECRET",
@@ -1630,9 +1631,10 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
 
     @app.post("/api/v1/integrations/appmax/webhook", status_code=202)
     async def receive_appmax_webhook(request: Request):
-        # Appmax webhooks are unsigned. Never grant access from their body alone:
-        # the API adapter verifies the live subscription/order through sandbox API.
-        from app.services.appmax_api import AppmaxConfigurationError, AppmaxVerificationError, verify_appmax_event
+        # Appmax webhooks are unsigned. Never grant or revoke access from their body alone:
+        # callbacks are checked against the authenticated sandbox API first.
+        from app.services.appmax_api import (AppmaxConfigurationError, AppmaxVerificationError,
+            verify_appmax_event, verify_appmax_order_event)
         try:
             event = json.loads(await request.body())
         except (ValueError, TypeError, json.JSONDecodeError, UnicodeDecodeError):
@@ -1646,6 +1648,45 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             "subscription_created", "subscription_cancelation", "subscription_paused",
             "subscription_resumed", "subscription_charge_success", "subscription_charge_failed",
         }
+        supported_order_events = {
+            "order_refund", "order_partial_refund", "order_chargeback_in_treatment",
+            "order_chargeback_gain", "order_paid", "order_approved",
+        }
+        if event_type == "order" and event_name in supported_order_events:
+            try:
+                order_id = str(int(data.get("order_id", 0)))
+                if int(order_id) <= 0 or len(order_id) > 32:
+                    raise ValueError
+            except (ValueError, TypeError, OverflowError):
+                raise HTTPException(422, "Identificador do pedido inválido") from None
+            raw_body = await request.body()
+            digest = hashlib.sha256(raw_body).hexdigest()
+            event_id = hashlib.sha256(f"{event_name}:{order_id}:{digest}".encode("utf-8")).hexdigest()
+            try:
+                verification = await verify_appmax_order_event(event, order_id)
+            except AppmaxConfigurationError:
+                raise HTTPException(503, "Integração Appmax HML não configurada") from None
+            except AppmaxVerificationError:
+                raise HTTPException(503, "Não foi possível confirmar o pedido na Appmax") from None
+            with session_factory() as db, db.begin():
+                if db.bind is not None and db.bind.dialect.name == "postgresql":
+                    db.execute(select(func.pg_advisory_xact_lock(func.hashtext(f"appmax:{event_id}"))))
+                stored = db.scalar(select(ProviderEvent).where(
+                    ProviderEvent.provider == "appmax", ProviderEvent.provider_event_id == event_id,
+                ).with_for_update())
+                if stored is not None:
+                    return {"accepted": True, "outcome": "duplicate"}
+                db.add(ProviderEvent(
+                    id=uuid.uuid4(), provider="appmax", provider_event_id=event_id,
+                    payload_sha256=digest, processing_status="received",
+                    normalized_data={
+                        "event": event_name, "event_type": "order", "order_id": order_id,
+                        "verified_order_status": verification.get("order_status"),
+                        "verified_amount_cents": verification.get("order_amount_cents"),
+                        "upstream_verified": True, "reason": "order_event_requires_reconciliation",
+                    },
+                ))
+                return {"accepted": True, "outcome": "verified_order_queued_for_reconciliation"}
         if event_type != "subscription" or event_name not in supported_events:
             return {"accepted": True, "outcome": "unsupported_event_ignored"}
         try:
