@@ -437,11 +437,12 @@ class ProductRequestGuard(BaseHTTPMiddleware):
         if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
             signed_student_event = request.method == "POST" and request.url.path == "/api/v1/integrations/vivaion/events"
             signed_eduzz_event = request.method == "POST" and request.url.path == "/api/v1/integrations/eduzz/webhook"
+            appmax_event = request.method == "POST" and request.url.path == "/api/v1/integrations/appmax/webhook"
             signed_dashboard_admin = request.url.path.startswith("/api/v1/admin/") and bool(request.headers.get("x-conecta-dashboard-signature"))
             document_upload = request.method == "POST" and request.url.path == "/api/v1/professionals/documents"
-            if not signed_student_event and not signed_eduzz_event and not signed_dashboard_admin and request.headers.get("origin") not in self.origins:
+            if not signed_student_event and not signed_eduzz_event and not appmax_event and not signed_dashboard_admin and request.headers.get("origin") not in self.origins:
                 return JSONResponse({"detail": "Origem não autorizada"}, 403, headers={"Cache-Control": "no-store"})
-            if not signed_student_event and not signed_eduzz_event and not signed_dashboard_admin and request.headers.get("x-conecta-request") != "product":
+            if not signed_student_event and not signed_eduzz_event and not appmax_event and not signed_dashboard_admin and request.headers.get("x-conecta-request") != "product":
                 return JSONResponse({"detail": "Cabeçalho de requisição ausente"}, 403)
             content_type = request.headers.get("content-type", "").split(";")[0].strip().lower()
             if document_upload:
@@ -451,7 +452,7 @@ class ProductRequestGuard(BaseHTTPMiddleware):
             else:
                 if content_type != "application/json":
                     return JSONResponse({"detail": "Use application/json"}, 415)
-                max_body_size = 65536 if signed_eduzz_event else 16384
+                max_body_size = 65536 if signed_eduzz_event or appmax_event else 16384
             size = 0
             chunks = []
             async for chunk in request.stream():
@@ -791,8 +792,16 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     "created_at": row.created_at.isoformat() if row.created_at else None,
                 } for row in policies],
                 "commercial_entitlements": {str(status): int(count) for status, count in entitlement_counts},
-                "billing_provider": {"configured": False, "status": "not_connected"},
-                "note": "A política fica versionada. Ativar cobrança depende da integração e validação do provedor de pagamentos.",
+                "billing_provider": {
+                    "provider": "appmax",
+                    "configured": all(os.getenv(key, "").strip() for key in (
+                        "APPMAX_SANDBOX_CLIENT_ID", "APPMAX_SANDBOX_CLIENT_SECRET",
+                        "APPMAX_SANDBOX_SITE_ID", "APPMAX_SANDBOX_APP_ID",
+                    )),
+                    "status": "awaiting_sandbox_credentials",
+                    "entitlements_automated": False,
+                },
+                "note": "A política fica versionada. A Appmax HML ainda precisa de credenciais sandbox, catálogo, ledger e validação ponta a ponta.",
             }
 
     @app.post("/api/v1/admin/subscriptions/policy", status_code=201)
@@ -896,10 +905,13 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 len(os.getenv("VIVAION_WEBHOOK_SECRET", "")) >= 32
                 and bool(os.getenv("VIVAION_STUDENT_ISSUER", "https://student.vivaion.com.br").strip())
             )
-            eduzz_events = int(db.scalar(select(func.count()).select_from(ProviderEvent).where(
-                ProviderEvent.provider == "eduzz",
+            appmax_events = int(db.scalar(select(func.count()).select_from(ProviderEvent).where(
+                ProviderEvent.provider == "appmax",
             )) or 0)
-            eduzz_receiver_configured = len(os.getenv("CONECTA_EDUZZ_WEBHOOK_SECRET", "")) >= 32
+            appmax_receiver_configured = all(os.getenv(key, "").strip() for key in (
+                "APPMAX_SANDBOX_CLIENT_ID", "APPMAX_SANDBOX_CLIENT_SECRET",
+                "APPMAX_SANDBOX_SITE_ID", "APPMAX_SANDBOX_APP_ID",
+            ))
             integration_status = (
                 "not_configured" if not receiver_configured
                 else "opt_in_event_seen" if processed_opt_ins > 0
@@ -909,11 +921,11 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             return {
                 "totals": {str(status): int(count) for status, count in counts},
                 "billing_integration": {
-                    "provider": "eduzz",
-                    "receiver_configured": eduzz_receiver_configured,
-                    "events_received": eduzz_events,
+                    "provider": "appmax",
+                    "receiver_configured": appmax_receiver_configured,
+                    "events_received": appmax_events,
                     "entitlements_automated": False,
-                    "status": "awaiting_provider_configuration" if not eduzz_receiver_configured else "receiver_ready_processing_disabled",
+                    "status": "awaiting_provider_configuration" if not appmax_receiver_configured else "upstream_verification_ready_billing_disabled",
                 },
                 "integration": {
                     "provider": "vivaion_student",
@@ -1273,6 +1285,75 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             profiles, query=data.query, profession=data.profession,
             city=data.city, page=data.page, page_size=data.page_size,
         )
+
+    @app.post("/api/v1/integrations/appmax/webhook", status_code=202)
+    async def receive_appmax_webhook(request: Request):
+        # Appmax webhooks are unsigned. Never grant access from their body alone:
+        # the API adapter verifies the live subscription/order through sandbox API.
+        from app.services.appmax_api import AppmaxConfigurationError, AppmaxVerificationError, verify_appmax_event
+        try:
+            event = json.loads(await request.body())
+        except (ValueError, TypeError, json.JSONDecodeError, UnicodeDecodeError):
+            raise HTTPException(422, "Evento inválido") from None
+        if not isinstance(event, dict) or not isinstance(event.get("data"), dict):
+            raise HTTPException(422, "Evento inválido")
+        event_name = event.get("event")
+        event_type = event.get("event_type")
+        data = event["data"]
+        supported_events = {
+            "subscription_created", "subscription_cancelation", "subscription_paused",
+            "subscription_resumed", "subscription_charge_success", "subscription_charge_failed",
+        }
+        if event_type != "subscription" or event_name not in supported_events:
+            return {"accepted": True, "outcome": "unsupported_event_ignored"}
+        try:
+            subscription_id = str(int(data.get("subscription_id", 0)))
+            if int(subscription_id) <= 0 or len(subscription_id) > 32:
+                raise ValueError
+            order_raw = data.get("order_id")
+            order_id = str(int(order_raw)) if order_raw is not None else ""
+            if order_id and (int(order_id) <= 0 or len(order_id) > 32):
+                raise ValueError
+        except (ValueError, TypeError, OverflowError):
+            raise HTTPException(422, "Identificador de assinatura inválido") from None
+        raw_body = await request.body()
+        digest = hashlib.sha256(raw_body).hexdigest()
+        idempotency_material = f"{event_name}:{subscription_id}:{order_id}:{digest}"
+        event_id = hashlib.sha256(idempotency_material.encode("utf-8")).hexdigest()
+        try:
+            verification = await verify_appmax_event(event, subscription_id, order_id)
+        except AppmaxConfigurationError:
+            raise HTTPException(503, "Integração Appmax HML não configurada") from None
+        except AppmaxVerificationError:
+            # Fail closed while returning a retryable status; do not record a
+            # state that has not been confirmed by Appmax's authenticated API.
+            raise HTTPException(503, "Não foi possível confirmar o evento Appmax") from None
+
+        with session_factory() as db, db.begin():
+            if db.bind is not None and db.bind.dialect.name == "postgresql":
+                db.execute(select(func.pg_advisory_xact_lock(func.hashtext(f"appmax:{event_id}"))))
+            stored = db.scalar(select(ProviderEvent).where(
+                ProviderEvent.provider == "appmax",
+                ProviderEvent.provider_event_id == event_id,
+            ).with_for_update())
+            if stored is not None:
+                return {"accepted": True, "outcome": "duplicate"}
+            db.add(ProviderEvent(
+                id=uuid.uuid4(), provider="appmax", provider_event_id=event_id,
+                payload_sha256=digest,
+                normalized_data={
+                    "event": event_name,
+                    "subscription_id": subscription_id,
+                    "order_id": order_id or None,
+                    "verified_status": verification.get("subscription_status"),
+                    "order_status": verification.get("order_status"),
+                    "upstream_verified": True,
+                    "entitlement_applied": False,
+                    "reason": "billing_ledger_pending",
+                },
+                processing_status="received",
+            ))
+        return {"accepted": True, "outcome": "recorded_verified_pending_billing"}
 
     @app.post("/api/v1/integrations/eduzz/webhook", status_code=202)
     async def receive_eduzz_webhook(request: Request):
