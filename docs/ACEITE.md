@@ -12,15 +12,13 @@
 
 ### Estado operacional do produto Conecta — 15/11/2026
 
-- Release do produto HML: `f3b6dbc`; API e frontend em serviços systemd isolados. PostgreSQL próprio `vivaion_conecta_hml`, migration `0019_checkout_attempts`; a role do produto não tem acesso ao banco `unyomdb`.
-- A rota HML do produto e a área administrativa `/admin-dashboard/` respondem localmente por HTTPS. A área administrativa tem BFF próprio, conectado à autenticação da plataforma apenas no HML. Release administrativa atual: `d3f7853`.
-- Uploads são privados, limitados a 8 MB e passam por quarentena. `clamdscan` está instalado, o daemon ClamAV e o scanner estão ativos; a liberação depende de resultado limpo.
-- Remetente SMTP dedicado está configurado no arquivo protegido do serviço. O timer do outbox de e-mail está ativo; o timer de avisos de vencimento está habilitado para execução diária.
-- Checkout Appmax sandbox está implementado e falha fechado, mas não está homologado: as cinco configurações específicas de sandbox ainda não estão presentes no ambiente HML. Não há cobrança real nem liberação automática por tentativa ambígua.
-- A área Vivaion Conecta no Dashboard está publicada somente no HML como microfrontend sob `/admin-dashboard/`. O Dashboard de produção não foi alterado.
-- A sincronização Student↔Conecta continua desativada: o worker e o outbox Student ainda não passaram pela homologação operacional independente. Nenhuma integração foi habilitada em produção.
-- `plataformaVivaion` estava online com zero reinícios na conferência. Nenhuma alteração foi feita em `dashboard.vivaion.com.br` de produção.
-- Lacunas de produto ainda abertas: homologar Appmax sandbox; concluir o gate e o ambiente Student HML; implementar pausa/retomada da assinatura no gateway durante benefício; completar cadastro de conselhos e categorias documentais por profissão; revisar retenção/privacidade e piloto controlado.
+- Produto HML release `ab32747`; API FastAPI e frontend SvelteKit ativos. Banco PostgreSQL isolado `vivaion_conecta_hml`, migration `0020_professional_docs`; a role de runtime não acessa `unyomdb`.
+- A área administrativa HML está em `/admin-dashboard/`, com BFF separado e acesso autenticado pela plataforma. Release atual `a7e7d28`; tem abas para revisão profissional e de atendimento, perfis publicados, benefícios, assinaturas, selos/pontos, integrações e auditoria.
+- Perfil profissional agora aceita dados informados de conselho/registro e qualificação. O candidato classifica cada upload como diploma, registro profissional, título/habilitação ou outro. A equipe vê esses dados na fila privada; isso não faz validação automática nem aparece no perfil público.
+- Documentos permanecem privados, limitados a 8 MB e em quarentena até a verificação do ClamAV. SMTP dedicado, outbox de e-mail e timer de avisos estão ativos no HML.
+- Student HML está ativo em stack Docker isolado. Configuração HML do worker e segredo estão presentes; o Conecta registrou 5 eventos `vivaion_student` processados e 1 ignorado. Eventos agregados: 1 opt-in, 2 concessões e 2 revogações processadas; 1 concessão foi ignorada. Isso comprova integração HML, não autorização para sincronizar a produção Student.
+- Checkout Appmax sandbox está implementado e falha fechado, mas aguarda configuração dos identificadores e credenciais de sandbox; não foi homologado ponta a ponta.
+- A plataforma de produção não foi alterada: `plataformaVivaion` estava online com zero reinícios. A sincronização Student de produção permanece desligada.
 
 ## Direção de UX da descoberta — 06/11/2026
 
@@ -45,16 +43,13 @@
 Os valores exatos de tamanho e latencia estao em benchmark-local.json. O RSS reportado e
 uma amostra apos carga, nao pico nem compromisso de consumo. Nao extrapolar para a VPS.
 
-## Ainda nao validado / nao implementado
+## Lacunas que ainda impedem o aceite completo
 
-- API oficial e frontend do produto ainda nao foram instalados como servico independente nem conectados a um vhost HML proprio.
-- DNS, TLS e proxy publico do novo subdominio.
-- Inferencia e concorrencia reais do Qwen na VPS.
-- Deploy, integração ativa com Student, emissão de benefícios por produtos, email dedicado e antivírus para uploads.
-- Verificacao profissional, consentimentos reais, SSO e registro de titulos reais.
-- Contatos/agenda/pagamentos reais e aptidao regulamentar de teleatendimento.
-- Pagamento/assinatura e automação comercial; multiprocessamento e Redis compartilhado.
-- Auditoria clinica, juridica, acessibilidade completa e pentest independente.
+- Concluir checkout Appmax sandbox com credenciais válidas, pedido pago de teste, criação de assinatura e reconciliação do webhook; automatizar pausa/retomada durante benefício Student.
+- Validar o evento de conclusão acadêmica no stack Student HML; até aqui foram confirmados opt-in, concessão e revogação.
+- Tornar o catálogo regulatório específico por profissão: conselho/UF, registro, título adicional, documentos exigidos e fonte oficial de validação. Os campos atuais apenas capturam informação para conferência humana.
+- Confirmar acesso da equipe avaliadora, procedimento operacional de decisões e retenção documental; revisar política jurídica/privacidade e recuperação de backup.
+- Pilotar o site com perfis reais aprovados e conta comercial regular. Não há profissionais fictícios na busca oficial do HML.
+- A publicação em produção, ativação do worker Student de produção e cobrança real continuam fora desta release HML.
 
-Uma publicacao futura exige novo aceite do artefato servido. Testes locais ou um commit
-no GitHub nao equivalem a homologacao da VPS, merge aprovado ou deploy.
+Os testes locais da demonstração antiga e os commits não substituem a validação dos fluxos reais descritos acima.

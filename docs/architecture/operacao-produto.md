@@ -2,30 +2,28 @@
 
 ## Ambientes e dados
 
-A produção da plataforma e o HML Conecta são separados. O produto HML está na release `f3b6dbc`, usa o PostgreSQL `vivaion_conecta_hml` e está na migration `0019_checkout_attempts`. A conta de runtime só deve acessar o banco Conecta HML; não conceder acesso ao `unyomdb`, privilégios de criação ou administração do cluster. Migrações rodam por usuário separado da aplicação.
+A plataforma de produção e o Conecta HML são separados. Produto HML está na release `ab32747`, banco `vivaion_conecta_hml`, migration `0020_professional_docs`. A role de runtime permanece sem acesso a `unyomdb`. Administração HML está na release `a7e7d28` em `/admin-dashboard/`, com BFF separado. O processo `plataformaVivaion` foi conferido online, com zero reinícios.
 
-A área administrativa Vivaion Conecta usa um BFF separado e está montada como `/admin-dashboard/` no vhost HML. Release atual `d3f7853`. O Dashboard de produção não foi alterado.
+Student HML está em stack Docker, tenant e banco sintéticos dedicados; worker habilitado somente nesse stack. Student e Dashboard de produção não foram alterados nem receberam flag de sincronização.
 
-## E-mail e documentos
+## Contas, e-mail e documentos
 
-O remetente SMTP dedicado está configurado em arquivo protegido fora do Git. O outbox durável é processado por timer systemd. O timer diário de avisos de vencimento está habilitado. Segredos, tokens e dados pessoais não devem aparecer em logs.
+SMTP dedicado e outbox durável estão configurados; timer de envio e timer diário de avisos estão habilitados. Segredos, tokens e dados pessoais não devem aparecer em logs.
 
-Documentos têm limite de 8 MB, ficam privados e passam por quarentena. `clamdscan` e ClamAV estão ativos em HML; somente arquivos com verificação limpa podem avançar para avaliação humana. A avaliação humana continua obrigatória para publicação profissional.
+Uploads têm limite de 8 MB, ficam privados e em quarentena. `clamdscan` e ClamAV estão ativos. Cada arquivo tem uma categoria (diploma, registro profissional, título/habilitação ou outro). O candidato pode informar conselho, número, UF e qualificação; a equipe autorizada confere a documentação. A ferramenta não valida o conselho automaticamente nem publica perfil.
+
+## Integração Student
+
+A origem Student envia eventos mínimos assinados e deduplicáveis. Em HML, o worker está ligado com URL/segredo HML; no banco Conecta há 5 eventos Student processados e 1 ignorado (1 opt-in, 2 concessões, 2 revogações processadas, 1 concessão ignorada). Nenhum desses dados autoriza ligar o worker de produção. O evento de conclusão ainda precisa de validação de ponta a ponta.
 
 ## Cobrança
 
-O checkout mensal de R$ 9,90 está implementado para Appmax sandbox, com tokenização no navegador, registro mínimo no banco e reconciliação fail-closed. Credenciais `APPMAX_SANDBOX_*` ainda faltam no HML; não considerar o checkout homologado e não ativar cobrança real até concluir o fluxo de ponta a ponta.
+Checkout Appmax mensal de R$ 9,90 está implementado para sandbox, com tokenização do cartão no browser, tentativa vinculada à conta e reconciliação fail-closed. Faltam credenciais/identificadores sandbox; sem homologação não ativar cobrança real.
 
-A janela de atraso comercial definida é de 60 dias. Ainda falta automatizar pausa e retomada no gateway durante os períodos gratuitos Student. Eventos ambíguos, chargeback e estados sem vínculo não podem conceder acesso automaticamente.
+Carência comercial definida: 60 dias. Pausa/retomada da assinatura na Appmax durante os períodos gratuitos Student permanece por implementar. Eventos de chargeback, estorno e pedido ambíguo não devem conceder acesso.
 
-## Student e benefícios
+## Evidência atual e limites
 
-Conecta não consulta o banco Student. A origem deve enviar eventos assinados, deduplicáveis e com identificadores pareados e dados mínimos. A integração Student permanece desativada até instalar/validar ambiente HML próprio e concluir o gate operacional independente; não ativar flags em produção.
+Em 15/11/2026: serviços HML de produto e painel ativos; rotas HTTPS locais `/`, `/profissional/rascunho`, `/admin-dashboard/` e `/admin-dashboard/conecta` retornaram 200; health do BFF respondeu `ok`; sem sessão, APIs protegidas recusam acesso. Migração 0020 aplicada. Não foram feitos testes com cartão real nem ativação comercial.
 
-Os timers HML de outbox e avisos estão habilitados. O worker de benefícios deve ser monitorado e homologado com contas sintéticas antes de depender dele em operação real.
-
-## Verificações e limites
-
-Na conferência de 15/11/2026, API/web do produto e BFF administrativo estavam ativos, rotas locais HTTPS HML retornavam 200, health do BFF retornava `ok`, e `plataformaVivaion` estava online com zero reinícios. A rota protegida da API administrativa responde 401 sem sessão, como esperado.
-
-Antes de produção: concluir Appmax sandbox, integração Student HML, pausa/retomada de assinatura, catálogo regulatório e campos de conselho, revisão de privacidade e retenção, backups/restauração, monitoramento e piloto controlado. HML deve continuar com `noindex`.
+Antes de produção: concluir checkout sandbox, pausa/retomada, conclusão Student, matriz oficial de conselhos/documentos, revisão de privacidade e retenção, restauração de backups, monitoramento, suporte e piloto aprovado.
