@@ -1150,9 +1150,34 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             }
 
     @app.post("/api/v1/admin/subscriptions/appmax-events/resolve")
-    def dashboard_admin_resolve_appmax_event(data: AppmaxEventResolutionInput, request: Request):
+    async def dashboard_admin_resolve_appmax_event(data: AppmaxEventResolutionInput, request: Request):
         permission = "conecta:subscriptions:write"
         identity = verify_dashboard_admin_request(request, permission)
+        with session_factory() as db:
+            pending_event = db.scalar(select(ProviderEvent).where(
+                ProviderEvent.provider == "appmax",
+                ProviderEvent.provider_event_id == data.event_id,
+                ProviderEvent.processing_status == "received",
+            ))
+            if pending_event is None:
+                raise HTTPException(409, "Evento inexistente ou já conciliado")
+            pending_data = dict(pending_event.normalized_data or {})
+            pending_order_id = str(pending_data.get("order_id", ""))
+            if (pending_data.get("upstream_verified") is not True
+                    or pending_data.get("event_type") != "order"
+                    or not pending_order_id.isdigit()):
+                raise HTTPException(409, "Somente pedidos verificados pela API Appmax podem ser conciliados nesta fila")
+        from app.services.appmax_api import (AppmaxConfigurationError, AppmaxVerificationError,
+                                              verify_appmax_order_event)
+        try:
+            current_appmax_state = await verify_appmax_order_event({
+                "site_id": os.getenv("APPMAX_SANDBOX_SITE_ID", "").strip(),
+                "app_id": os.getenv("APPMAX_SANDBOX_APP_ID", "").strip(),
+            }, pending_order_id)
+        except AppmaxConfigurationError:
+            raise HTTPException(503, "Integração Appmax HML não configurada") from None
+        except AppmaxVerificationError:
+            raise HTTPException(503, "Não foi possível confirmar novamente o pedido na Appmax") from None
         with session_factory() as db, db.begin():
             actor, request_id = require_admin_actor(db, request, identity)
             if request_id:
@@ -1169,8 +1194,10 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 raise HTTPException(409, "Somente pedidos verificados pela API Appmax podem ser conciliados nesta fila")
             event_name = str(normalized.get("event", ""))
             order_id = str(normalized.get("order_id", ""))
-            verified_status = str(normalized.get("verified_order_status", "")).strip().lower()
-            amount_cents = normalized.get("verified_amount_cents")
+            if str(normalized.get("order_id", "")) != pending_order_id:
+                raise HTTPException(409, "O vínculo do pedido mudou durante a conciliação")
+            verified_status = str(current_appmax_state.get("order_status", "")).strip().lower()
+            amount_cents = current_appmax_state.get("order_amount_cents")
             if not order_id.isdigit():
                 raise HTTPException(409, "Pedido sem identificador válido; mantenha o evento em revisão")
             now = datetime.now(timezone.utc)
@@ -1256,6 +1283,9 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     if entitlement is not None:
                         entitlement.status = "revoked"
                 subscription.updated_at = now
+            normalized["verified_order_status"] = verified_status
+            normalized["verified_amount_cents"] = amount_cents
+            normalized["reverified_at"] = now.isoformat()
             normalized["reason"] = "admin_reconciled"
             normalized["resolution"] = {
                 "decision": data.decision, "outcome": outcome, "reason": data.reason,
