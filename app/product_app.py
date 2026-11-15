@@ -184,6 +184,10 @@ class ProfessionalDraftInput(StrictModel):
     city: str = Field(min_length=2, max_length=100)
     state: str = Field(min_length=2, max_length=2)
     about: str = Field(min_length=20, max_length=1200)
+    registry_name: str = Field(default="", max_length=80)
+    registry_number: str = Field(default="", max_length=80)
+    registry_state: str = Field(default="", max_length=2)
+    specialty_registration: str = Field(default="", max_length=160)
 
     @field_validator("profession_code")
     @classmethod
@@ -206,6 +210,19 @@ class ProfessionalDraftInput(StrictModel):
         value = value.upper()
         if not re.fullmatch(r"[A-Z]{2}", value):
             raise ValueError("Use the two-letter state code")
+        return value
+
+    @field_validator("registry_name", "registry_number", "specialty_registration")
+    @classmethod
+    def normalized_optional_registry_text(cls, value: str) -> str:
+        return " ".join(value.split())
+
+    @field_validator("registry_state")
+    @classmethod
+    def registry_state_code(cls, value: str) -> str:
+        value = value.strip().upper()
+        if value and not re.fullmatch(r"[A-Z]{2}", value):
+            raise ValueError("Use a two-letter state code for the registry")
         return value
 
 
@@ -3055,7 +3072,8 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             for row in versions:
                 documents = db.execute(
                     select(ProfessionalDocument.id, ProfessionalDocument.scan_status,
-                           ProfessionalDocument.media_type, ProfessionalDocument.size_bytes)
+                           ProfessionalDocument.media_type, ProfessionalDocument.size_bytes,
+                           ProfessionalDocument.document_type)
                     .where(ProfessionalDocument.profile_version_id == row.id)
                     .order_by(ProfessionalDocument.created_at, ProfessionalDocument.id)
                 ).all()
@@ -3066,6 +3084,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     "documents": [{
                         "document_id": str(doc.id), "scan_status": doc.scan_status,
                         "media_type": doc.media_type, "size_bytes": doc.size_bytes,
+                        "document_type": doc.document_type,
                     } for doc in documents],
                 })
             entitlement = db.scalar(select(CommercialEntitlement).where(
@@ -3116,6 +3135,9 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             version_id = uuid.UUID(request.query_params.get("version_id", ""))
         except ValueError:
             raise HTTPException(422, "Versão de perfil inválida") from None
+        document_type = request.query_params.get("document_type", "other").strip()
+        if document_type not in {"diploma", "professional_registration", "specialty_certificate", "other"}:
+            raise HTTPException(422, "Categoria de documento inválida")
         data = await request.body()
         if not data or len(data) > MAX_DOCUMENT_BYTES:
             raise HTTPException(413, "Documento vazio ou acima do limite de 8 MB")
@@ -3146,7 +3168,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 id=uuid.uuid4(), profile_version_id=owned_version.id,
                 object_key=str(stored["object_key"]), sha256=str(stored["sha256"]),
                 media_type=str(stored["media_type"]), size_bytes=int(stored["size_bytes"]),
-                scan_status=str(stored["scan_status"]),
+                document_type=document_type, scan_status=str(stored["scan_status"]),
             )
             db.add(document)
             db.add(AuditEvent(
@@ -3154,7 +3176,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 action="professional.document_uploaded", target_type="professional_document",
                 target_id=str(document.id), details={
                     "media_type": document.media_type, "size_bytes": document.size_bytes,
-                    "scan_status": document.scan_status,
+                    "document_type": document.document_type, "scan_status": document.scan_status,
                 },
             ))
             try:
@@ -3164,6 +3186,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 raise
             response = {
                 "document_id": str(document.id), "scan_status": document.scan_status,
+                "document_type": document.document_type,
                 "message": "Documento recebido em quarentena; ele não pode ser avaliado até a verificação antivírus."
                     if document.scan_status == "quarantined" else "Documento recebido e verificado.",
             }
@@ -3281,6 +3304,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             for profile, version in rows:
                 docs = db.execute(select(
                     ProfessionalDocument.id, ProfessionalDocument.scan_status,
+                    ProfessionalDocument.document_type,
                 ).where(
                     ProfessionalDocument.profile_version_id == version.id
                 ).order_by(ProfessionalDocument.created_at, ProfessionalDocument.id)).all()
@@ -3290,12 +3314,14 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     "version_number": version.version_number, "profession_code": profile.profession_code,
                     "submitted_at": version.submitted_at.isoformat() if version.submitted_at else None,
                     "public_profile": {key: content.get(key) for key in (
-                        "display_name", "headline", "city", "state", "about"
+                        "display_name", "headline", "city", "state", "about",
+                        "registry_name", "registry_number", "registry_state", "specialty_registration",
                     ) if key in content},
                     "documents": {
                         "count": len(docs),
                         "scan_statuses": [doc.scan_status for doc in docs],
-                        "items": [{"document_id": str(doc.id), "scan_status": doc.scan_status} for doc in docs],
+                        "items": [{"document_id": str(doc.id), "scan_status": doc.scan_status,
+                                   "document_type": doc.document_type} for doc in docs],
                     },
                 })
             return {"items": results, "limit": 100}

@@ -417,12 +417,14 @@ class ProfessionalDocument(Base):
     sha256: Mapped[str] = mapped_column(String(64), nullable=False)
     media_type: Mapped[str] = mapped_column(String(120), nullable=False)
     size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
+    document_type: Mapped[str] = mapped_column(String(40), nullable=False, default="other")
     scan_status: Mapped[str] = mapped_column(String(24), nullable=False, default="quarantined")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     version: Mapped[ProfileVersion] = relationship(back_populates="documents")
     __table_args__ = (
         CheckConstraint("size_bytes > 0", name="ck_document_size_positive"),
+        CheckConstraint("document_type IN ('diploma','professional_registration','specialty_certificate','other')", name="ck_document_type"),
         CheckConstraint("scan_status IN ('quarantined','clean','rejected')", name="ck_document_scan_status"),
     )
 

@@ -1,8 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte';
 
-  type Document = { document_id: string; scan_status: string; media_type: string; size_bytes: number };
-  type Draft = { status?: string; version_id: string; profession_code: string; content: { display_name?: string; headline?: string; city?: string; state?: string; about?: string } };
+  type Document = { document_id: string; scan_status: string; media_type: string; size_bytes: number; document_type: string };
+  type Draft = { status?: string; version_id: string; profession_code: string; content: { display_name?: string; headline?: string; city?: string; state?: string; about?: string; registry_name?: string; registry_number?: string; registry_state?: string; specialty_registration?: string } };
   type AccessSeal = { nature: string; status: string; access_released_at: string; benefit_months: number };
   type CompletionSeal = { nature: string; status: string; completed_at: string };
   const professions = [
@@ -16,6 +16,11 @@
   let city = $state('');
   let region = $state('');
   let about = $state('');
+  let registryName = $state('');
+  let registryNumber = $state('');
+  let registryState = $state('');
+  let specialtyRegistration = $state('');
+  let documentType = $state('professional_registration');
   let busy = $state(true);
   let saving = $state(false);
   let error = $state('');
@@ -134,6 +139,10 @@
         city = draft.content.city ?? '';
         region = draft.content.state ?? '';
         about = draft.content.about ?? '';
+        registryName = draft.content.registry_name ?? '';
+        registryNumber = draft.content.registry_number ?? '';
+        registryState = draft.content.registry_state ?? '';
+        specialtyRegistration = draft.content.specialty_registration ?? '';
         await loadDocuments();
       } else if (response.status !== 404) {
         throw new Error('Não foi possível carregar seu rascunho. Tente novamente.');
@@ -185,7 +194,7 @@
     if (file.size > 8 * 1024 * 1024) { error = 'O arquivo precisa ter até 8 MB.'; return; }
     uploading = true;
     try {
-      const response = await fetch('/api/v1/professionals/documents?version_id=' + encodeURIComponent(versionId), {
+      const response = await fetch('/api/v1/professionals/documents?version_id=' + encodeURIComponent(versionId) + '&document_type=' + encodeURIComponent(documentType), {
         method: 'POST', credentials: 'same-origin',
         headers: { 'Content-Type': 'application/octet-stream', 'X-Conecta-Request': 'product', 'X-CSRF-Token': csrfToken() },
         body: file
@@ -248,7 +257,7 @@
       const response = await fetch('/api/v1/professionals/draft', {
         method: 'PUT', credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json', 'X-Conecta-Request': 'product', 'X-CSRF-Token': csrfToken() },
-        body: JSON.stringify({ profession_code: profession, display_name: displayName, headline, city, state: region.toUpperCase(), about })
+        body: JSON.stringify({ profession_code: profession, display_name: displayName, headline, city, state: region.toUpperCase(), about, registry_name: registryName, registry_number: registryNumber, registry_state: registryState.toUpperCase(), specialty_registration: specialtyRegistration })
       });
       const result = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(result.detail ?? 'Não foi possível salvar agora.');
@@ -274,6 +283,13 @@
       <label>Profissão<select bind:value={profession}>{#each professions as item}<option value={item.code}>{item.label}</option>{/each}</select><small>Alterar a profissão depois poderá exigir nova avaliação.</small></label>
       <label>Frase de apresentação<input bind:value={headline} required minlength="8" maxlength="160" placeholder="Ex.: Cuidado em linguagem e comunicação" /></label>
       <div class="row"><label>Cidade<input bind:value={city} required minlength="2" maxlength="100" autocomplete="address-level2" /></label><label>Estado (UF)<input bind:value={region} required minlength="2" maxlength="2" autocomplete="address-level1" placeholder="SP" oninput={(event) => region = event.currentTarget.value.toUpperCase()} /></label></div>
+      <fieldset class="registry-fields">
+        <legend>Registro profissional para conferência</legend>
+        <p class="hint">Informe o conselho e o registro aplicáveis à sua profissão. A equipe Vivaion confere os dados e os documentos; preencher esta área não aprova nem publica o perfil.</p>
+        <div class="row"><label>Conselho ou órgão emissor<input bind:value={registryName} maxlength="80" placeholder="Ex.: conselho profissional" /></label><label>UF do registro<input bind:value={registryState} maxlength="2" placeholder="SP" oninput={(event) => registryState = event.currentTarget.value.toUpperCase()} /></label></div>
+        <label>Número do registro<input bind:value={registryNumber} maxlength="80" autocomplete="off" placeholder="Número como consta no registro" /></label>
+        <label>Qualificação ou título adicional<input bind:value={specialtyRegistration} maxlength="160" placeholder="Ex.: título, RQE ou habilitação, se aplicável" /></label>
+      </fieldset>
       <label>Sobre seu trabalho<textarea bind:value={about} required minlength="20" maxlength="1200" rows="6" placeholder="Conte brevemente sua abordagem e as pessoas que atende."></textarea></label>
       <p class="count">{about.length}/1200 caracteres</p>
       {#if error}<p class="alert" role="alert">{error}</p>{/if}{#if notice}<p class="success" role="status">{notice}</p>{/if}{#if logoutError}<p class="alert" role="alert">{logoutError}</p>{/if}
@@ -284,12 +300,13 @@
         <h2>Documentos profissionais</h2>
         <p>Envie diploma, registro profissional ou certificados em PDF, JPG ou PNG. Arquivos de até 8 MB ficam privados e só a equipe autorizada pode acessá-los.</p>
         <form class="upload" onsubmit={uploadDocument}>
+          <label>Tipo de documento<select bind:value={documentType}><option value="professional_registration">Registro no conselho</option><option value="diploma">Diploma ou formação</option><option value="specialty_certificate">Título ou habilitação</option><option value="other">Outro documento</option></select></label>
           <label>Escolha um documento<input bind:this={fileInput} type="file" accept="application/pdf,image/jpeg,image/png" required /></label>
           <button disabled={uploading}>{uploading ? 'Enviando…' : 'Enviar documento'}</button>
         </form>
         {#if documents.length}
           <ul>{#each documents as document}
-            <li><span>{document.media_type} · {(document.size_bytes / 1024).toFixed(0)} KB · {document.scan_status === 'clean' ? 'Verificado' : document.scan_status === 'rejected' ? 'Rejeitado pela verificação' : 'Em quarentena'}</span><button class="remove" type="button" onclick={() => deleteDocument(document.document_id)}>Remover</button></li>
+            <li><span>{({ diploma: 'Diploma ou formação', professional_registration: 'Registro no conselho', specialty_certificate: 'Título ou habilitação', other: 'Outro documento' } as Record<string, string>)[document.document_type] ?? 'Documento'} · {document.media_type} · {(document.size_bytes / 1024).toFixed(0)} KB · {document.scan_status === 'clean' ? 'Verificado' : document.scan_status === 'rejected' ? 'Rejeitado pela verificação' : 'Em quarentena'}</span><button class="remove" type="button" onclick={() => deleteDocument(document.document_id)}>Remover</button></li>
           {/each}</ul>
         {:else}<p class="empty">Nenhum documento enviado para este rascunho.</p>{/if}
         <button class="submit" type="button" disabled={submitting || !documents.length || documents.some((doc) => doc.scan_status !== 'clean')} onclick={submitForReview}>{submitting ? 'Enviando…' : 'Enviar perfil para avaliação humana'}</button>
@@ -337,5 +354,5 @@
 </main>
 <footer>VIVAION <strong>conecta.</strong></footer>
 <style>
- .top-line{height:18px;background:var(--color-vivaion-navy)}header{max-width:1120px;margin:auto;padding:24px 26px;display:flex;align-items:center;justify-content:space-between}.brand{display:flex;gap:9px;align-items:center;text-decoration:none;color:var(--color-vivaion-navy)}.brand img{object-fit:contain}.brand span{display:grid}.brand small{font-size:9px;font-weight:800;letter-spacing:.24em}.brand strong{font-size:23px;letter-spacing:-.06em}.brand strong span,footer strong{color:var(--color-vivaion-orange)}nav{display:flex;align-items:center;gap:22px}nav a,.logout{color:#31556d;text-decoration:none;font-size:14px;font-weight:650}.logout{border:0;background:none;padding:8px 0;cursor:pointer;font-family:inherit}main{max-width:790px;margin:35px auto 80px;padding:0 22px}.intro .eyebrow{font-size:10px;font-weight:800;letter-spacing:.18em;color:#39728c}.intro h1{font-size:clamp(38px,8vw,60px);letter-spacing:-.06em;line-height:1;color:var(--color-vivaion-navy);margin:14px 0}.intro>p:last-child{color:#536671;line-height:1.6}.private-note{display:flex;gap:13px;padding:17px 19px;background:#fff2df;border:1px solid #f4dfc3;border-radius:10px;margin:27px 0 30px;color:#664c30}.private-note>span{font-size:22px;color:#bc7841}.private-note p{margin:0;font-size:13px;line-height:1.55}.private-note strong{color:#46351f}form{background:white;border:1px solid #e8e5dc;border-radius:14px;padding:clamp(20px,5vw,34px);display:grid;gap:19px}.documents{background:white;border:1px solid #e8e5dc;border-radius:14px;padding:clamp(20px,5vw,34px);margin-top:22px}.documents h2{margin:0 0 8px;color:var(--color-vivaion-navy);font-size:23px}.documents>p{color:#536671;line-height:1.55;font-size:13px}.documents .upload{border:0;padding:15px 0;display:grid;grid-template-columns:1fr auto;align-items:end;gap:12px}.upload input{height:auto;padding:11px}.documents .upload button,.documents .submit{padding:0 18px}.documents ul{list-style:none;padding:0;margin:8px 0 18px}.documents li{display:flex;gap:12px;align-items:center;justify-content:space-between;padding:12px 0;border-top:1px solid #edf0ed;font-size:12px}.documents .remove{height:auto;background:none;color:#8a4022;border:1px solid #ead0c2;padding:7px 10px}.documents .submit{width:100%}.hint,.empty,.review-state{font-size:12px;color:#65747c}.review-state{padding:13px;background:#edf6ef;border-radius:8px}.student-seals{background:white;border:1px solid #e8e5dc;border-radius:14px;padding:clamp(20px,5vw,34px);margin-top:22px}.student-seals h2{margin:0;color:var(--color-vivaion-navy);font-size:23px}.student-seals h3{margin:22px 0 8px;color:#31556d;font-size:15px}.student-seals>p,.student-seals li span{font-size:13px;color:#65747c;line-height:1.5}.student-seals ul{list-style:none;padding:0;margin:8px 0}.student-seals li{display:grid;gap:4px;padding:12px 0;border-top:1px solid #edf0ed}.student-seals li strong{color:#334e5e}label{display:grid;gap:8px;font-size:13px;font-weight:700;color:#334e5e}input,select,textarea{width:100%;border:1px solid #cbd2d6;border-radius:7px;padding:12px;color:#102530;background:white;font:inherit}input,select{height:47px;padding-top:0;padding-bottom:0}textarea{resize:vertical;line-height:1.55}label small{font-weight:400;color:#697984}.row{display:grid;grid-template-columns:1fr 115px;gap:15px}.count{margin:-14px 0 0;text-align:right;font-size:11px;color:#72808a}button{height:49px;border:0;border-radius:7px;background:var(--color-vivaion-navy);color:white;font-weight:750;cursor:pointer}button:disabled{opacity:.65}.alert,.success{padding:13px;border-radius:8px;font-size:13px;line-height:1.5}.alert{background:#fff1e8;color:#803d16}.success{background:#edf6ef;color:#245937}.status{color:#536671}footer{max-width:1120px;margin:auto;padding:20px 26px;color:#61717b;font-size:12px}footer strong{color:var(--color-vivaion-navy)}@media(max-width:550px){header{padding:18px 20px}nav{gap:12px}nav a{font-size:12px}.row{grid-template-columns:1fr 90px}main{margin-top:25px}.documents .upload{grid-template-columns:1fr}.documents li{align-items:flex-start;flex-direction:column}}
+ .registry-fields{border:1px solid #dfe6e5;border-radius:10px;padding:16px;display:grid;gap:14px}.registry-fields legend{font-weight:750;color:var(--color-vivaion-navy);padding:0 6px}.registry-fields>p{margin:0}.top-line{height:18px;background:var(--color-vivaion-navy)}header{max-width:1120px;margin:auto;padding:24px 26px;display:flex;align-items:center;justify-content:space-between}.brand{display:flex;gap:9px;align-items:center;text-decoration:none;color:var(--color-vivaion-navy)}.brand img{object-fit:contain}.brand span{display:grid}.brand small{font-size:9px;font-weight:800;letter-spacing:.24em}.brand strong{font-size:23px;letter-spacing:-.06em}.brand strong span,footer strong{color:var(--color-vivaion-orange)}nav{display:flex;align-items:center;gap:22px}nav a,.logout{color:#31556d;text-decoration:none;font-size:14px;font-weight:650}.logout{border:0;background:none;padding:8px 0;cursor:pointer;font-family:inherit}main{max-width:790px;margin:35px auto 80px;padding:0 22px}.intro .eyebrow{font-size:10px;font-weight:800;letter-spacing:.18em;color:#39728c}.intro h1{font-size:clamp(38px,8vw,60px);letter-spacing:-.06em;line-height:1;color:var(--color-vivaion-navy);margin:14px 0}.intro>p:last-child{color:#536671;line-height:1.6}.private-note{display:flex;gap:13px;padding:17px 19px;background:#fff2df;border:1px solid #f4dfc3;border-radius:10px;margin:27px 0 30px;color:#664c30}.private-note>span{font-size:22px;color:#bc7841}.private-note p{margin:0;font-size:13px;line-height:1.55}.private-note strong{color:#46351f}form{background:white;border:1px solid #e8e5dc;border-radius:14px;padding:clamp(20px,5vw,34px);display:grid;gap:19px}.documents{background:white;border:1px solid #e8e5dc;border-radius:14px;padding:clamp(20px,5vw,34px);margin-top:22px}.documents h2{margin:0 0 8px;color:var(--color-vivaion-navy);font-size:23px}.documents>p{color:#536671;line-height:1.55;font-size:13px}.documents .upload{border:0;padding:15px 0;display:grid;grid-template-columns:1fr auto;align-items:end;gap:12px}.upload input{height:auto;padding:11px}.documents .upload button,.documents .submit{padding:0 18px}.documents ul{list-style:none;padding:0;margin:8px 0 18px}.documents li{display:flex;gap:12px;align-items:center;justify-content:space-between;padding:12px 0;border-top:1px solid #edf0ed;font-size:12px}.documents .remove{height:auto;background:none;color:#8a4022;border:1px solid #ead0c2;padding:7px 10px}.documents .submit{width:100%}.hint,.empty,.review-state{font-size:12px;color:#65747c}.review-state{padding:13px;background:#edf6ef;border-radius:8px}.student-seals{background:white;border:1px solid #e8e5dc;border-radius:14px;padding:clamp(20px,5vw,34px);margin-top:22px}.student-seals h2{margin:0;color:var(--color-vivaion-navy);font-size:23px}.student-seals h3{margin:22px 0 8px;color:#31556d;font-size:15px}.student-seals>p,.student-seals li span{font-size:13px;color:#65747c;line-height:1.5}.student-seals ul{list-style:none;padding:0;margin:8px 0}.student-seals li{display:grid;gap:4px;padding:12px 0;border-top:1px solid #edf0ed}.student-seals li strong{color:#334e5e}label{display:grid;gap:8px;font-size:13px;font-weight:700;color:#334e5e}input,select,textarea{width:100%;border:1px solid #cbd2d6;border-radius:7px;padding:12px;color:#102530;background:white;font:inherit}input,select{height:47px;padding-top:0;padding-bottom:0}textarea{resize:vertical;line-height:1.55}label small{font-weight:400;color:#697984}.row{display:grid;grid-template-columns:1fr 115px;gap:15px}.count{margin:-14px 0 0;text-align:right;font-size:11px;color:#72808a}button{height:49px;border:0;border-radius:7px;background:var(--color-vivaion-navy);color:white;font-weight:750;cursor:pointer}button:disabled{opacity:.65}.alert,.success{padding:13px;border-radius:8px;font-size:13px;line-height:1.5}.alert{background:#fff1e8;color:#803d16}.success{background:#edf6ef;color:#245937}.status{color:#536671}footer{max-width:1120px;margin:auto;padding:20px 26px;color:#61717b;font-size:12px}footer strong{color:var(--color-vivaion-navy)}@media(max-width:550px){header{padding:18px 20px}nav{gap:12px}nav a{font-size:12px}.row{grid-template-columns:1fr 90px}main{margin-top:25px}.documents .upload{grid-template-columns:1fr}.documents li{align-items:flex-start;flex-direction:column}}
 </style>
