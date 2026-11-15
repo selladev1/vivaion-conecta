@@ -3,7 +3,7 @@ from alembic import op
 import sqlalchemy as sa
 import uuid
 
-revision = "0025_psicomotricidade_musicoterapia"
+revision = "0025_profession_additions"
 down_revision = "0024_psicopedagogia_legal_status"
 branch_labels = None
 depends_on = None
