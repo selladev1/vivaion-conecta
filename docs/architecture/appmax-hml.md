@@ -25,7 +25,7 @@ As credenciais devem existir somente em `/etc/vivaion-conecta-product-hml.env`, 
 - `APPMAX_SANDBOX_SITE_ID`
 - `APPMAX_SANDBOX_APP_ID`
 
-A aplicacao precisa de escopos de leitura de assinaturas e pedidos para validar callbacks. Pausa/retomada automatica exigira os escopos de escrita correspondentes, adicionados apenas quando a rotina de cobranca for validada.
+A aplicação precisa de escopos de leitura de assinaturas e pedidos para validar callbacks. A fila transacional de pausa/retomada está implementada na migration `0021_subscription_ops`. O timer executa a cada minuto, mas `CONECTA_APPMAX_BENEFIT_SYNC_ENABLED` permanece desativado por padrão. Antes de habilitá-lo, configure escopos sandbox de escrita e homologue pausa, extensão de data, retomada, retries e estados ambíguos.
 
 ## Checkout e ligacao comercial
 
@@ -35,6 +35,6 @@ A tela `/conta/assinar` fica fechada ate a configuracao sandbox completa. O paga
 
 ## Estado e limites atuais
 
-O webhook de assinatura valida callbacks pela API Appmax e atualiza o ledger de pagamentos/entitlements quando a assinatura ja esta ligada a conta. Ainda faltam conciliacao administrativa integral dos estados `review` e dos callbacks de pedido/assinatura criados pelo checkout inicial, ledger de ciclos e conciliacao automatica de estornos/chargebacks, bem como execucao idempotente de pausa/retomada durante isencoes. A automacao desses casos deve permanecer desligada ate haver uma trilha comprovada por eventos e revisao operacional.
+O webhook de assinatura valida callbacks pela API Appmax e atualiza o ledger de pagamentos/entitlements quando a assinatura ja esta ligada a conta. Ainda faltam conciliação administrativa integral dos estados `review` e dos callbacks de pedido/assinatura criados pelo checkout inicial, ledger completo de ciclos e conciliação automática de estornos/chargebacks. A fila de pausa/retomada durante isenções tem tentativas limitadas, estados de revisão e proteção contra retomada de pausas manuais; a chamada externa permanece desligada até credenciais/escopos sandbox e homologação operacional.
 
 A tela administrativa `Credenciais presentes` informa somente que as quatro variaveis do webhook existem; nao prova escopos, instalacao Appmax, produto, `external_id` do sandbox ou evento real validado. Para tokenizacao, tambem e obrigatorio `APPMAX_SANDBOX_EXTERNAL_ID`. O fluxo nao pode ser testado ponta a ponta ate que as credenciais e o identificador dedicados da sandbox estejam configurados e uma homologacao Appmax seja executada.
