@@ -296,3 +296,53 @@ async def create_subscription_from_order(order_id: str) -> dict[str, str]:
         raise
     except (httpx.HTTPError, ValueError, TypeError, KeyError) as exc:
         raise AppmaxCheckoutError("Appmax subscription creation failed") from exc
+
+
+async def set_subscription_benefit_pause(subscription_id: str, *, pause_until: str | None) -> str:
+    """Apply and verify a sandbox pause or reactivation for benefit automation."""
+    if not is_configured() or not subscription_id.isdigit():
+        raise AppmaxConfigurationError("Appmax sandbox subscription sync is not configured")
+    enabled = os.getenv("CONECTA_APPMAX_BENEFIT_SYNC_ENABLED", "").strip().lower() in {"1", "true", "yes"}
+    if not enabled:
+        raise AppmaxConfigurationError("Appmax benefit synchronization is disabled")
+    action = "pause" if pause_until else "activate"
+    try:
+        async with httpx.AsyncClient(timeout=_CHECKOUT_TIMEOUT, trust_env=False, follow_redirects=False) as client:
+            token = await _merchant_access_token(client)
+            headers = {"Authorization": f"Bearer {token}", "Accept": "application/json", "Content-Type": "application/json"}
+            url = f"{API_URL}/v1/subscriptions/{subscription_id}"
+            current_response = await client.get(url, headers=headers)
+            current = _appmax_data(current_response)
+            data = current.get("subscription", current)
+            if not isinstance(data, dict):
+                raise AppmaxCheckoutError("Appmax subscription response is invalid")
+            returned_id = data.get("subscription_id", data.get("id"))
+            if str(returned_id) != subscription_id:
+                raise AppmaxCheckoutError("Appmax subscription identity mismatch")
+            current_status = str(data.get("status", "")).strip().lower()
+            if action == "pause" and current_status not in {"active", "paused"}:
+                raise AppmaxCheckoutError("Appmax subscription is not eligible for a benefit pause")
+            if action == "activate" and current_status not in {"paused", "active"}:
+                raise AppmaxCheckoutError("Appmax subscription is not eligible for benefit reactivation")
+            if action == "pause" and current_status == "paused" and pause_until:
+                if str(data.get("paused_until", ""))[:10] == pause_until:
+                    return "paused"
+            if action == "activate" and current_status == "active":
+                return "active"
+            endpoint = f"{url}/{'pause' if action == 'pause' else 'activate'}"
+            payload = {"paused_until": pause_until, "reason": "vivaion_conecta_student_benefit"} if action == "pause" else None
+            changed_response = await client.patch(endpoint, headers=headers, json=payload)
+            changed = _appmax_data(changed_response)
+            result = changed.get("subscription", changed)
+            if not isinstance(result, dict):
+                raise AppmaxCheckoutError("Appmax subscription mutation response is invalid")
+            changed_id = result.get("subscription_id", result.get("id"))
+            status = str(result.get("status", "")).strip().lower()
+            expected = "paused" if action == "pause" else "active"
+            if str(changed_id) != subscription_id or status != expected:
+                raise AppmaxCheckoutError("Appmax subscription mutation was not confirmed")
+            return status
+    except AppmaxCheckoutError:
+        raise
+    except (httpx.HTTPError, ValueError, TypeError, KeyError) as exc:
+        raise AppmaxCheckoutError("Appmax subscription synchronization failed") from exc

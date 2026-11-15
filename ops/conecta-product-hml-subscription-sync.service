@@ -1,0 +1,26 @@
+[Unit]
+Description=Vivaion Conecta HML sync benefit pause with Appmax sandbox
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=vivaion-conecta-product-hml
+Group=vivaion-conecta-product-hml
+WorkingDirectory=/srv/vivaion-conecta/product-hml/current
+EnvironmentFile=/etc/vivaion-conecta-product-hml.env
+ExecStart=/srv/vivaion-conecta/product-hml/current/venv/bin/python -m tools.process_subscription_sync
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6

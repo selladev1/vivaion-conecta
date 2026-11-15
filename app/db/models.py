@@ -489,6 +489,8 @@ class CommercialSubscription(Base):
     next_billing_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     paused_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     paused_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    benefit_pause_active: Mapped[bool] = mapped_column(nullable=False, default=False, server_default="false")
+    benefit_pause_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     canceled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
@@ -504,6 +506,33 @@ class CommercialSubscription(Base):
         CheckConstraint("current_period_ends_at IS NULL OR current_period_starts_at IS NULL OR current_period_ends_at > current_period_starts_at", name="ck_commercial_subscription_period"),
         Index("ix_commercial_subscription_account_status", "account_id", "status", "updated_at"),
         Index("ix_commercial_subscription_due", "status", "next_billing_at"),
+    )
+
+
+class CommercialSubscriptionOperation(Base):
+    """Durable, idempotent request to synchronize an Appmax subscription."""
+    __tablename__ = "commercial_subscription_operations"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    subscription_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("commercial_subscriptions.id", ondelete="RESTRICT"), nullable=False)
+    operation_key: Mapped[str] = mapped_column(String(160), nullable=False, unique=True)
+    action: Mapped[str] = mapped_column(String(16), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="queued")
+    desired_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    next_attempt_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    last_error_code: Mapped[str | None] = mapped_column(String(80))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    subscription: Mapped[CommercialSubscription] = relationship()
+    __table_args__ = (
+        CheckConstraint("action IN ('pause','activate')", name="ck_subscription_operation_action"),
+        CheckConstraint("status IN ('queued','processing','retry','completed','review','superseded')", name="ck_subscription_operation_status"),
+        CheckConstraint("attempts >= 0", name="ck_subscription_operation_attempts"),
+        Index("ix_subscription_operation_due", "status", "next_attempt_at", "created_at"),
+        Index("ix_subscription_operation_target", "subscription_id", "status", "created_at"),
     )
 
 

@@ -30,7 +30,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from app.db.session import create_product_engine, create_session_factory
 from app.commercial_access import commercial_entitlement_accessible
 from app.db.models import (
-    Account, AccountBillingProfile, AccountContact, AccountCredential, AccountSession, AccountNotification, AccountReferralCode, AuditEvent, BenefitRule, CommercialCheckoutAttempt, CommercialEntitlement, CommercialPayment, CommercialSubscription, CommercialSubscriptionPolicy, DashboardAdminRequest, EmailOutbox, EmailVerificationToken, ExternalIdentity, GamificationBadgeEvent, GamificationConfig, GamificationPointEntry, PasswordSetupToken, PasswordResetToken, ReferralAttribution, ServiceReview, ServiceReviewInvitation,
+    Account, AccountBillingProfile, AccountContact, AccountCredential, AccountSession, AccountNotification, AccountReferralCode, AuditEvent, BenefitRule, CommercialCheckoutAttempt, CommercialEntitlement, CommercialPayment, CommercialSubscription, CommercialSubscriptionOperation, CommercialSubscriptionPolicy, DashboardAdminRequest, EmailOutbox, EmailVerificationToken, ExternalIdentity, GamificationBadgeEvent, GamificationConfig, GamificationPointEntry, PasswordSetupToken, PasswordResetToken, ReferralAttribution, ServiceReview, ServiceReviewInvitation,
     ProfessionalDocument, ProfessionalProfile, ProfileVersion, ProviderEvent, StaffMembership,
     StudentAffiliation, StudentCourseCompletion, StudentProductBenefit,
 )
@@ -900,6 +900,15 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             checkout_attention_count = int(db.scalar(select(func.count()).select_from(CommercialCheckoutAttempt).where(
                 CommercialCheckoutAttempt.status.in_(["initiating", "processing", "review"]),
             )) or 0)
+            operation_rows = db.execute(
+                select(CommercialSubscriptionOperation, CommercialSubscription.provider_subscription_id)
+                .join(CommercialSubscription, CommercialSubscription.id == CommercialSubscriptionOperation.subscription_id)
+                .where(CommercialSubscriptionOperation.status.in_(("queued", "retry", "processing", "review")))
+                .order_by(CommercialSubscriptionOperation.created_at.desc()).limit(100)
+            ).all()
+            operation_counts = db.execute(select(
+                CommercialSubscriptionOperation.status, func.count()
+            ).group_by(CommercialSubscriptionOperation.status)).all()
             active_policy = next((row for row in policies if row.active), None)
             from app.services.appmax_api import is_checkout_configured, is_configured
             appmax_webhook_configured = is_configured()
@@ -936,9 +945,28 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     "current_period_ends_at": row.current_period_ends_at.isoformat() if row.current_period_ends_at else None,
                     "next_billing_at": row.next_billing_at.isoformat() if row.next_billing_at else None,
                     "paused_until": row.paused_until.isoformat() if row.paused_until else None,
+                    "benefit_pause_active": row.benefit_pause_active,
+                    "benefit_pause_until": row.benefit_pause_until.isoformat() if row.benefit_pause_until else None,
                     "canceled_at": row.canceled_at.isoformat() if row.canceled_at else None,
                     "updated_at": row.updated_at.isoformat() if row.updated_at else None,
                 } for row, email in subscription_rows],
+                "subscription_operations": [{
+                    "id": str(row.id),
+                    "provider_subscription_id": provider_id,
+                    "action": row.action,
+                    "status": row.status,
+                    "desired_until": row.desired_until.isoformat() if row.desired_until else None,
+                    "attempts": row.attempts,
+                    "next_attempt_at": row.next_attempt_at.isoformat() if row.next_attempt_at else None,
+                    "last_error_code": row.last_error_code,
+                    "created_at": row.created_at.isoformat() if row.created_at else None,
+                } for row, provider_id in operation_rows],
+                "subscription_operation_totals": {str(status): int(count) for status, count in operation_counts},
+                "subscription_sync": {
+                    "enabled": os.getenv("CONECTA_APPMAX_BENEFIT_SYNC_ENABLED", "").strip().lower() in {"1", "true", "yes"},
+                    "provider": "appmax_sandbox",
+                    "configuration_ready": appmax_webhook_configured,
+                },
                 "unlinked_appmax_events": [{
                     "event_id": row.provider_event_id,
                     "subscription_id": (row.normalized_data or {}).get("subscription_id"),
@@ -1571,6 +1599,9 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             elif event_name == "subscription_cancelation":
                 subscription.status = "canceled"
                 subscription.canceled_at = now
+                subscription.benefit_pause_active = False
+                subscription.benefit_pause_until = None
+                db.execute(text("UPDATE commercial_subscription_operations SET status='superseded', updated_at=now() WHERE subscription_id=:sid AND status IN ('queued','retry')"), {"sid": subscription.id})
             elif event_name == "subscription_charge_failed":
                 subscription.status = "past_due"
                 if subscription.professional_id is not None:

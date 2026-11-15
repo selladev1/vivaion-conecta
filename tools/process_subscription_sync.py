@@ -1,0 +1,178 @@
+"""Reconcile and process a bounded batch of HML Appmax benefit operations."""
+from __future__ import annotations
+
+import asyncio
+import json
+from datetime import datetime, timedelta, timezone
+
+from sqlalchemy import func, select
+
+from app.db.models import CommercialSubscription, CommercialSubscriptionOperation
+from app.db.session import create_product_engine, create_session_factory
+from app.services.appmax_api import AppmaxConfigurationError, set_subscription_benefit_pause
+from app.services.student_benefits import refresh_student_benefit_entitlement
+from app.services.subscription_sync import appmax_sync_enabled
+
+LIMIT = 20
+MAX_ATTEMPTS = 8
+
+
+def reconcile(session_factory) -> int:
+    queued = 0
+    with session_factory() as db:
+        accounts = db.scalars(select(CommercialSubscription.account_id).where(
+            CommercialSubscription.provider == "appmax",
+            CommercialSubscription.status.in_(("active", "paused")),
+        ).distinct().limit(500)).all()
+        for account_id in accounts:
+            queued += int(refresh_student_benefit_entitlement(db, account_id) is not None)
+        db.commit()
+    return int(queued)
+
+
+def process_one(session_factory, operation_id) -> str:
+    now = datetime.now(timezone.utc)
+    with session_factory() as db:
+        operation = db.scalar(select(CommercialSubscriptionOperation).where(
+            CommercialSubscriptionOperation.id == operation_id,
+        ).with_for_update(skip_locked=True))
+        if operation is None or operation.status not in {"queued", "retry"} or operation.next_attempt_at > now:
+            return "skipped"
+        subscription = db.scalar(select(CommercialSubscription).where(
+            CommercialSubscription.id == operation.subscription_id,
+        ).with_for_update())
+        if subscription is None or subscription.provider != "appmax":
+            operation.status = "review"
+            operation.last_error_code = "invalid_subscription_target"
+            operation.updated_at = now
+            db.commit()
+            return "review"
+        if operation.action == "pause" and subscription.status == "paused" and not subscription.benefit_pause_active:
+            operation.status = "review"
+            operation.last_error_code = "provider_paused_without_benefit_ownership"
+            operation.updated_at = now
+            db.commit()
+            return "review"
+        if operation.action == "activate" and not subscription.benefit_pause_active:
+            operation.status = "superseded"
+            operation.last_error_code = "pause_not_owned_by_benefit"
+            operation.updated_at = now
+            db.commit()
+            return "superseded"
+        operation.status = "processing"
+        operation.attempts += 1
+        operation.updated_at = now
+        provider_id = subscription.provider_subscription_id
+        action = operation.action
+        desired_until = operation.desired_until
+        db.commit()
+
+    try:
+        until_date = desired_until.date().isoformat() if action == "pause" and desired_until else None
+        confirmed = asyncio.run(set_subscription_benefit_pause(provider_id, pause_until=until_date))
+        with session_factory() as db:
+            operation = db.scalar(select(CommercialSubscriptionOperation).where(
+                CommercialSubscriptionOperation.id == operation_id,
+            ).with_for_update())
+            subscription = db.scalar(select(CommercialSubscription).where(
+                CommercialSubscription.id == operation.subscription_id,
+            ).with_for_update()) if operation else None
+            if operation is None or subscription is None:
+                return "lost_after_provider_confirmation"
+            now = datetime.now(timezone.utc)
+            expected = "paused" if action == "pause" else "active"
+            if confirmed != expected:
+                operation.status = "review"
+                operation.last_error_code = "provider_status_mismatch"
+                db.commit()
+                return "review"
+            subscription.provider_status = confirmed
+            subscription.last_verified_at = now
+            stale_operation = operation.status != "processing"
+            if action == "pause":
+                subscription.status = "paused"
+                subscription.paused_at = subscription.paused_at or now
+                subscription.paused_until = desired_until
+                subscription.benefit_pause_active = True
+                subscription.benefit_pause_until = desired_until
+            else:
+                subscription.status = "active"
+                subscription.paused_at = None
+                subscription.paused_until = None
+                subscription.benefit_pause_active = False
+                subscription.benefit_pause_until = None
+            if not stale_operation:
+                operation.status = "completed"
+                operation.last_error_code = None
+                operation.completed_at = now
+            else:
+                operation.last_error_code = "provider_confirmed_after_supersede"
+            operation.updated_at = now
+            db.commit()
+            return "superseded_provider_state_applied" if stale_operation else "completed"
+    except AppmaxConfigurationError:
+        with session_factory() as db:
+            operation = db.scalar(select(CommercialSubscriptionOperation).where(
+                CommercialSubscriptionOperation.id == operation_id,
+            ).with_for_update())
+            if operation:
+                operation.status = "queued"
+                operation.attempts = max(0, operation.attempts - 1)
+                operation.last_error_code = "provider_not_configured"
+                operation.updated_at = datetime.now(timezone.utc)
+                db.commit()
+        return "waiting_configuration"
+    except Exception as exc:
+        with session_factory() as db:
+            operation = db.scalar(select(CommercialSubscriptionOperation).where(
+                CommercialSubscriptionOperation.id == operation_id,
+            ).with_for_update())
+            if operation:
+                now = datetime.now(timezone.utc)
+                operation.status = "review" if operation.attempts >= MAX_ATTEMPTS else "retry"
+                delay = min(60 * (2 ** min(operation.attempts, 8)), 21600)
+                operation.next_attempt_at = now + timedelta(seconds=delay)
+                operation.last_error_code = type(exc).__name__[:80]
+                operation.updated_at = now
+                db.commit()
+        return "review" if operation and operation.status == "review" else "retry"
+
+
+def main() -> None:
+    engine = create_product_engine()
+    try:
+        session_factory = create_session_factory(engine)
+        if not appmax_sync_enabled():
+            with session_factory() as db:
+                pending = int(db.scalar(select(func.count()).select_from(CommercialSubscriptionOperation).where(
+                    CommercialSubscriptionOperation.status.in_(("queued", "retry")),
+                )) or 0)
+            print(json.dumps({"enabled": False, "pending": pending, "processed": 0}, sort_keys=True))
+            return
+        reconciled = reconcile(session_factory)
+        with session_factory() as db:
+            stale = db.scalars(select(CommercialSubscriptionOperation).where(
+                CommercialSubscriptionOperation.status == "processing",
+                CommercialSubscriptionOperation.updated_at < datetime.now(timezone.utc) - timedelta(minutes=10),
+            ).with_for_update(skip_locked=True).limit(LIMIT)).all()
+            for row in stale:
+                row.status = "retry"
+                row.next_attempt_at = datetime.now(timezone.utc)
+                row.last_error_code = "recovered_after_worker_timeout"
+            db.commit()
+            ids = db.scalars(select(CommercialSubscriptionOperation.id).where(
+                CommercialSubscriptionOperation.status.in_(("queued", "retry")),
+                CommercialSubscriptionOperation.next_attempt_at <= datetime.now(timezone.utc),
+            ).order_by(CommercialSubscriptionOperation.created_at).limit(LIMIT)).all()
+        outcomes = {}
+        for operation_id in ids:
+            result = process_one(session_factory, operation_id)
+            outcomes[result] = outcomes.get(result, 0) + 1
+        print(json.dumps({"enabled": True, "accounts_with_benefit": reconciled,
+                          "processed": len(ids), "outcomes": outcomes}, sort_keys=True))
+    finally:
+        engine.dispose()
+
+
+if __name__ == "__main__":
+    main()

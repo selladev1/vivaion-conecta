@@ -88,6 +88,9 @@ def refresh_student_benefit_entitlement(session: Session, account_id: uuid.UUID,
     ).with_for_update())
     starts_at, expires_at, max_rule_version = calculate_student_benefit_period(session, account_id)
 
+    from app.services.subscription_sync import queue_benefit_subscription_sync
+    queue_benefit_subscription_sync(session, account_id, expires_at, now=now)
+
     if profile is None:
         return expires_at
 
