@@ -917,17 +917,51 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     raise HTTPException(403, "Acesso de administração necessário")
             pending_reviews = db.scalar(select(func.count()).select_from(ProfileVersion).where(ProfileVersion.status == "pending_review")) or 0
             approved_profiles = db.scalar(select(func.count()).select_from(ProfessionalProfile).where(ProfessionalProfile.professional_status == "approved")) or 0
+            visible_profiles = db.scalar(
+                select(func.count(ProfessionalProfile.id))
+                .join(Account, Account.id == ProfessionalProfile.account_id)
+                .join(ProfileVersion, ProfileVersion.id == ProfessionalProfile.approved_version_id)
+                .where(
+                    ProfessionalProfile.professional_status == "approved",
+                    ProfessionalProfile.suspended.is_(False),
+                    Account.status == "active",
+                    ProfileVersion.status == "approved",
+                    select(CommercialEntitlement.id).where(
+                        CommercialEntitlement.professional_id == ProfessionalProfile.id,
+                        commercial_entitlement_accessible(datetime.now(timezone.utc)),
+                    ).exists(),
+                )
+            ) or 0
             active_benefits = db.scalar(select(func.count()).select_from(StudentProductBenefit).where(StudentProductBenefit.status == "active")) or 0
             linked_students = db.scalar(select(func.count()).select_from(StudentAffiliation).where(StudentAffiliation.status == "active")) or 0
             pending_documents = db.scalar(select(func.count()).select_from(ProfessionalDocument).where(ProfessionalDocument.scan_status == "quarantined")) or 0
+            pending_service_reviews = db.scalar(select(func.count()).select_from(ServiceReview).where(ServiceReview.status == "pending_review")) or 0
+            unlinked_appmax_events = db.scalar(select(func.count()).select_from(ProviderEvent).where(
+                ProviderEvent.provider == "appmax", ProviderEvent.processing_status == "received",
+            )) or 0
+            subscription_operations_attention = db.scalar(select(func.count()).select_from(CommercialSubscriptionOperation).where(
+                CommercialSubscriptionOperation.status.in_(("queued", "retry", "processing", "review")),
+            )) or 0
+            email_outbox_pending = db.scalar(select(func.count()).select_from(EmailOutbox).where(
+                EmailOutbox.status.in_(("pending", "processing")),
+            )) or 0
+            email_outbox_dead = db.scalar(select(func.count()).select_from(EmailOutbox).where(
+                EmailOutbox.status == "dead",
+            )) or 0
             provider_events = db.execute(select(ProviderEvent.processing_status, func.count()).group_by(ProviderEvent.processing_status)).all()
             return {
                 "environment": env,
                 "pending_reviews": int(pending_reviews),
                 "approved_profiles": int(approved_profiles),
+                "published_profiles": int(visible_profiles),
                 "active_product_benefits": int(active_benefits),
                 "linked_students": int(linked_students),
                 "quarantined_documents": int(pending_documents),
+                "pending_service_reviews": int(pending_service_reviews),
+                "unlinked_appmax_events": int(unlinked_appmax_events),
+                "subscription_operations_attention": int(subscription_operations_attention),
+                "email_outbox_pending": int(email_outbox_pending),
+                "email_outbox_dead": int(email_outbox_dead),
                 "provider_events": {str(status): int(count) for status, count in provider_events},
             }
 
