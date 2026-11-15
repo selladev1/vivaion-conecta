@@ -313,8 +313,15 @@ class BenefitRuleInput(StrictModel):
 
 class SubscriptionPolicyInput(StrictModel):
     monthly_price_cents: int = Field(ge=100, le=1_000_000)
-    grace_days: int = Field(ge=0, le=180)
+    grace_days: int = Field(default=60, ge=60, le=60)
     pause_during_student_benefit: bool = True
+
+    @field_validator("pause_during_student_benefit")
+    @classmethod
+    def preserve_student_benefit_pause(cls, value: bool) -> bool:
+        if value is not True:
+            raise ValueError("A cobrança deve pausar durante o benefício Student")
+        return value
 
 
 class GamificationConfigInput(StrictModel):
