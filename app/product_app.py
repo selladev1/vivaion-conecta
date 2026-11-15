@@ -1010,6 +1010,11 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             appmax_events = int(db.scalar(select(func.count()).select_from(ProviderEvent).where(
                 ProviderEvent.provider == "appmax",
             )) or 0)
+            unlinked_appmax_count = int(db.scalar(select(func.count()).select_from(ProviderEvent).where(
+                ProviderEvent.provider == "appmax",
+                ProviderEvent.processing_status == "received",
+                ProviderEvent.normalized_data["reason"].as_string() == "subscription_not_linked_to_account",
+            )) or 0)
             appmax_receiver_configured = all(os.getenv(key, "").strip() for key in (
                 "APPMAX_SANDBOX_CLIENT_ID", "APPMAX_SANDBOX_CLIENT_SECRET",
                 "APPMAX_SANDBOX_SITE_ID", "APPMAX_SANDBOX_APP_ID",
@@ -1029,6 +1034,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     "verified_webhook_ledger": True,
                     "checkout_ready": False,
                     "entitlements_automated": False,
+                    "unlinked_events": unlinked_appmax_count,
                     "status": "awaiting_provider_configuration" if not appmax_receiver_configured else "checkout_and_account_link_pending",
                 },
                 "integration": {
