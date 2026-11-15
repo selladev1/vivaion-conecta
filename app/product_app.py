@@ -29,7 +29,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from app.db.session import create_product_engine, create_session_factory
 from app.commercial_access import commercial_entitlement_accessible
 from app.db.models import (
-    Account, AccountContact, AccountCredential, AccountSession, AccountNotification, AccountReferralCode, AuditEvent, BenefitRule, CommercialEntitlement, DashboardAdminRequest, EmailOutbox, EmailVerificationToken, ExternalIdentity, GamificationBadgeEvent, GamificationConfig, GamificationPointEntry, PasswordSetupToken, PasswordResetToken, ReferralAttribution, ServiceReview, ServiceReviewInvitation,
+    Account, AccountContact, AccountCredential, AccountSession, AccountNotification, AccountReferralCode, AuditEvent, BenefitRule, CommercialEntitlement, CommercialSubscriptionPolicy, DashboardAdminRequest, EmailOutbox, EmailVerificationToken, ExternalIdentity, GamificationBadgeEvent, GamificationConfig, GamificationPointEntry, PasswordSetupToken, PasswordResetToken, ReferralAttribution, ServiceReview, ServiceReviewInvitation,
     ProfessionalDocument, ProfessionalProfile, ProfileVersion, ProviderEvent, StaffMembership,
     StudentAffiliation, StudentCourseCompletion, StudentProductBenefit,
 )
@@ -309,6 +309,12 @@ class BenefitRuleInput(StrictModel):
         if value not in allowed:
             raise ValueError("Natureza de produto não reconhecida; use outro para naturezas ainda sem categoria própria")
         return value
+
+
+class SubscriptionPolicyInput(StrictModel):
+    monthly_price_cents: int = Field(ge=100, le=1_000_000)
+    grace_days: int = Field(ge=0, le=180)
+    pause_during_student_benefit: bool = True
 
 
 class GamificationConfigInput(StrictModel):
@@ -746,6 +752,88 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             db.commit()
             return {"product_reference": row.product_reference, "version": row.version,
                     "duration_months": row.duration_months, "active": row.active}
+
+
+    @app.get("/api/v1/admin/subscriptions")
+    def dashboard_admin_subscriptions(request: Request):
+        identity = verify_dashboard_admin_request(request, "conecta:subscriptions:read")
+        with session_factory() as db:
+            require_admin_actor(db, request, identity)
+            policies = db.scalars(select(CommercialSubscriptionPolicy).order_by(
+                CommercialSubscriptionPolicy.version.desc()).limit(100)).all()
+            entitlement_counts = db.execute(select(
+                CommercialEntitlement.status, func.count()
+            ).group_by(CommercialEntitlement.status)).all()
+            active_policy = next((row for row in policies if row.active), None)
+            return {
+                "policy": ({
+                    "version": active_policy.version,
+                    "monthly_price_cents": active_policy.monthly_price_cents,
+                    "grace_days": active_policy.grace_days,
+                    "pause_during_student_benefit": active_policy.pause_during_student_benefit,
+                    "created_at": active_policy.created_at.isoformat() if active_policy.created_at else None,
+                } if active_policy else None),
+                "policy_history": [{
+                    "version": row.version,
+                    "monthly_price_cents": row.monthly_price_cents,
+                    "grace_days": row.grace_days,
+                    "pause_during_student_benefit": row.pause_during_student_benefit,
+                    "active": row.active,
+                    "changed_by": row.changed_by,
+                    "created_at": row.created_at.isoformat() if row.created_at else None,
+                } for row in policies],
+                "commercial_entitlements": {str(status): int(count) for status, count in entitlement_counts},
+                "billing_provider": {"configured": False, "status": "not_connected"},
+                "note": "A política fica versionada. Ativar cobrança depende da integração e validação do provedor de pagamentos.",
+            }
+
+    @app.post("/api/v1/admin/subscriptions/policy", status_code=201)
+    def dashboard_admin_create_subscription_policy(data: SubscriptionPolicyInput, request: Request):
+        permission = "conecta:subscriptions:write"
+        identity = verify_dashboard_admin_request(request, permission)
+        with session_factory() as db:
+            actor, request_id = require_admin_actor(db, request, identity)
+            if request_id:
+                record_dashboard_admin_request(db, (actor, request_id), permission)
+            if db.bind is not None and db.bind.dialect.name == "postgresql":
+                db.execute(select(func.pg_advisory_xact_lock(func.hashtext("conecta-subscription-policy"))))
+            policies = db.scalars(select(CommercialSubscriptionPolicy).order_by(
+                CommercialSubscriptionPolicy.version.desc()).with_for_update()).all()
+            next_version = (policies[0].version if policies else 0) + 1
+            for policy in policies:
+                if policy.active:
+                    policy.active = False
+            row = CommercialSubscriptionPolicy(
+                version=next_version,
+                monthly_price_cents=data.monthly_price_cents,
+                grace_days=data.grace_days,
+                pause_during_student_benefit=data.pause_during_student_benefit,
+                active=True,
+                changed_by=actor,
+            )
+            db.add(row)
+            db.add(AuditEvent(
+                actor_account_id=None,
+                action="subscription.policy_version_created",
+                target_type="commercial_subscription_policy",
+                target_id=f"v{next_version}",
+                details={
+                    "dashboard_actor_id": actor,
+                    "request_id": request_id,
+                    "monthly_price_cents": data.monthly_price_cents,
+                    "grace_days": data.grace_days,
+                    "pause_during_student_benefit": data.pause_during_student_benefit,
+                    "existing_entitlements_unchanged": True,
+                },
+            ))
+            db.commit()
+            return {
+                "version": row.version,
+                "monthly_price_cents": row.monthly_price_cents,
+                "grace_days": row.grace_days,
+                "pause_during_student_benefit": row.pause_during_student_benefit,
+                "active": row.active,
+            }
 
     @app.get("/api/v1/admin/audit")
     def dashboard_admin_audit(request: Request, page: int = 1, page_size: int = 50, action: str | None = None):

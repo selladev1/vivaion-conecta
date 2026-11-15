@@ -430,6 +430,27 @@ class CommercialEntitlement(Base):
     )
 
 
+class CommercialSubscriptionPolicy(Base):
+    """Versioned commercial terms; each edit affects new billing periods only."""
+    __tablename__ = "commercial_subscription_policies"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, unique=True)
+    monthly_price_cents: Mapped[int] = mapped_column(Integer, nullable=False)
+    grace_days: Mapped[int] = mapped_column(Integer, nullable=False, default=60)
+    pause_during_student_benefit: Mapped[bool] = mapped_column(nullable=False, default=True)
+    active: Mapped[bool] = mapped_column(nullable=False, default=True)
+    changed_by: Mapped[str] = mapped_column(String(160), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        CheckConstraint("version > 0", name="ck_subscription_policy_version"),
+        CheckConstraint("monthly_price_cents BETWEEN 100 AND 1000000", name="ck_subscription_policy_price"),
+        CheckConstraint("grace_days BETWEEN 0 AND 180", name="ck_subscription_policy_grace"),
+        Index("ix_subscription_policy_active", "active", "version"),
+    )
+
+
 class BenefitRule(Base):
     __tablename__ = "benefit_rules"
 
