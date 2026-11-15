@@ -1,0 +1,49 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  type Overview = {
+    account: { email: string; status: string };
+    student: { linked: boolean; benefit_starts_at: string | null; benefit_expires_at: string | null; benefit_days_remaining: number | null };
+    gamification: { points_total: number; verified_referrals: number; points_history: { event_key: string; points_delta: number; title: string; created_at: string | null }[]; badges: { key: string; title: string; description: string; category: string; created_at: string | null }[] };
+    student_products: { nature: string; released_at: string; benefit_months: number }[];
+    course_completions: { nature: string; completed_at: string }[];
+  };
+  let data = $state<Overview | null>(null);
+  let referralUrl = $state('');
+  let busy = $state(true);
+  let error = $state('');
+  let message = $state('');
+  function csrfToken() { const token = document.cookie.split('; ').find((part) => part.startsWith('conecta_csrf='))?.split('=').slice(1).join('='); return token ? decodeURIComponent(token) : ''; }
+  function nature(value: string) { return ({ pos_graduacao: 'Pós-graduação', formacao: 'Formação', curso_livre: 'Curso livre', mentoria: 'Mentoria', evento: 'Evento', imersao: 'Imersão', seminario: 'Seminário', outro: 'Outro produto' } as Record<string, string>)[value] ?? 'Produto Vivaion'; }
+  function date(value: string | null) { return value ? new Date(value).toLocaleDateString('pt-BR') : '—'; }
+  onMount(async () => {
+    try {
+      const response = await fetch('/api/v1/account/overview', { credentials: 'same-origin' });
+      if (response.status === 401) { window.location.replace('/conta?next=/conta/painel'); return; }
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.detail ?? 'Não foi possível carregar sua conta.');
+      data = result;
+      const referral = await fetch('/api/v1/referrals/code', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-Conecta-Request': 'product', 'X-CSRF-Token': csrfToken() }, body: JSON.stringify({}) });
+      if (referral.ok) referralUrl = (await referral.json()).referral_url ?? '';
+    } catch (cause) { error = cause instanceof Error ? cause.message : 'Serviço indisponível.'; }
+    finally { busy = false; }
+  });
+  async function copyReferral() { try { await navigator.clipboard.writeText(referralUrl); message = 'Link de indicação copiado.'; } catch { message = 'Copie o link exibido e compartilhe.'; } }
+  async function logout() {
+    const response = await fetch('/api/v1/auth/logout', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-Conecta-Request': 'product', 'X-CSRF-Token': csrfToken() }, body: JSON.stringify({}) });
+    if (response.ok) window.location.assign('/'); else error = 'Não foi possível encerrar a sessão. Tente novamente.';
+  }
+</script>
+<svelte:head><title>Minha conta — Vivaion Conecta</title><meta name="description" content="Benefícios Vivaion, selos e pontos da sua conta Conecta." /></svelte:head>
+<div class="top-line"></div><header><a class="brand" href="/" aria-label="Vivaion Conecta início"><img src="/vivaion-mark.svg" alt="" width="40" height="40"/><span><small>VIVAION</small><strong>conecta<span>.</span></strong></span></a><nav><a href="/profissional/rascunho">Perfil profissional</a><a href="/conta/avisos">Avisos</a><a href="/conta/cobranca">Cobrança</a><button class="logout" onclick={logout}>Sair</button></nav></header>
+<main><p class="eyebrow">SUA CONTA CONECTA</p><h1>Seu espaço.</h1>{#if busy}<p>Carregando sua conta…</p>{:else if error}<p class="alert" role="alert">{error}</p>{:else if data}
+  <p class="lead">{data.account.email}</p>
+  <section class="cards"><article class="card feature"><span>BENEFÍCIO VIVAION</span><h2>{data.student.benefit_days_remaining !== null ? `${data.student.benefit_days_remaining} dias` : data.student.linked ? 'Sem período ativo' : 'Conta não vinculada'}</h2>{#if data.student.benefit_expires_at}<p>Seu período gratuito vai até <strong>{date(data.student.benefit_expires_at)}</strong>. Acesso e conclusão acadêmica são exibidos separadamente.</p>{:else}<p>{data.student.linked ? 'Não há benefício de produto ativo neste momento.' : 'Vincule sua conta Vivaion pelo cadastro profissional para sincronizar produtos e benefícios.'}</p>{/if}<a href="/profissional/rascunho">Ver vínculo Vivaion e perfil</a></article>
+  <article class="card score"><span>PONTOS</span><strong>{data.gamification.points_total}</strong><p>{data.gamification.verified_referrals} indicações verificadas</p></article></section>
+  <section class="panel"><h2>Selos conquistados</h2>{#if data.gamification.badges.length}<ul class="badges">{#each data.gamification.badges as badge}<li><span class="medal">✦</span><div><strong>{badge.title}</strong><small>{badge.description || 'Conquista Vivaion Conecta'} · {badge.category}</small></div></li>{/each}</ul>{:else}<p class="muted">Seus selos aparecerão aqui quando você conquistar um.</p>{/if}</section>
+  <section class="panel"><h2>Produtos e formação</h2><p class="muted">Acesso ao produto e conclusão acadêmica são informações diferentes.</p>{#if data.student_products.length}<h3>Acessos liberados</h3><ul>{#each data.student_products as product}<li><strong>{nature(product.nature)}</strong><span>Liberado em {date(product.released_at)} · {product.benefit_months} meses de benefício</span></li>{/each}</ul>{/if}{#if data.course_completions.length}<h3>Conclusões registradas</h3><ul>{#each data.course_completions as completion}<li><strong>{nature(completion.nature)} concluído</strong><span>Concluído em {date(completion.completed_at)}</span></li>{/each}</ul>{/if}{#if !data.student_products.length && !data.course_completions.length}<p class="muted">Nenhum produto ou conclusão Vivaion foi sincronizado com esta conta.</p>{/if}</section>
+  <section class="panel"><h2>Convide alguém</h2><p class="muted">A indicação conta depois que a nova pessoa cria a conta e confirma o e-mail.</p>{#if referralUrl}<label>Seu link<input readonly value={referralUrl}/></label><button onclick={copyReferral}>Copiar link</button>{/if}{#if message}<p class="success" role="status">{message}</p>{/if}</section>
+  <section class="panel"><h2>Atividade de pontos</h2>{#if data.gamification.points_history.length}<ul>{#each data.gamification.points_history as item}<li><strong>{item.title}</strong><span>{item.points_delta > 0 ? '+' : ''}{item.points_delta} ponto(s) · {date(item.created_at)}</span></li>{/each}</ul>{:else}<p class="muted">Suas indicações e avaliações aprovadas poderão gerar pontos conforme as regras vigentes.</p>{/if}</section>
+{/if}</main><footer>VIVAION <strong>conecta.</strong></footer>
+<style>
+.top-line{height:18px;background:var(--color-vivaion-navy)}header{max-width:1120px;margin:auto;padding:24px 26px;display:flex;align-items:center;justify-content:space-between}.brand{display:flex;gap:9px;align-items:center;text-decoration:none;color:var(--color-vivaion-navy)}.brand span{display:grid}.brand small{font-size:9px;font-weight:800;letter-spacing:.24em}.brand strong{font-size:23px;letter-spacing:-.06em}.brand strong span,footer strong{color:var(--color-vivaion-orange)}nav{display:flex;align-items:center;gap:20px}nav a,.logout{color:#31556d;text-decoration:none;font-size:13px;font-weight:650}.logout{border:0;background:none;cursor:pointer;font:inherit}main{max-width:850px;margin:44px auto 80px;padding:0 22px}.eyebrow{font-size:10px;font-weight:800;letter-spacing:.18em;color:#39728c}h1{font-size:clamp(40px,8vw,64px);letter-spacing:-.06em;line-height:1;color:var(--color-vivaion-navy);margin:12px 0}.lead,.muted{color:#65747c;line-height:1.55}.cards{display:grid;grid-template-columns:2fr 1fr;gap:18px;margin:28px 0}.card,.panel{background:white;border:1px solid #e8e5dc;border-radius:14px;padding:24px;margin:18px 0}.card span{font-size:10px;font-weight:800;letter-spacing:.14em;color:#39728c}.card h2{font-size:32px;margin:12px 0;color:var(--color-vivaion-navy)}.feature{background:#fff9ef}.card p,.panel p{color:#65747c;line-height:1.55;font-size:14px}.card a{color:#0b5880;font-weight:700}.score strong{display:block;font-size:52px;color:var(--color-vivaion-navy);margin-top:16px}.panel h2{color:var(--color-vivaion-navy);margin:0 0 12px}.panel h3{font-size:14px;color:#31556d;margin-top:22px}.panel ul{list-style:none;margin:0;padding:0}.panel li{display:flex;align-items:center;justify-content:space-between;gap:15px;padding:13px 0;border-top:1px solid #edf0ed}.panel li span{font-size:12px;color:#65747c;text-align:right}.badges li{justify-content:flex-start}.badges li div{display:grid;gap:4px}.badges li small{color:#65747c}.medal{background:#fff2df;border-radius:99px;padding:10px;color:#a56c20}.panel label{display:grid;gap:8px;font-weight:700;font-size:13px;color:#334e5e}.panel input{height:46px;border:1px solid #cbd2d6;border-radius:7px;padding:0 12px;width:100%}.panel button{margin-top:12px;background:var(--color-vivaion-navy);border:0;border-radius:7px;color:white;font-weight:700;padding:12px 18px}.alert,.success{padding:12px;border-radius:8px;background:#fff1e8;color:#803d16}.success{background:#edf6ef;color:#245937}footer{max-width:1120px;margin:auto;padding:20px 26px;color:#61717b;font-size:12px}@media(max-width:600px){header{padding:18px 20px;align-items:flex-start}nav{gap:10px;flex-wrap:wrap;justify-content:flex-end}nav a{font-size:11px}.cards{grid-template-columns:1fr}.panel li{align-items:flex-start;flex-direction:column}.panel li span{text-align:left}}
+</style>

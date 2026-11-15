@@ -3343,6 +3343,82 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             _session_row, account = result
             return {"account_id": str(account.id), "email": account.email_normalized}
 
+    @app.get("/api/v1/account/overview")
+    def account_overview(request: Request):
+        raw_session = request.cookies.get("conecta_session", "")
+        now = datetime.now(timezone.utc)
+        with session_factory() as db:
+            result = get_session(db, raw_session) if raw_session else None
+            if result is None:
+                raise HTTPException(401, "Autenticação necessária")
+            _session_row, account = result
+            affiliation = db.get(StudentAffiliation, account.id)
+            starts_at, expires_at, _rule_version = calculate_student_benefit_period(db, account.id)
+            point_rows = db.scalars(
+                select(GamificationPointEntry).where(GamificationPointEntry.account_id == account.id)
+                .order_by(GamificationPointEntry.created_at.desc(), GamificationPointEntry.id.desc()).limit(20)
+            ).all()
+            points_total = int(db.scalar(
+                select(func.coalesce(func.sum(GamificationPointEntry.points_delta), 0))
+                .where(GamificationPointEntry.account_id == account.id)
+            ) or 0)
+            grants = db.scalars(
+                select(GamificationBadgeEvent).where(
+                    GamificationBadgeEvent.account_id == account.id,
+                    GamificationBadgeEvent.action == "awarded",
+                    ~GamificationBadgeEvent.id.in_(select(GamificationBadgeEvent.reversal_of).where(
+                        GamificationBadgeEvent.action == "revoked",
+                        GamificationBadgeEvent.reversal_of.is_not(None),
+                    )),
+                ).order_by(GamificationBadgeEvent.created_at.desc()).limit(100)
+            ).all()
+            products = db.scalars(select(StudentProductBenefit).where(
+                StudentProductBenefit.account_id == account.id,
+                StudentProductBenefit.provider == "vivaion_student",
+                StudentProductBenefit.status == "active",
+            ).order_by(StudentProductBenefit.access_released_at.desc()).limit(100)).all()
+            completions = db.scalars(select(StudentCourseCompletion).where(
+                StudentCourseCompletion.account_id == account.id,
+                StudentCourseCompletion.provider == "vivaion_student",
+            ).order_by(StudentCourseCompletion.completed_at.desc()).limit(100)).all()
+            referrals = int(db.scalar(select(func.count()).select_from(ReferralAttribution).where(
+                ReferralAttribution.referrer_account_id == account.id,
+                ReferralAttribution.status == "verified",
+            )) or 0)
+            expires = expires_at.astimezone(timezone.utc) if expires_at else None
+            days_remaining = max(0, (expires.date() - now.date()).days) if expires else None
+            return {
+                "account": {"email": account.email_normalized, "status": account.status},
+                "student": {
+                    "linked": bool(affiliation and affiliation.status == "active"),
+                    "benefit_starts_at": starts_at.isoformat() if starts_at else None,
+                    "benefit_expires_at": expires.isoformat() if expires else None,
+                    "benefit_days_remaining": days_remaining,
+                },
+                "gamification": {
+                    "points_total": max(0, points_total),
+                    "verified_referrals": referrals,
+                    "points_history": [{
+                        "event_key": row.event_key, "points_delta": row.points_delta,
+                        "title": (row.award_snapshot or {}).get("rule_title") or (row.award_snapshot or {}).get("badge_title") or row.event_key,
+                        "created_at": row.created_at.isoformat() if row.created_at else None,
+                    } for row in point_rows],
+                    "badges": [{
+                        "key": row.badge_key, "title": (row.event_snapshot or {}).get("badge_title", row.badge_key),
+                        "description": (row.event_snapshot or {}).get("badge_description", ""),
+                        "category": (row.event_snapshot or {}).get("badge_category", "custom"),
+                        "created_at": row.created_at.isoformat() if row.created_at else None,
+                    } for row in grants],
+                },
+                "student_products": [{
+                    "nature": item.product_type, "released_at": item.access_released_at.isoformat(),
+                    "benefit_months": item.benefit_months,
+                } for item in products],
+                "course_completions": [{
+                    "nature": item.product_type, "completed_at": item.completed_at.isoformat(),
+                } for item in completions],
+            }
+
     @app.get("/api/v1/account/notifications")
     def account_notifications(request: Request):
         raw_session = request.cookies.get("conecta_session", "")
