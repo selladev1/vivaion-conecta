@@ -9,6 +9,8 @@ from datetime import datetime, timezone
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.taxonomy import normalize
+
 from app.db.models import (
     Account, GamificationBadgeEvent, GamificationConfig, GamificationPointEntry,
     StudentCourseCompletion, StudentProductBenefit,
@@ -214,7 +216,8 @@ def _award_badge_points(
 def evaluate_badges_for_event(
     session: Session, *, account_id: uuid.UUID, event_key: str,
     source_reference: str, product_reference: str | None = None,
-    purchase_reference: str | None = None, at: datetime | None = None,
+    purchase_reference: str | None = None, course_topics: list[str] | None = None,
+    at: datetime | None = None,
 ) -> list[GamificationBadgeEvent]:
     """Award currently effective badges without rewriting past awards.
 
@@ -245,6 +248,12 @@ def evaluate_badges_for_event(
         required_product = criteria.get("product_reference")
         if required_product and product_reference != required_product:
             continue
+        configured_search_topics = config.payload.get("search_topics", [])
+        if kind in {"course_access", "course_completion"} and configured_search_topics:
+            event_topics = {normalize(str(topic)) for topic in (course_topics or []) if normalize(str(topic))}
+            badge_topics = {normalize(str(topic)) for topic in configured_search_topics if normalize(str(topic))}
+            if not event_topics.intersection(badge_topics):
+                continue
         if kind == "referral_count" and event_key != "referral.verified":
             continue
         if kind == "review_count" and event_key not in {"review.submitted", "review.received"}:

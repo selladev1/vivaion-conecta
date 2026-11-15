@@ -34,7 +34,7 @@ from app.db.models import (
     ProfessionalDocument, ProfessionalProfile, ProfessionalRequirement, ProfileVersion, ProviderEvent, StaffMembership,
     StudentAffiliation, StudentCourseCompletion, StudentProductBenefit,
 )
-from app.taxonomy import PROFESSIONS, AUDIENCES, TOPICS, normalize, phrase
+from app.taxonomy import PROFESSIONS, AUDIENCES, TOPICS, normalize, phrase, privacy_violation
 from app.search import search_catalog
 from app.services.profile_drafts import get_profile_draft, save_profile_draft
 from app.services.student_benefits import apply_student_product_event, calculate_student_benefit_period, refresh_student_benefit_entitlement
@@ -781,7 +781,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             if not isinstance(priority, int) or isinstance(priority, bool) or not 0 <= priority <= 1000:
                 raise HTTPException(422, "A prioridade do selo precisa estar entre 0 e 1000")
             topics = payload.get("search_topics", [])
-            if not isinstance(topics, list) or len(topics) > 30 or any(not isinstance(topic, str) or not topic.strip() or len(topic) > 80 for topic in topics):
+            if not isinstance(topics, list) or len(topics) > 30 or any(not isinstance(topic, str) or not topic.strip() or len(topic) > 80 or privacy_violation(topic) for topic in topics):
                 raise HTTPException(422, "Os temas de busca do selo são inválidos")
             expected_categories = {
                 "course_access": "vivaion_course_access",
@@ -2143,6 +2143,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
         expected_issuer = os.getenv("VIVAION_STUDENT_ISSUER", "https://student.vivaion.com.br").strip()
         if issuer != expected_issuer:
             raise HTTPException(401, "Emissor inválido")
+        course_topics: list[str] = []
         if event_type == "student.conecta.opted_in":
             required = {"event_id", "event_type", "issuer", "subject", "email", "email_verified", "consent_version", "consented_at"}
             allowed = required | {"cpf_fingerprint"}
@@ -2162,8 +2163,19 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             source_changed_at = source_changed_at.astimezone(timezone.utc)
         elif event_type in {"student.conecta.product_granted", "student.conecta.product_revoked"}:
             base_fields = {"event_id", "event_type", "issuer", "subject", "source_reference", "product_type", "changed_at"}
-            if set(event) not in (base_fields | {"access_released_at"}, base_fields | {"purchased_at"}, base_fields | {"access_released_at", "benefit_fraction"}, base_fields | {"purchased_at", "benefit_fraction"}):
+            product_fields = set(event) - {"search_topics"}
+            allowed_product_fields = (
+                base_fields | {"access_released_at"}, base_fields | {"purchased_at"},
+                base_fields | {"access_released_at", "benefit_fraction"},
+                base_fields | {"purchased_at", "benefit_fraction"},
+            )
+            if product_fields not in allowed_product_fields:
                 raise HTTPException(422, "Evento de produto inválido")
+            course_topics = event.get("search_topics", [])
+            if (not isinstance(course_topics, list) or len(course_topics) > 30
+                    or any(not isinstance(topic, str) or not topic.strip() or len(topic.strip()) > 80 or privacy_violation(topic) for topic in course_topics)):
+                raise HTTPException(422, "Temas do curso inválidos")
+            course_topics = list(dict.fromkeys(topic.strip() for topic in course_topics))
             source_reference = str(event.get("source_reference", ""))
             product_type = event.get("product_type")
             released_text = event.get("access_released_at", event.get("purchased_at", ""))
@@ -2184,6 +2196,14 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             email = None
         elif event_type == "student.conecta.course_completed":
             allowed = {"event_id", "event_type", "issuer", "subject", "source_reference", "product_type", "completed_at", "changed_at"}
+            completion_fields = set(event) - {"search_topics"}
+            if completion_fields != allowed:
+                raise HTTPException(422, "Evento de conclusão inválido")
+            course_topics = event.get("search_topics", [])
+            if (not isinstance(course_topics, list) or len(course_topics) > 30
+                    or any(not isinstance(topic, str) or not topic.strip() or len(topic.strip()) > 80 or privacy_violation(topic) for topic in course_topics)):
+                raise HTTPException(422, "Temas do curso inválidos")
+            course_topics = list(dict.fromkeys(topic.strip() for topic in course_topics))
             source_reference = str(event.get("source_reference", ""))
             product_type = event.get("product_type")
             try:
@@ -2191,8 +2211,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 source_changed_at = datetime.fromisoformat(str(event.get("changed_at", "")).replace("Z", "+00:00"))
             except ValueError:
                 raise HTTPException(422, "Evento de conclusão inválido") from None
-            if (set(event) != allowed
-                    or not re.fullmatch(r"[a-f0-9]{64}", source_reference)
+            if (not re.fullmatch(r"[a-f0-9]{64}", source_reference)
                     or not isinstance(product_type, str)
                     or product_type not in {"pos_graduacao", "formacao", "curso_livre", "mentoria", "evento", "imersao", "seminario", "outro"}
                     or completed_at.tzinfo is None or source_changed_at.tzinfo is None):
@@ -2307,7 +2326,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                             evaluate_badges_for_event(
                                 db, account_id=account.id, event_key="course.access_released",
                                 source_reference=f"{source_reference}:{event_id}", product_reference=product_type,
-                                purchase_reference=source_reference, at=access_released_at,
+                                purchase_reference=source_reference, course_topics=course_topics, at=access_released_at,
                             )
                         elif event_type == "student.conecta.product_revoked":
                             revoke_access_badges(
@@ -2355,7 +2374,8 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                         pass
                     evaluate_badges_for_event(
                         db, account_id=account.id, event_key="course.completed",
-                        source_reference=source_reference, product_reference=product_type, at=completed_at,
+                        source_reference=source_reference, product_reference=product_type,
+                        course_topics=course_topics, at=completed_at,
                     )
                     stored.processing_status = "processed"
                     outcome = "course_completion_recorded"
