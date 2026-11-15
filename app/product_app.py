@@ -605,11 +605,12 @@ class ProductRequestGuard(BaseHTTPMiddleware):
             signed_student_event = request.method == "POST" and request.url.path == "/api/v1/integrations/vivaion/events"
             signed_eduzz_event = request.method == "POST" and request.url.path == "/api/v1/integrations/eduzz/webhook"
             appmax_event = request.method == "POST" and request.url.path == "/api/v1/integrations/appmax/webhook"
+            appmax_validation = request.method == "POST" and request.url.path == "/api/v1/integrations/appmax/validate"
             signed_dashboard_admin = request.url.path.startswith("/api/v1/admin/") and bool(request.headers.get("x-conecta-dashboard-signature"))
             document_upload = request.method == "POST" and request.url.path == "/api/v1/professionals/documents"
-            if not signed_student_event and not signed_eduzz_event and not appmax_event and not signed_dashboard_admin and request.headers.get("origin") not in self.origins:
+            if not signed_student_event and not signed_eduzz_event and not appmax_event and not appmax_validation and not signed_dashboard_admin and request.headers.get("origin") not in self.origins:
                 return JSONResponse({"detail": "Origem não autorizada"}, 403, headers={"Cache-Control": "no-store"})
-            if not signed_student_event and not signed_eduzz_event and not appmax_event and not signed_dashboard_admin and request.headers.get("x-conecta-request") != "product":
+            if not signed_student_event and not signed_eduzz_event and not appmax_event and not appmax_validation and not signed_dashboard_admin and request.headers.get("x-conecta-request") != "product":
                 return JSONResponse({"detail": "Cabeçalho de requisição ausente"}, 403)
             content_type = request.headers.get("content-type", "").split(";")[0].strip().lower()
             if document_upload:
@@ -632,7 +633,7 @@ class ProductRequestGuard(BaseHTTPMiddleware):
         if request.url.path.startswith("/api/v1/"):
             client = request.client.host if request.client else "unknown"
             route = request.url.path.rsplit("/", 1)[-1]
-            limits = {"register": 5, "login": 10, "verify-email": 10, "set-password": 5, "request-reset": 3, "reset-password": 5, "events": 60, "webhook": 120, "draft": 30, "logout": 30, "search": 60, "documents": 8, "submit": 5, "decision": 30, "student-link": 5, "billing-identity": 5, "checkout": 5, "pay": 5, "invitations": 20, "service-reviews": 5}
+            limits = {"register": 5, "login": 10, "verify-email": 10, "set-password": 5, "request-reset": 3, "reset-password": 5, "events": 60, "webhook": 120, "validate": 5, "draft": 30, "logout": 30, "search": 60, "documents": 8, "submit": 5, "decision": 30, "student-link": 5, "billing-identity": 5, "checkout": 5, "pay": 5, "invitations": 20, "service-reviews": 5}
             if request.method in {"POST", "PUT"} and route in limits and not self.limiter.allow(client, route, limits[route]):
                 return JSONResponse({"detail": "Muitas tentativas. Tente novamente em um minuto."}, 429,
                                     headers={"Retry-After": "60", "Cache-Control": "no-store"})
@@ -1440,6 +1441,8 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     "receiver_configured": appmax_receiver_configured,
                     "events_received": appmax_events,
                     "verified_webhook_ledger": True,
+                    "installation_validation_path": "/api/v1/integrations/appmax/validate",
+                    "installation_validation_ready": os.getenv("APPMAX_SANDBOX_NUMERIC_APP_ID", "").strip().isdigit(),
                     "checkout_ready": False,
                     "entitlements_automated": False,
                     "unlinked_events": unlinked_appmax_count,
@@ -1818,6 +1821,34 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
         return search_catalog(
             profiles, query=data.query, profession=profession_filter,
             city=data.city, page=data.page, page_size=data.page_size,
+        )
+
+    @app.post("/api/v1/integrations/appmax/validate", status_code=200)
+    async def validate_appmax_installation(request: Request):
+        # Appmax's installation health check is unsigned. Restrict it to the numeric
+        # app ID configured by Vivaion; never persist credentials from this request.
+        try:
+            payload = json.loads(await request.body())
+        except (ValueError, TypeError, json.JSONDecodeError, UnicodeDecodeError):
+            raise HTTPException(422, "Payload de validação Appmax inválido") from None
+        app_id = payload.get("app_id") if isinstance(payload, dict) else None
+        configured_app_id = os.getenv("APPMAX_SANDBOX_NUMERIC_APP_ID", "").strip()
+        if not configured_app_id.isdigit():
+            raise HTTPException(503, "ID numérico do app Appmax HML ainda não configurado")
+        if isinstance(app_id, bool) or not isinstance(app_id, int) or app_id <= 0:
+            raise HTTPException(422, "O app_id numérico é obrigatório")
+        if str(app_id) != configured_app_id:
+            raise HTTPException(403, "Appmax app_id não autorizado")
+        from app.services.appmax_api import persist_sandbox_external_id
+        external_id = str(uuid.uuid4())
+        try:
+            persist_sandbox_external_id(external_id)
+        except (OSError, ValueError):
+            raise HTTPException(503, "Não foi possível persistir o external_id da instalação Appmax") from None
+        return JSONResponse(
+            {"external_id": external_id, "alias": "Vivaion Conecta HML"},
+            status_code=200,
+            headers={"Cache-Control": "no-store"},
         )
 
     @app.post("/api/v1/integrations/appmax/webhook", status_code=202)

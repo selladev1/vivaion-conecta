@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import os
+import uuid
+from pathlib import Path
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
@@ -158,13 +160,56 @@ class AppmaxCheckoutError(RuntimeError):
     pass
 
 
-def is_checkout_configured() -> bool:
-    return is_configured() and bool(os.getenv("APPMAX_SANDBOX_EXTERNAL_ID", "").strip())
+def _external_id_path() -> Path:
+    return Path(os.getenv(
+        "APPMAX_SANDBOX_EXTERNAL_ID_FILE",
+        "/var/lib/vivaion-conecta-product-hml/appmax_external_id",
+    ))
 
 
 def sandbox_external_id() -> str | None:
-    value = os.getenv("APPMAX_SANDBOX_EXTERNAL_ID", "").strip()
-    return value if value else None
+    try:
+        value = _external_id_path().read_text(encoding="ascii").strip()
+    except FileNotFoundError:
+        value = os.getenv("APPMAX_SANDBOX_EXTERNAL_ID", "").strip()
+    except OSError:
+        return None
+    try:
+        parsed = uuid.UUID(value)
+    except (ValueError, AttributeError):
+        return None
+    return str(parsed) if parsed.version in {1, 2, 3, 4, 5} else None
+
+
+def persist_sandbox_external_id(value: str) -> None:
+    parsed = uuid.UUID(value)
+    if parsed.version != 4 or str(parsed) != value:
+        raise ValueError("Appmax external ID must be a canonical UUID v4")
+    destination = _external_id_path()
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    temporary = destination.with_name(f".{destination.name}.{uuid.uuid4().hex}.tmp")
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(descriptor, "w", encoding="ascii") as output:
+            output.write(value + "\n")
+            output.flush()
+            os.fsync(output.fileno())
+        os.replace(temporary, destination)
+        directory = os.open(destination.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+    except BaseException:
+        try:
+            temporary.unlink()
+        except FileNotFoundError:
+            pass
+        raise
+
+
+def is_checkout_configured() -> bool:
+    return is_configured() and bool(sandbox_external_id())
 
 
 async def _merchant_access_token(client: httpx.AsyncClient) -> str:
