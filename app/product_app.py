@@ -34,7 +34,7 @@ from app.db.models import (
     ProfessionalDocument, ProfessionalProfile, ProfessionalRequirement, ProfileVersion, ProviderEvent, StaffMembership,
     StudentAffiliation, StudentCourseCompletion, StudentProductBenefit,
 )
-from app.taxonomy import PROFESSIONS, AUDIENCES, TOPICS
+from app.taxonomy import PROFESSIONS, AUDIENCES, TOPICS, normalize, phrase
 from app.search import search_catalog
 from app.services.profile_drafts import get_profile_draft, save_profile_draft
 from app.services.student_benefits import apply_student_product_event, calculate_student_benefit_period, refresh_student_benefit_entitlement
@@ -469,6 +469,7 @@ class ProfessionalRequirementInput(StrictModel):
     specialty_document_required: bool = False
     guidance: str = Field(min_length=8, max_length=1000)
     source_urls: list[str] = Field(min_length=1, max_length=10)
+    search_terms: list[str] = Field(default_factory=list, max_length=30)
 
     @field_validator("classification")
     @classmethod
@@ -484,6 +485,14 @@ class ProfessionalRequirementInput(StrictModel):
         if len(values) != len(set(values)) or any(value not in allowed for value in values):
             raise ValueError("Invalid document requirement")
         return values
+
+    @field_validator("search_terms")
+    @classmethod
+    def validate_search_terms(cls, values: list[str]) -> list[str]:
+        cleaned = [" ".join(value.split()) for value in values]
+        if any(len(value) < 2 or len(value) > 80 for value in cleaned) or len({value.casefold() for value in cleaned}) != len(cleaned):
+            raise ValueError("Search terms must be unique phrases from 2 to 80 characters")
+        return cleaned
 
     @field_validator("source_urls")
     @classmethod
@@ -820,7 +829,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             for item in prior:
                 if item.active:
                     item.active = False
-            requirement_data = {"council_name": data.council_name.strip(), "requires_registration": data.requires_registration, "required_document_types": data.required_document_types, "specialty_document_required": data.specialty_document_required, "guidance": data.guidance.strip()}
+            requirement_data = {"council_name": data.council_name.strip(), "requires_registration": data.requires_registration, "required_document_types": data.required_document_types, "specialty_document_required": data.specialty_document_required, "guidance": data.guidance.strip(), "search_terms": data.search_terms}
             row = ProfessionalRequirement(profession_code=data.profession_code, version=version, label=" ".join(data.label.split()), classification=data.classification, requirements=requirement_data, source_urls=data.source_urls, active=True, created_by=actor)
             db.add(row)
             db.add(AuditEvent(actor_account_id=None, action="professional.requirement_version_created", target_type="professional_requirement", target_id=f"{data.profession_code}:v{version}", details={"dashboard_actor_id": actor, "request_id": request_id, "classification": data.classification, "existing_submissions_unchanged": True}))
@@ -1493,10 +1502,20 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
 
     @app.post("/api/v1/public/search")
     def public_search(data: PublicSearchInput):
-        if data.profession:
-            with session_factory() as db:
-                if db.scalar(select(ProfessionalRequirement.id).where(ProfessionalRequirement.profession_code == data.profession, ProfessionalRequirement.active.is_(True))) is None:
-                    raise HTTPException(422, "Área profissional indisponível")
+        profession_filter = data.profession
+        with session_factory() as db:
+            active_rules = db.scalars(select(ProfessionalRequirement).where(ProfessionalRequirement.active.is_(True))).all()
+            if data.profession and not any(item.profession_code == data.profession for item in active_rules):
+                raise HTTPException(422, "Área profissional indisponível")
+        if not profession_filter and data.query.strip():
+            normalized_query = normalize(data.query)
+            for item in active_rules:
+                configured_terms = item.requirements.get("search_terms", [])
+                fallback_terms = PROFESSIONS.get(item.profession_code, "")
+                aliases = [item.profession_code.replace("_", " "), item.label, fallback_terms, *configured_terms]
+                if any(term and phrase(normalized_query, normalize(str(term))) for term in aliases):
+                    profession_filter = item.profession_code
+                    break
         now = datetime.now(timezone.utc)
         active_entitlement = select(CommercialEntitlement.id).where(
             CommercialEntitlement.professional_id == ProfessionalProfile.id,
@@ -1593,7 +1612,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     profile.setdefault("gamification_points", 0)
                     profile.setdefault("badges", [])
         return search_catalog(
-            profiles, query=data.query, profession=data.profession,
+            profiles, query=data.query, profession=profession_filter,
             city=data.city, page=data.page, page_size=data.page_size,
         )
 
