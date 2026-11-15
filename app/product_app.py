@@ -362,6 +362,20 @@ class BenefitRuleInput(StrictModel):
         return value
 
 
+class AppmaxEventResolutionInput(StrictModel):
+    event_id: str = Field(pattern=r"^[a-f0-9]{64}$")
+    decision: str = Field(pattern=r"^(confirm_full_refund|confirm_partial_refund|confirm_chargeback|acknowledge_no_financial_change)$")
+    reason: str = Field(min_length=12, max_length=500)
+
+    @field_validator("reason")
+    @classmethod
+    def normalize_resolution_reason(cls, value: str) -> str:
+        value = " ".join(value.split())
+        if len(value) < 12:
+            raise ValueError("Registre um motivo de conciliação com pelo menos 12 caracteres")
+        return value
+
+
 class SubscriptionPolicyInput(StrictModel):
     monthly_price_cents: int = Field(ge=100, le=1_000_000)
     grace_days: int = Field(default=60, ge=60, le=60)
@@ -1113,6 +1127,132 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 },
                 "note": "Checkout sandbox cria uma tentativa vinculada à conta e só concede acesso após confirmar pagamento e assinatura na Appmax. Estados ambíguos permanecem em revisão; faltam homologação real do checkout, conciliação administrativa completa e automação idempotente de ciclos, estornos e pausa durante isenção.",
             }
+
+    @app.post("/api/v1/admin/subscriptions/appmax-events/resolve")
+    def dashboard_admin_resolve_appmax_event(data: AppmaxEventResolutionInput, request: Request):
+        permission = "conecta:subscriptions:write"
+        identity = verify_dashboard_admin_request(request, permission)
+        with session_factory() as db, db.begin():
+            actor, request_id = require_admin_actor(db, request, identity)
+            if request_id:
+                record_dashboard_admin_request(db, (actor, request_id), permission)
+            event_row = db.scalar(select(ProviderEvent).where(
+                ProviderEvent.provider == "appmax",
+                ProviderEvent.provider_event_id == data.event_id,
+                ProviderEvent.processing_status == "received",
+            ).with_for_update())
+            if event_row is None:
+                raise HTTPException(409, "Evento inexistente ou já conciliado")
+            normalized = dict(event_row.normalized_data or {})
+            if normalized.get("upstream_verified") is not True or normalized.get("event_type") != "order":
+                raise HTTPException(409, "Somente pedidos verificados pela API Appmax podem ser conciliados nesta fila")
+            event_name = str(normalized.get("event", ""))
+            order_id = str(normalized.get("order_id", ""))
+            verified_status = str(normalized.get("verified_order_status", "")).strip().lower()
+            amount_cents = normalized.get("verified_amount_cents")
+            if not order_id.isdigit():
+                raise HTTPException(409, "Pedido sem identificador válido; mantenha o evento em revisão")
+            now = datetime.now(timezone.utc)
+            outcome = "reviewed_no_financial_change"
+            payment_id = None
+            if data.decision == "acknowledge_no_financial_change":
+                if event_name not in {"order_paid", "order_approved"} or verified_status not in {"aprovado", "integrado"}:
+                    raise HTTPException(409, "Só é possível encerrar sem ajuste um pedido aprovado ou integrado")
+                payment = db.scalar(select(CommercialPayment).where(
+                    CommercialPayment.provider == "appmax",
+                    CommercialPayment.provider_order_id == order_id,
+                ).with_for_update())
+                if (payment is None or payment.status not in {"paid", "partially_refunded"}
+                        or not isinstance(amount_cents, int) or payment.amount_cents - payment.refunded_amount_cents != amount_cents):
+                    raise HTTPException(409, "O ledger do Conecta ainda não corresponde ao valor aprovado na Appmax")
+                payment_id = str(payment.id)
+            else:
+                payment = db.scalar(select(CommercialPayment).where(
+                    CommercialPayment.provider == "appmax",
+                    CommercialPayment.provider_order_id == order_id,
+                ).with_for_update())
+                if payment is None:
+                    raise HTTPException(409, "Pedido ainda não está vinculado a um pagamento do Conecta")
+                subscription = db.scalar(select(CommercialSubscription).where(
+                    CommercialSubscription.id == payment.subscription_id,
+                    CommercialSubscription.provider == "appmax",
+                ).with_for_update())
+                if subscription is None:
+                    raise HTTPException(409, "Pagamento sem assinatura Appmax vinculada")
+                if data.decision == "confirm_full_refund":
+                    if event_name != "order_refund" or verified_status != "estornado":
+                        raise HTTPException(409, "A API Appmax não confirma estorno integral para este evento")
+                    if payment.status not in {"paid", "partially_refunded"}:
+                        raise HTTPException(409, "O pagamento não está em estado conciliável para estorno")
+                    payment.refunded_amount_cents = payment.amount_cents
+                    payment.status = "refunded"
+                    outcome = "full_refund_confirmed"
+                elif data.decision == "confirm_partial_refund":
+                    if event_name != "order_partial_refund" or not isinstance(amount_cents, int):
+                        raise HTTPException(409, "O evento não tem estado e valor líquido verificados para estorno parcial")
+                    refund_cents = payment.amount_cents - amount_cents
+                    if not 0 < refund_cents < payment.amount_cents:
+                        raise HTTPException(409, "O valor líquido Appmax não comprova um estorno parcial válido")
+                    if payment.status not in {"paid", "partially_refunded"}:
+                        raise HTTPException(409, "O pagamento não está em estado conciliável para estorno parcial")
+                    payment.refunded_amount_cents = refund_cents
+                    payment.status = "partially_refunded"
+                    outcome = "partial_refund_confirmed"
+                elif data.decision == "confirm_chargeback":
+                    if event_name not in {"order_chargeback_in_treatment", "order_chargeback_gain"} or "chargeback" not in verified_status:
+                        raise HTTPException(409, "A API Appmax não confirma contestação para este pedido")
+                    if payment.status not in {"paid", "partially_refunded", "chargeback_pending"}:
+                        raise HTTPException(409, "O pagamento não está em estado conciliável para contestação")
+                    payment.status = "chargeback_won" if event_name == "order_chargeback_gain" else "chargeback_pending"
+                    outcome = payment.status
+                payment.updated_at = now
+                payment_id = str(payment.id)
+                historical_payment = bool(
+                    payment.paid_at is not None and subscription.current_period_starts_at is not None
+                    and payment.paid_at < subscription.current_period_starts_at
+                )
+                entitlement = None
+                if subscription.professional_id is not None:
+                    entitlement = db.scalar(select(CommercialEntitlement).where(
+                        CommercialEntitlement.professional_id == subscription.professional_id,
+                        CommercialEntitlement.source == "subscription",
+                        CommercialEntitlement.source_reference == subscription.provider_subscription_id,
+                    ).with_for_update())
+                if data.decision == "confirm_chargeback" and event_name == "order_chargeback_gain" and not historical_payment:
+                    if (subscription.current_period_ends_at is not None
+                            and subscription.current_period_ends_at > now and entitlement is not None):
+                        subscription.status = "active"
+                        entitlement.status = "subscription_active"
+                        entitlement.starts_at = subscription.current_period_starts_at or now
+                        entitlement.expires_at = subscription.current_period_ends_at
+                        outcome = "chargeback_won_access_restored_for_paid_period"
+                    else:
+                        subscription.status = "review"
+                        if entitlement is not None:
+                            entitlement.status = "revoked"
+                elif not historical_payment:
+                    subscription.status = "review"
+                    if entitlement is not None:
+                        entitlement.status = "revoked"
+                subscription.updated_at = now
+            normalized["reason"] = "admin_reconciled"
+            normalized["resolution"] = {
+                "decision": data.decision, "outcome": outcome, "reason": data.reason,
+                "dashboard_actor_id": actor, "resolved_at": now.isoformat(),
+                "payment_id": payment_id,
+            }
+            event_row.normalized_data = normalized
+            event_row.processing_status = "processed"
+            event_row.processed_at = now
+            db.add(AuditEvent(
+                actor_account_id=None, action="appmax.order_event_reconciled",
+                target_type="provider_event", target_id=data.event_id,
+                details={"dashboard_actor_id": actor, "request_id": request_id,
+                         "decision": data.decision, "outcome": outcome,
+                         "order_id": order_id, "payment_id": payment_id,
+                         "reason": data.reason},
+            ))
+            return {"event_id": data.event_id, "status": "processed", "outcome": outcome}
 
     @app.post("/api/v1/admin/subscriptions/policy", status_code=201)
     def dashboard_admin_create_subscription_policy(data: SubscriptionPolicyInput, request: Request):
