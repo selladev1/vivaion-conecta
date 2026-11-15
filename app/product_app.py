@@ -753,8 +753,15 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             event_key = payload.get("event_key")
             if event_key not in {"referral.verified", "review.submitted", "review.received", "course.access_released", "course.completed"}:
                 raise HTTPException(422, "Evento de gamificação não reconhecido")
-            if payload.get("recipient") not in {"actor", "target"}:
-                raise HTTPException(422, "Informe um destinatário válido")
+            expected_recipient = {
+                "referral.verified": "actor",
+                "review.submitted": "actor",
+                "review.received": "target",
+                "course.access_released": "actor",
+                "course.completed": "actor",
+            }[event_key]
+            if payload.get("recipient") != expected_recipient:
+                raise HTTPException(422, "O destinatário dos pontos é definido pelo evento verificado")
             points = payload.get("points", payload.get("points_per_star"))
             if not isinstance(points, int) or isinstance(points, bool) or not 1 <= points <= 10_000:
                 raise HTTPException(422, "A pontuação precisa ser um inteiro positivo")
