@@ -1906,6 +1906,12 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
         with session_factory() as db, db.begin():
             if db.bind is not None and db.bind.dialect.name == "postgresql":
                 db.execute(select(func.pg_advisory_xact_lock(func.hashtext(f"appmax:{event_id}"))))
+                # Serialize event linking with checkout finalization. If checkout wins,
+                # the event sees the subscription; if the webhook wins, checkout links
+                # its verified creation event after persisting the subscription.
+                db.execute(select(func.pg_advisory_xact_lock(
+                    func.hashtext(f"appmax:subscription:{subscription_id}"),
+                )))
             stored = db.scalar(select(ProviderEvent).where(
                 ProviderEvent.provider == "appmax",
                 ProviderEvent.provider_event_id == event_id,
@@ -2868,6 +2874,10 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             ).with_for_update())
             if row is None or row.account_id != checkout_account_id:
                 raise HTTPException(409, "Checkout precisa de conciliação administrativa")
+            if db.bind is not None and db.bind.dialect.name == "postgresql":
+                db.execute(select(func.pg_advisory_xact_lock(func.hashtext(
+                    f"appmax:subscription:{provider_subscription['subscription_id']}",
+                ))))
             existing_subscription = db.scalar(select(CommercialSubscription).where(
                 CommercialSubscription.provider == "appmax",
                 CommercialSubscription.provider_subscription_id == provider_subscription["subscription_id"],
@@ -2918,6 +2928,27 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             else:
                 row.status = "review"
                 raise HTTPException(409, "A assinatura precisa de conciliação administrativa")
+
+            linked_subscription = subscription if existing_subscription is None else existing_subscription
+            unlinked_events = db.scalars(select(ProviderEvent).where(
+                ProviderEvent.provider == "appmax",
+                ProviderEvent.processing_status == "received",
+                ProviderEvent.normalized_data["subscription_id"].as_string()
+                == provider_subscription["subscription_id"],
+            ).with_for_update()).all()
+            for provider_event in unlinked_events:
+                event_data = provider_event.normalized_data if isinstance(provider_event.normalized_data, dict) else {}
+                if (event_data.get("event") == "subscription_created"
+                        and event_data.get("verified_status") == "active"
+                        and event_data.get("upstream_verified") is True):
+                    provider_event.normalized_data = {
+                        **event_data,
+                        "local_subscription_id": str(linked_subscription.id),
+                        "entitlement_applied": True,
+                        "reason": "subscription_created_linked_after_checkout",
+                    }
+                    provider_event.processing_status = "processed"
+                    provider_event.processed_at = now
         return {"attempt_id": str(parsed_attempt_id), "status": "active",
                 "subscription_id": provider_subscription["subscription_id"],
                 "next_billing_at": next_charge_at.isoformat()}
