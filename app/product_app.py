@@ -29,7 +29,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from app.db.session import create_product_engine, create_session_factory
 from app.commercial_access import commercial_entitlement_accessible
 from app.db.models import (
-    Account, AccountContact, AccountCredential, AccountSession, AccountNotification, AccountReferralCode, AuditEvent, BenefitRule, CommercialEntitlement, CommercialSubscriptionPolicy, DashboardAdminRequest, EmailOutbox, EmailVerificationToken, ExternalIdentity, GamificationBadgeEvent, GamificationConfig, GamificationPointEntry, PasswordSetupToken, PasswordResetToken, ReferralAttribution, ServiceReview, ServiceReviewInvitation,
+    Account, AccountContact, AccountCredential, AccountSession, AccountNotification, AccountReferralCode, AuditEvent, BenefitRule, CommercialEntitlement, CommercialPayment, CommercialSubscription, CommercialSubscriptionPolicy, DashboardAdminRequest, EmailOutbox, EmailVerificationToken, ExternalIdentity, GamificationBadgeEvent, GamificationConfig, GamificationPointEntry, PasswordSetupToken, PasswordResetToken, ReferralAttribution, ServiceReview, ServiceReviewInvitation,
     ProfessionalDocument, ProfessionalProfile, ProfileVersion, ProviderEvent, StaffMembership,
     StudentAffiliation, StudentCourseCompletion, StudentProductBenefit,
 )
@@ -773,6 +773,20 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             entitlement_counts = db.execute(select(
                 CommercialEntitlement.status, func.count()
             ).group_by(CommercialEntitlement.status)).all()
+            subscription_rows = db.execute(
+                select(CommercialSubscription, Account.email_normalized)
+                .join(Account, Account.id == CommercialSubscription.account_id)
+                .order_by(CommercialSubscription.updated_at.desc()).limit(100)
+            ).all()
+            payment_rows = db.execute(
+                select(CommercialPayment, CommercialSubscription.provider_subscription_id, Account.email_normalized)
+                .join(CommercialSubscription, CommercialSubscription.id == CommercialPayment.subscription_id)
+                .join(Account, Account.id == CommercialSubscription.account_id)
+                .order_by(CommercialPayment.created_at.desc()).limit(100)
+            ).all()
+            subscription_counts = db.execute(select(
+                CommercialSubscription.status, func.count()
+            ).group_by(CommercialSubscription.status)).all()
             active_policy = next((row for row in policies if row.active), None)
             return {
                 "policy": ({
@@ -792,6 +806,37 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     "created_at": row.created_at.isoformat() if row.created_at else None,
                 } for row in policies],
                 "commercial_entitlements": {str(status): int(count) for status, count in entitlement_counts},
+                "subscription_totals": {str(status): int(count) for status, count in subscription_counts},
+                "subscriptions": [{
+                    "id": str(row.id),
+                    "account_email_masked": (email[:1] + "***@" + email.split("@", 1)[1]) if "@" in email else "***",
+                    "provider": row.provider,
+                    "provider_subscription_id": row.provider_subscription_id,
+                    "status": row.status,
+                    "provider_status": row.provider_status,
+                    "monthly_price_cents": row.monthly_price_cents,
+                    "policy_version": row.policy_version,
+                    "current_period_starts_at": row.current_period_starts_at.isoformat() if row.current_period_starts_at else None,
+                    "current_period_ends_at": row.current_period_ends_at.isoformat() if row.current_period_ends_at else None,
+                    "next_billing_at": row.next_billing_at.isoformat() if row.next_billing_at else None,
+                    "paused_until": row.paused_until.isoformat() if row.paused_until else None,
+                    "canceled_at": row.canceled_at.isoformat() if row.canceled_at else None,
+                    "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+                } for row, email in subscription_rows],
+                "payments": [{
+                    "id": str(row.id),
+                    "account_email_masked": (email[:1] + "***@" + email.split("@", 1)[1]) if "@" in email else "***",
+                    "provider": row.provider,
+                    "provider_order_id": row.provider_order_id,
+                    "provider_subscription_id": provider_subscription_id,
+                    "amount_cents": row.amount_cents,
+                    "refunded_amount_cents": row.refunded_amount_cents,
+                    "currency": row.currency,
+                    "status": row.status,
+                    "paid_at": row.paid_at.isoformat() if row.paid_at else None,
+                    "created_at": row.created_at.isoformat() if row.created_at else None,
+                } for row, provider_subscription_id, email in payment_rows],
+                "ledger_limit": 100,
                 "billing_provider": {
                     "provider": "appmax",
                     "configured": all(os.getenv(key, "").strip() for key in (

@@ -451,6 +451,70 @@ class CommercialSubscriptionPolicy(Base):
     )
 
 
+class CommercialSubscription(Base):
+    """Conecta-owned billing state, separate from the provider's event feed."""
+    __tablename__ = "commercial_subscriptions"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    account_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("accounts.id", ondelete="RESTRICT"), nullable=False)
+    professional_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("professional_profiles.id", ondelete="RESTRICT"))
+    provider: Mapped[str] = mapped_column(String(32), nullable=False)
+    provider_subscription_id: Mapped[str] = mapped_column(String(96), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="pending")
+    provider_status: Mapped[str | None] = mapped_column(String(32))
+    monthly_price_cents: Mapped[int] = mapped_column(Integer, nullable=False)
+    policy_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    current_period_starts_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    current_period_ends_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    next_billing_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    paused_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    paused_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    canceled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+    payments: Mapped[list[CommercialPayment]] = relationship(back_populates="subscription")
+    __table_args__ = (
+        UniqueConstraint("provider", "provider_subscription_id", name="uq_commercial_subscription_provider_id"),
+        CheckConstraint("provider IN ('appmax','eduzz')", name="ck_commercial_subscription_provider"),
+        CheckConstraint("status IN ('pending','active','paused','past_due','canceled','suspended','expired','review')", name="ck_commercial_subscription_status"),
+        CheckConstraint("monthly_price_cents BETWEEN 100 AND 1000000", name="ck_commercial_subscription_price"),
+        CheckConstraint("policy_version > 0", name="ck_commercial_subscription_policy_version"),
+        CheckConstraint("current_period_ends_at IS NULL OR current_period_starts_at IS NULL OR current_period_ends_at > current_period_starts_at", name="ck_commercial_subscription_period"),
+        Index("ix_commercial_subscription_account_status", "account_id", "status", "updated_at"),
+        Index("ix_commercial_subscription_due", "status", "next_billing_at"),
+    )
+
+
+class CommercialPayment(Base):
+    """Minimal payment/adjustment ledger; no raw gateway payload or card data."""
+    __tablename__ = "commercial_payments"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    subscription_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("commercial_subscriptions.id", ondelete="RESTRICT"), nullable=False)
+    provider: Mapped[str] = mapped_column(String(32), nullable=False)
+    provider_order_id: Mapped[str] = mapped_column(String(96), nullable=False)
+    amount_cents: Mapped[int] = mapped_column(Integer, nullable=False)
+    refunded_amount_cents: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    currency: Mapped[str] = mapped_column(String(3), nullable=False, default="BRL")
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="pending")
+    paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    settled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+    subscription: Mapped[CommercialSubscription] = relationship(back_populates="payments")
+    __table_args__ = (
+        UniqueConstraint("provider", "provider_order_id", name="uq_commercial_payment_provider_order"),
+        CheckConstraint("provider IN ('appmax','eduzz')", name="ck_commercial_payment_provider"),
+        CheckConstraint("amount_cents >= 0 AND refunded_amount_cents BETWEEN 0 AND amount_cents", name="ck_commercial_payment_amounts"),
+        CheckConstraint("status IN ('pending','paid','failed','partially_refunded','refunded','chargeback_pending','chargeback_lost','chargeback_won')", name="ck_commercial_payment_status"),
+        Index("ix_commercial_payment_subscription_created", "subscription_id", "created_at"),
+        Index("ix_commercial_payment_status_created", "status", "created_at"),
+    )
+
+
 class BenefitRule(Base):
     __tablename__ = "benefit_rules"
 
