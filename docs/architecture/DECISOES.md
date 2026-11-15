@@ -1,52 +1,35 @@
-# Arquitetura alvo do Vivaion Conecta
+# Arquitetura e decisões atuais do Vivaion Conecta
 
-## Decisoes desta etapa
+## Estado operacional — 15/11/2026
 
-- Manter FastAPI/Python: ja e o backend existente e atende a validacao e a API do produto. A modularizacao deve ocorrer dentro do backend atual, sem reescrita.
-- Adotar SvelteKit + TypeScript para os novos fluxos de conta, cadastro e painel. A interface demonstrativa atual permanece disponivel ate a nova interface cobrir os fluxos e passar pela revisao.
-- Definir PostgreSQL proprio do Conecta como persistencia de producao. SQLite atual permanece restrito a dados sinteticos de demonstracao; nao usar o banco academico nem o do Dashboard.
-- Organizar por dominio: identity, professionals, documents, reviews, profile_versions, subscriptions, benefits, search e admin.
-- O agregado em `professionals.py` concentra as regras de estado/publicacao. `app/services/` adiciona persistencia transacional para rascunhos, revisao humana e consulta publica; nao ha endpoint para submeter ou aprovar um perfil.
+- O produto roda em HML isolado na release `f3b6dbc`, com API FastAPI, interface SvelteKit e PostgreSQL próprio `vivaion_conecta_hml` na migration `0019_checkout_attempts`.
+- O produto não consulta o banco acadêmico `unyomdb`. A role de runtime tem acesso limitado ao banco Conecta HML.
+- O Dashboard de administração está integrado como microfrontend `/admin-dashboard/` dentro do vhost HML, com autenticação da plataforma em HML e BFF separado. Release `d3f7853`; ainda não foi instalado no Dashboard de produção.
+- Serviços de e-mail, varredura de documentos, avisos de vencimento e API/web do produto estão instalados no HML. `plataformaVivaion` permaneceu online e sem reinícios.
 
-## Regra de publicacao
+## Regras de domínio
 
-Um perfil pode ser publicado somente se houver uma versao aprovada pela equipe, situacao comercial `subscription_active` ou `exemption_active` e nenhuma suspensao. Uma versao submetida aguarda revisao sem substituir a ultima versao aprovada. Rejeitar uma atualizacao preserva o snapshot aprovado anterior. Suspensao interrompe a publicacao imediatamente.
+Um perfil só aparece na busca após aprovação humana de uma versão, situação comercial regular/isenta e ausência de suspensão. Uma edição submetida não substitui o último snapshot aprovado; rejeição preserva o anterior. A decisão humana registra ator, motivo e horário.
 
-A aprovacao exige ator humano, motivo e instante da decisao. Nenhuma funcao de IA deve poder criar essa decisao.
+A situação profissional e a situação comercial são independentes. Concessões de benefício têm origem e datas próprias. Estornos/revogação retiram o benefício associado à origem e recompõem a vigência; regras novas valem para eventos futuros. O livro de pontos é imutável e ajustes são lançamentos compensatórios auditados.
 
-## Contratos ainda necessarios antes de ligar usuarios reais
+Student é a autoridade de identidade, consentimento e produtos acadêmicos. A integração deve enviar projeções mínimas por eventos assinados; Conecta mantém contas, perfis, documentos, decisões, direitos comerciais, selos e busca. Não há consulta direta ao `unyomdb`.
 
-- Identificador estavel e fluxo de identidade Student, sem associacao automatica por e-mail/CPF.
-- Autenticacao, verificacao de e-mail, recuperacao de conta e papeis administrativos.
-- Migracao Alembic e repositorio PostgreSQL com transacoes; a demonstracao SQLite nao e a persistencia de producao.
-- Upload privado, varredura de arquivo, retencao e acesso administrativo auditavel.
-- Catalogo configuravel de produtos elegiveis e regras de mensalidade/isencao.
-- Entrega segura de frontend e backend, rate limits distribuidos, backups e resposta a incidentes.
+## Stack e limites
 
-Nao ativar cadastro real, upload documental, cobranca, SSO ou publicacao de profissionais ate que esses contratos e os controles correspondentes existam.
+- Backend: Python/FastAPI e SQLAlchemy/Alembic.
+- Interface do produto: SvelteKit, TypeScript e Tailwind.
+- Área administrativa do Dashboard: React/TypeScript, servida como microfrontend no HML e com BFF Node separado.
+- Persistência operacional do Conecta: PostgreSQL próprio por ambiente. Documentos permanecem em armazenamento privado e quarentena.
 
-## Esquema persistente em preparacao
+## Segurança e publicação
 
-A primeira migracao Alembic cria tabelas para contas, identidades externas pelo par issuer/subject, perfis e versoes, decisoes humanas, documentos em quarentena, direitos comerciais, regras configuraveis, eventos de provedor deduplicados e auditoria. Nenhuma regra de beneficio e ativada ou recebe prazo/preco padrao. A migracao e apenas preparada; nao foi aplicada a nenhum banco.
+Autorização é conferida pelo servidor em cada recurso. Sessões usam cookies protegidos e CSRF. Documentos não ficam na área pública e só podem ser liberados após verificação e revisão autorizada. O gateway Appmax nunca recebe acesso do navegador a segredos; cartão é tokenizado pelo SDK do provedor. Resultado ambíguo permanece em conciliação e não concede acesso.
 
-A camada SQLAlchemy descreve o esquema. `app/services/profile_drafts.py` grava rascunhos; `app/services/professionals.py` implementa envio interno, revisao e leitura publica. A demonstracao continua usando o SQLite existente e contas ficticias. A API de produto aceita um engine PostgreSQL isolado e oferece cadastro/login e leitura/salvamento de rascunho, mas nao ha banco provisionado/migrado, adaptador de e-mail ou integracao de producao nesta branch.
+## Lacunas confirmadas
 
-
-## Frontend
-
-A interface SvelteKit e uma aplicacao separada. Ela cobre busca demonstrativa, cadastro/login e edicao do rascunho, sem replicar autorizacao no navegador. A interface nunca e a fonte dos estados de aprovacao, direito comercial ou acesso a documentos. A nova API ainda nao esta integrada ao proxy/release do HML.
-
-A primeira migracao foi validada em modo SQL offline do Alembic para PostgreSQL; ainda nao foi aplicada a um banco real. O arquivo de configuracao de conexao deve vir exclusivamente de `CONECTA_DATABASE_URL`; o SQLite de demonstracao e rejeitado pelo construtor do banco de produto.
-
-## SvelteKit demo interface
-
-O frontend `web/` usa SvelteKit 3, Svelte 5, TypeScript, Vite 8 e Tailwind 4. A busca usa o catalogo ficticio; as telas `/conta` e `/profissional/rascunho` usam `/api/v1` para autenticar e salvar rascunhos. O proxy Vite e exclusivo ao desenvolvimento local e nao representa a configuracao do reverse proxy do HML.
-
-A versao atual do Node no host atende o requisito minimo (22.17). A auditoria npm registrou quatro alertas de severidade baixa em dependencias de desenvolvimento, originados por `deepmerge` carregado pelo plugin Svelte. Nao foi aplicado `npm audit fix --force`; deve-se revisar quando a cadeia upstream publicar correcao compatível.
-
-
-## Contas locais de profissionais (primeira base)
-
-A API de produto separada em `app/product_app.py` tem cadastro local com confirmação de e-mail, login por senha Scrypt, sessão opaca armazenada como hash, cookie de sessão HttpOnly, cookie CSRF separado e logout com validação CSRF. Contas Student podem ser pré-criadas com identidade pareada, sem credencial; o aluno define a senha por link de uso único enviado ao e-mail verificado. Respostas de login/cadastro não revelam se um e-mail existe.
-
-A API não inicia em `APP_ENV=production`. Em staging exige origem HTTPS, cookie Secure e adaptador de e-mail. O adaptador existente ainda precisa implementar envio de link para definir senha. O limitador atual é de processo único e serve ao desenvolvimento/HML; antes de escalar workers precisa de limitador compartilhado. A integração ainda não está ativada nem publicada; faltam migrations no banco isolado HML, serviço de produto, proxy e monitoramento operacional.
+- As credenciais e identificadores Appmax de sandbox ainda não estão configurados no HML, portanto o fluxo de checkout não foi homologado de ponta a ponta.
+- Pausa e retomada automática da assinatura durante benefício Student ainda não estão implementadas no gateway.
+- Worker e outbox do Student continuam sem ativação; o gate independente de homologação Student deve ser concluído antes de qualquer sincronização.
+- O modelo de profissão precisa incluir conselho, UF, registro e qualificações adicionais aplicáveis, com categorias documentais e processo humano por profissão.
+- Produção ainda depende de revisão de privacidade/retensão, restauração de backups, monitoramento, operação de suporte e piloto aprovado.

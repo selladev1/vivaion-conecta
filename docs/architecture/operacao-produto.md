@@ -1,25 +1,31 @@
 # Operação do produto Conecta
 
-## Separação de bancos
+## Ambientes e dados
 
-O produto usa PostgreSQL dedicado por aplicação: banco vivaion_conecta_hml, sem leitura direta do unyomdb. A conta Unix/PostgreSQL vivaion_conecta_hml_app usa autenticação local por peer; regras do cluster permitem a essa conta conectar apenas no banco Conecta HML. Migrações rodam separadas da conta de runtime. Não conceder CREATEDB, CREATEROLE, SUPERUSER nem privilégios em outros bancos.
+A produção da plataforma e o HML Conecta são separados. O produto HML está na release `f3b6dbc`, usa o PostgreSQL `vivaion_conecta_hml` e está na migration `0019_checkout_attempts`. A conta de runtime só deve acessar o banco Conecta HML; não conceder acesso ao `unyomdb`, privilégios de criação ou administração do cluster. Migrações rodam por usuário separado da aplicação.
 
-O banco HML recebeu as migrations 0001–0003 e contém apenas esquema e regras comerciais; não há contas ou perfis. As regras versionadas são: pós-graduação 12 meses, formação 6 meses e curso livre 3 meses. A role de runtime foi verificada sem acesso ao unyomdb.
+A área administrativa Vivaion Conecta usa um BFF separado e está montada como `/admin-dashboard/` no vhost HML. Release atual `d3f7853`. O Dashboard de produção não foi alterado.
 
-## E-mail transacional
+## E-mail e documentos
 
-O Conecta precisa de uma conta SMTP própria, com credencial guardada em arquivo de ambiente protegido fora do Git. Não reutilizar o arquivo .env do Dashboard e não usar credenciais SMTP compartilhadas da plataforma. Configure apenas SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASSWORD, MAIL_FROM, APP_PUBLIC_URL e SMTP_USE_SSL.
+O remetente SMTP dedicado está configurado em arquivo protegido fora do Git. O outbox durável é processado por timer systemd. O timer diário de avisos de vencimento está habilitado. Segredos, tokens e dados pessoais não devem aparecer em logs.
 
-Antes de habilitar cadastros reais, validar SPF, DKIM e alinhamento DMARC do remetente dedicado; testar entrega em uma caixa controlada; definir limites e alertas do provedor. A aplicação não envia teste automático nem registra tokens em logs. O adaptador está implementado, mas o remetente e as credenciais dedicadas ainda não existem na VPS.
+Documentos têm limite de 8 MB, ficam privados e passam por quarentena. `clamdscan` e ClamAV estão ativos em HML; somente arquivos com verificação limpa podem avançar para avaliação humana. A avaliação humana continua obrigatória para publicação profissional.
 
-## Integração Student
+## Cobrança
 
-A API Conecta aceita eventos assinados para adesão/revogação e concessões de produto. O Student hoje só emite eventos de adesão/revogação; compras e mudanças de produtos ainda não são emitidas. A origem deve enviar somente um identificador pareado e dados mínimos de produto. Nunca incluir CPF, e-mail, nome, valor pago ou título da fatura no evento de benefício.
+O checkout mensal de R$ 9,90 está implementado para Appmax sandbox, com tokenização no navegador, registro mínimo no banco e reconciliação fail-closed. Credenciais `APPMAX_SANDBOX_*` ainda faltam no HML; não considerar o checkout homologado e não ativar cobrança real até concluir o fluxo de ponta a ponta.
 
-O emissor e o worker Student permanecem desativados. A adesão/revogação e o outbox estão em alterações não publicadas; antes de habilitar será necessário instalar o receptor e emitir também eventos de produto. O teste do receptor usa uma chave efêmera em memória. Primeiro validar os eventos em uma integração isolada; somente depois ativar os flags de sincronização e entrega.
+A janela de atraso comercial definida é de 60 dias. Ainda falta automatizar pausa e retomada no gateway durante os períodos gratuitos Student. Eventos ambíguos, chargeback e estados sem vínculo não podem conceder acesso automaticamente.
 
-## Publicação
+## Student e benefícios
 
-A API de produto e as telas de upload/revisão existem no worktree, mas não estão instaladas nem conectadas ao vhost HML. O antivírus está ausente, então os arquivos ficam em quarentena. Não mudar o proxy nem remover o demo até que serviço isolado, remetente dedicado, scanner, eventos reais de produto, regras comerciais, integração de cobrança quando definida e rollback estejam instalados e verificados em HML.
+Conecta não consulta o banco Student. A origem deve enviar eventos assinados, deduplicáveis e com identificadores pareados e dados mínimos. A integração Student permanece desativada até instalar/validar ambiente HML próprio e concluir o gate operacional independente; não ativar flags em produção.
 
-Produção requer domínio/vhost próprio, DNS/TLS, política de privacidade e retenção revisadas, contas de equipe autorizadas, backups e restauração ensaiados, monitoramento, limites de tráfego e um piloto controlado. HML continua sem indexação.
+Os timers HML de outbox e avisos estão habilitados. O worker de benefícios deve ser monitorado e homologado com contas sintéticas antes de depender dele em operação real.
+
+## Verificações e limites
+
+Na conferência de 15/11/2026, API/web do produto e BFF administrativo estavam ativos, rotas locais HTTPS HML retornavam 200, health do BFF retornava `ok`, e `plataformaVivaion` estava online com zero reinícios. A rota protegida da API administrativa responde 401 sem sessão, como esperado.
+
+Antes de produção: concluir Appmax sandbox, integração Student HML, pausa/retomada de assinatura, catálogo regulatório e campos de conselho, revisão de privacidade e retenção, backups/restauração, monitoramento e piloto controlado. HML deve continuar com `noindex`.

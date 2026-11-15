@@ -8,18 +8,19 @@
 - Temas originados pela IA são apresentados como filtros removíveis. Removê-los desativa a IA para aquela consulta e preserva a busca por filtros.
 - Os resultados de uma pesquisa submetida entram uma única vez na grade e são animados com Web Animations API: começam como cartas sobrepostas e inclinadas na base da caixa de busca, depois chegam às células finais. A animação é cancelada em uma nova busca, torna os cards inertes enquanto ocultos e respeita `prefers-reduced-motion`.
 - Suite local: 80 testes aprovados; `node --check public/assets/app.js` e `git diff --check` aprovados. Validação em navegador local confirmou a busca determinística “Meu filho de 4 anos fala poucas palavras” com cinco perfis e a mensagem de tema correspondente.
-- A demonstração HML permanece separada; a API oficial, HML próprio, DNS/TLS e publicação ainda não foram conectados. Não houve alteração no serviço demo.
+- A demonstração sintética é apenas uma referência histórica deste aceite. O HML público atual usa a API e o frontend do produto, com banco e serviços isolados; a rota local HTTPS de `conecta-hml.vivaion.com.br` respondeu 200 em 15/11/2026. Não houve alteração na plataforma Vivaion de produção.
 
-### Estado de execução do produto Conecta — 12/11/2026
+### Estado operacional do produto Conecta — 15/11/2026
 
-- A API de produto, as migrations Alembic 0001–0003 e a interface SvelteKit estão no worktree isolado conecta-cadastro-aprovacao.
-- O banco vivaion_conecta_hml foi criado e migrado no cluster compartilhado, mas permanece vazio. A role da aplicação só consegue conectar nesse banco; o acesso ao unyomdb foi verificado como negado.
-- Cadastro/login local, opt-in assinado, projeção de vínculo Student, regras de benefício acumuláveis, perfil privado, envio protegido de documentos, fila e decisão humana estão implementados no código isolado.
-- Uploads são limitados a 8 MB e ficam privados. Como clamdscan não está disponível, os documentos ficam em quarentena e envio/aprovação são bloqueados.
-- As telas de profissional e revisão passaram em svelte-check; build e 124 testes Python passaram.
-- A conta SMTP dedicada ainda não foi provisionada. O adaptador de e-mail existe no código, mas não há credenciais/domínio dedicados configurados.
-- A opção de adesão e revogação do aluno e seu outbox estão em uma árvore de trabalho separada e ainda não publicada. O emissor de mudanças de produtos/benefícios não está implementado; os eventos de compra não podem ser ativados.
-- O site oficial não está publicado. HML ainda serve a demonstração com 40 perfis sintéticos. Nenhum registro foi inserido no banco oficial de Conecta e nada foi escrito em unyomdb.
+- Release do produto HML: `f3b6dbc`; API e frontend em serviços systemd isolados. PostgreSQL próprio `vivaion_conecta_hml`, migration `0019_checkout_attempts`; a role do produto não tem acesso ao banco `unyomdb`.
+- A rota HML do produto e a área administrativa `/admin-dashboard/` respondem localmente por HTTPS. A área administrativa tem BFF próprio, conectado à autenticação da plataforma apenas no HML. Release administrativa atual: `d3f7853`.
+- Uploads são privados, limitados a 8 MB e passam por quarentena. `clamdscan` está instalado, o daemon ClamAV e o scanner estão ativos; a liberação depende de resultado limpo.
+- Remetente SMTP dedicado está configurado no arquivo protegido do serviço. O timer do outbox de e-mail está ativo; o timer de avisos de vencimento está habilitado para execução diária.
+- Checkout Appmax sandbox está implementado e falha fechado, mas não está homologado: as cinco configurações específicas de sandbox ainda não estão presentes no ambiente HML. Não há cobrança real nem liberação automática por tentativa ambígua.
+- A área Vivaion Conecta no Dashboard está publicada somente no HML como microfrontend sob `/admin-dashboard/`. O Dashboard de produção não foi alterado.
+- A sincronização Student↔Conecta continua desativada: o worker e o outbox Student ainda não passaram pela homologação operacional independente. Nenhuma integração foi habilitada em produção.
+- `plataformaVivaion` estava online com zero reinícios na conferência. Nenhuma alteração foi feita em `dashboard.vivaion.com.br` de produção.
+- Lacunas de produto ainda abertas: homologar Appmax sandbox; concluir o gate e o ambiente Student HML; implementar pausa/retomada da assinatura no gateway durante benefício; completar cadastro de conselhos e categorias documentais por profissão; revisar retenção/privacidade e piloto controlado.
 
 ## Direção de UX da descoberta — 06/11/2026
 
