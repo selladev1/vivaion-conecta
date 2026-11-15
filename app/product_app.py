@@ -474,7 +474,7 @@ class ProfessionalRequirementInput(StrictModel):
     @field_validator("classification")
     @classmethod
     def validate_classification(cls, value: str) -> str:
-        if value not in {"regulated_profession", "regulated_specialty", "unregulated_activity"}:
+        if value not in {"regulated_profession", "regulated_specialty", "regulated_activity", "unregulated_activity"}:
             raise ValueError("Invalid classification")
         return value
 
@@ -505,7 +505,9 @@ class ProfessionalRequirementInput(StrictModel):
     @model_validator(mode="after")
     def consistent_requirements(self):
         if self.classification in {"regulated_profession", "regulated_specialty"} and not self.requires_registration:
-            raise ValueError("A atividade regulamentada deve exigir registro profissional")
+            raise ValueError("Profissão ou especialidade regulamentada exige registro profissional")
+        if self.classification == "regulated_activity" and self.requires_registration:
+            raise ValueError("Atividade regulamentada sem conselho específico não pode exigir registro de conselho")
         if self.requires_registration and (not self.council_name.strip() or "professional_registration" not in self.required_document_types):
             raise ValueError("Registro obrigatório exige conselho informado e documento de registro")
         if self.specialty_document_required and "specialty_certificate" not in self.required_document_types:

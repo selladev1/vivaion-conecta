@@ -297,7 +297,7 @@ class ProfessionalRequirement(Base):
     __table_args__ = (
         UniqueConstraint("profession_code", "version", name="uq_professional_requirement_version"),
         CheckConstraint("version > 0", name="ck_professional_requirement_version"),
-        CheckConstraint("classification IN ('regulated_profession','regulated_specialty','unregulated_activity')", name="ck_professional_requirement_classification"),
+        CheckConstraint("classification IN ('regulated_profession','regulated_specialty','regulated_activity','unregulated_activity')", name="ck_professional_requirement_classification"),
         Index("ix_professional_requirement_current", "profession_code", "active", "version"),
     )
 
