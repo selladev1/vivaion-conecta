@@ -664,6 +664,46 @@ def _origins(values: set[str] | list[str] | tuple[str, ...] | None) -> set[str]:
     return normalized
 
 
+def has_homologated_appmax_checkout(db: Session) -> bool:
+    """A sandbox checkout is proven only by a linked, paid Conecta ledger row."""
+    completed = db.scalar(
+        select(CommercialCheckoutAttempt.id)
+        .join(CommercialSubscription, and_(
+            CommercialSubscription.provider == CommercialCheckoutAttempt.provider,
+            CommercialSubscription.provider_subscription_id == CommercialCheckoutAttempt.provider_subscription_id,
+            CommercialSubscription.account_id == CommercialCheckoutAttempt.account_id,
+        ))
+        .join(CommercialPayment, and_(
+            CommercialPayment.subscription_id == CommercialSubscription.id,
+            CommercialPayment.provider == CommercialCheckoutAttempt.provider,
+            CommercialPayment.provider_order_id == CommercialCheckoutAttempt.provider_order_id,
+            CommercialPayment.amount_cents == CommercialCheckoutAttempt.amount_cents,
+            CommercialPayment.paid_at.is_not(None),
+        ))
+        .where(
+            CommercialCheckoutAttempt.provider == "appmax",
+            CommercialCheckoutAttempt.status == "active",
+            CommercialCheckoutAttempt.provider_subscription_id.is_not(None),
+        )
+        .limit(1)
+    )
+    return completed is not None
+
+
+def has_homologated_appmax_paid_webhook(db: Session) -> bool:
+    verified = db.scalar(
+        select(ProviderEvent.id)
+        .where(
+            ProviderEvent.provider == "appmax",
+            ProviderEvent.processing_status == "processed",
+            ProviderEvent.normalized_data["event"].as_string() == "subscription_charge_success",
+            ProviderEvent.normalized_data["entitlement_applied"].as_boolean().is_(True),
+        )
+        .limit(1)
+    )
+    return verified is not None
+
+
 def create_product_app(*, engine: Engine | None = None, mailer: VerificationMailer | None = None,
                        allowed_origins: set[str] | list[str] | tuple[str, ...] | None = None,
                        environment: str | None = None, secure_cookies: bool | None = None) -> FastAPI:
@@ -1037,6 +1077,8 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             from app.services.appmax_api import is_checkout_configured, is_configured
             appmax_webhook_configured = is_configured()
             appmax_checkout_ready = bool(is_checkout_configured() and active_policy is not None)
+            appmax_checkout_homologated = has_homologated_appmax_checkout(db)
+            appmax_webhook_homologated = has_homologated_appmax_paid_webhook(db)
             return {
                 "policy": ({
                     "version": active_policy.version,
@@ -1146,11 +1188,15 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     "status": (
                         "awaiting_sandbox_credentials" if not appmax_webhook_configured else
                         "awaiting_checkout_configuration" if not is_checkout_configured() else
-                        "awaiting_commercial_policy" if active_policy is None else "sandbox_checkout_ready_for_homologation"
+                        "awaiting_commercial_policy" if active_policy is None else
+                        "sandbox_checkout_and_webhook_homologated" if appmax_checkout_homologated and appmax_webhook_homologated else
+                        "sandbox_checkout_homologated_webhook_pending" if appmax_checkout_homologated else
+                        "sandbox_checkout_ready_for_homologation"
                     ),
                     "verified_webhook_ledger": True,
                     "checkout_ready": appmax_checkout_ready,
-                    "checkout_homologated": False,
+                    "checkout_homologated": appmax_checkout_homologated,
+                    "webhook_homologated": appmax_webhook_homologated,
                     "entitlements_automated": False,
                     "unlinked_events": unlinked_appmax_count,
                 },
@@ -1433,6 +1479,13 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 "APPMAX_SANDBOX_CLIENT_ID", "APPMAX_SANDBOX_CLIENT_SECRET",
                 "APPMAX_SANDBOX_SITE_ID", "APPMAX_SANDBOX_APP_ID",
             ))
+            from app.services.appmax_api import is_checkout_configured
+            appmax_active_policy = db.scalar(select(CommercialSubscriptionPolicy.id).where(
+                CommercialSubscriptionPolicy.active.is_(True),
+            ).limit(1))
+            appmax_checkout_ready = bool(is_checkout_configured() and appmax_active_policy is not None)
+            appmax_checkout_homologated = has_homologated_appmax_checkout(db)
+            appmax_webhook_homologated = has_homologated_appmax_paid_webhook(db)
             integration_status = (
                 "not_configured" if not receiver_configured
                 else "opt_in_event_seen" if processed_opt_ins > 0
@@ -1450,7 +1503,9 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     "verified_webhook_ledger": True,
                     "installation_validation_path": "/api/v1/integrations/appmax/validate",
                     "installation_validation_ready": os.getenv("APPMAX_SANDBOX_NUMERIC_APP_ID", "").strip().isdigit(),
-                    "checkout_ready": False,
+                    "checkout_ready": appmax_checkout_ready,
+                    "checkout_homologated": appmax_checkout_homologated,
+                    "webhook_homologated": appmax_webhook_homologated,
                     "entitlements_automated": False,
                     "unlinked_events": unlinked_appmax_count,
                     "status": "awaiting_provider_configuration" if not appmax_receiver_configured else "checkout_and_account_link_pending",
