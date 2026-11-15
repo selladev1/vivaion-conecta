@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 import httpx
@@ -28,7 +29,7 @@ def is_configured() -> bool:
 
 
 async def verify_appmax_event(event: dict[str, Any], subscription_id: str,
-                              order_id: str) -> dict[str, str | None]:
+                              order_id: str) -> dict[str, str | int | None]:
     """Confirm tenant and live status; webhook content alone is never trusted."""
     client_id = os.getenv("APPMAX_SANDBOX_CLIENT_ID", "").strip()
     client_secret = os.getenv("APPMAX_SANDBOX_CLIENT_SECRET", "").strip()
@@ -72,14 +73,10 @@ async def verify_appmax_event(event: dict[str, Any], subscription_id: str,
                 raise AppmaxVerificationError("Appmax subscription state does not match event")
 
             order_status: str | None = None
-            if event_name == "subscription_charge_success":
+            order_amount_cents: int | None = None
+            if event_name in {"subscription_charge_success", "subscription_charge_failed"}:
                 if not order_id:
-                    raise AppmaxVerificationError("Successful charge has no order id")
-                charges = subscription.get("charges", [])
-                linked_charge = next((charge for charge in charges if isinstance(charge, dict)
-                                      and str(charge.get("order_id")) == order_id), None)
-                if linked_charge is None or str(linked_charge.get("status", "")).lower() != "paid":
-                    raise AppmaxVerificationError("Charge is not listed as paid on the subscription")
+                    raise AppmaxVerificationError("Subscription charge has no order id")
                 order_response = await client.get(f"{API_URL}/v1/orders/{order_id}", headers=headers)
                 order_response.raise_for_status()
                 order_envelope = order_response.json()
@@ -87,8 +84,32 @@ async def verify_appmax_event(event: dict[str, Any], subscription_id: str,
                 if not isinstance(order, dict) or str(order.get("id")) != order_id:
                     raise AppmaxVerificationError("Appmax order identity mismatch")
                 order_status = str(order.get("status", "")).strip().lower()
-                if order_status not in {"aprovado", "integrado"}:
-                    raise AppmaxVerificationError("Appmax order is not paid")
-            return {"subscription_status": status, "order_status": order_status}
+                charges = subscription.get("charges", [])
+                linked_charge = next((charge for charge in charges if isinstance(charge, dict)
+                                      and str(charge.get("order_id")) == order_id), None)
+                if linked_charge is None:
+                    raise AppmaxVerificationError("Order is not linked to the Appmax subscription")
+                if event_name == "subscription_charge_success":
+                    if str(linked_charge.get("status", "")).lower() != "paid":
+                        raise AppmaxVerificationError("Charge is not listed as paid on the subscription")
+                    if order_status not in {"aprovado", "integrado"}:
+                        raise AppmaxVerificationError("Appmax order is not paid")
+                    try:
+                        charge_value = Decimal(str(linked_charge.get("value")))
+                        if not charge_value.is_finite() or charge_value <= 0:
+                            raise InvalidOperation
+                        order_amount_cents = int((charge_value * 100).quantize(Decimal("1")))
+                    except (InvalidOperation, ValueError, TypeError):
+                        raise AppmaxVerificationError("Appmax paid charge amount is invalid") from None
+                elif (str(linked_charge.get("status", "")).lower() == "paid"
+                      or order_status not in {"cancelado", "recusado_por_risco"}):
+                    raise AppmaxVerificationError("Appmax order does not confirm a failed charge")
+            next_charge_at = subscription.get("next_charge_at")
+            return {
+                "subscription_status": status,
+                "order_status": order_status,
+                "order_amount_cents": order_amount_cents,
+                "next_charge_at": str(next_charge_at) if next_charge_at else None,
+            }
     except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
         raise AppmaxVerificationError("Appmax API verification failed") from exc

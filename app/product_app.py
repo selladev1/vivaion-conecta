@@ -1415,22 +1415,124 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             ).with_for_update())
             if stored is not None:
                 return {"accepted": True, "outcome": "duplicate"}
-            db.add(ProviderEvent(
+
+            subscription = db.scalar(select(CommercialSubscription).where(
+                CommercialSubscription.provider == "appmax",
+                CommercialSubscription.provider_subscription_id == subscription_id,
+            ).with_for_update())
+            normalized = {
+                "event": event_name,
+                "subscription_id": subscription_id,
+                "order_id": order_id or None,
+                "verified_status": verification.get("subscription_status"),
+                "order_status": verification.get("order_status"),
+                "upstream_verified": True,
+                "entitlement_applied": False,
+                "reason": "subscription_not_linked_to_account" if subscription is None else "billing_event_processed",
+            }
+            provider_event = ProviderEvent(
                 id=uuid.uuid4(), provider="appmax", provider_event_id=event_id,
-                payload_sha256=digest,
-                normalized_data={
-                    "event": event_name,
-                    "subscription_id": subscription_id,
-                    "order_id": order_id or None,
-                    "verified_status": verification.get("subscription_status"),
-                    "order_status": verification.get("order_status"),
-                    "upstream_verified": True,
-                    "entitlement_applied": False,
-                    "reason": "billing_ledger_pending",
-                },
-                processing_status="received",
-            ))
-        return {"accepted": True, "outcome": "recorded_verified_pending_billing"}
+                payload_sha256=digest, normalized_data=normalized,
+                processing_status="received" if subscription is None else "processed",
+                processed_at=None if subscription is None else datetime.now(timezone.utc),
+            )
+            db.add(provider_event)
+            if subscription is None:
+                return {"accepted": True, "outcome": "recorded_unlinked_review_required"}
+
+            now = datetime.now(timezone.utc)
+            upstream_status = verification.get("subscription_status")
+            subscription.provider_status = str(upstream_status)[:32] if upstream_status else None
+            subscription.last_verified_at = now
+            if event_name in {"subscription_created", "subscription_resumed"}:
+                subscription.status = "active"
+                subscription.paused_at = None
+                subscription.paused_until = None
+            elif event_name == "subscription_paused":
+                subscription.status = "paused"
+                subscription.paused_at = now
+            elif event_name == "subscription_cancelation":
+                subscription.status = "canceled"
+                subscription.canceled_at = now
+            elif event_name == "subscription_charge_failed":
+                subscription.status = "past_due"
+                if subscription.professional_id is not None:
+                    overdue_entitlement = db.scalar(select(CommercialEntitlement).where(
+                        CommercialEntitlement.professional_id == subscription.professional_id,
+                        CommercialEntitlement.source == "subscription",
+                        CommercialEntitlement.source_reference == subscription_id,
+                    ).with_for_update())
+                    if overdue_entitlement is not None:
+                        overdue_entitlement.status = "payment_pending"
+            elif event_name == "subscription_charge_success":
+                amount_cents = verification.get("order_amount_cents")
+                if not isinstance(amount_cents, int) or amount_cents <= 0 or not order_id:
+                    raise HTTPException(503, "Cobrança confirmada sem valor válido")
+                next_charge_raw = verification.get("next_charge_at")
+                try:
+                    next_charge = datetime.fromisoformat(str(next_charge_raw)) if next_charge_raw else None
+                except ValueError:
+                    next_charge = None
+                if next_charge is not None and next_charge.tzinfo is None:
+                    next_charge = next_charge.replace(tzinfo=timezone.utc)
+                next_charge = next_charge or (now + timedelta(days=31))
+                if str(upstream_status).lower() in {"cancelled", "canceled"}:
+                    subscription.status = "canceled"
+                    subscription.canceled_at = subscription.canceled_at or now
+                else:
+                    subscription.status = "active"
+                    subscription.canceled_at = None
+                subscription.paused_at = None
+                subscription.paused_until = None
+                subscription.current_period_starts_at = now
+                subscription.current_period_ends_at = next_charge
+                subscription.next_billing_at = next_charge
+                payment = db.scalar(select(CommercialPayment).where(
+                    CommercialPayment.provider == "appmax",
+                    CommercialPayment.provider_order_id == order_id,
+                ).with_for_update())
+                if payment is None:
+                    payment = CommercialPayment(
+                        id=uuid.uuid4(), subscription_id=subscription.id,
+                        provider="appmax", provider_order_id=order_id,
+                        amount_cents=amount_cents, refunded_amount_cents=0,
+                        currency="BRL", status="paid", paid_at=now,
+                    )
+                    db.add(payment)
+                else:
+                    if payment.subscription_id != subscription.id:
+                        raise HTTPException(409, "Pedido já associado a outra assinatura")
+                    payment.amount_cents = amount_cents
+                    payment.refunded_amount_cents = 0
+                    payment.status = "paid"
+                    payment.paid_at = now
+                    payment.settled_at = now
+                if subscription.professional_id is not None:
+                    entitlement = db.scalar(select(CommercialEntitlement).where(
+                        CommercialEntitlement.professional_id == subscription.professional_id,
+                        CommercialEntitlement.source == "subscription",
+                        CommercialEntitlement.source_reference == subscription_id,
+                    ).with_for_update())
+                    if entitlement is None:
+                        entitlement = CommercialEntitlement(
+                            id=uuid.uuid4(), professional_id=subscription.professional_id,
+                            status="subscription_active", source="subscription",
+                            source_reference=subscription_id, starts_at=now,
+                            expires_at=next_charge, rule_version=subscription.policy_version,
+                        )
+                        db.add(entitlement)
+                    else:
+                        entitlement.status = "subscription_active"
+                        entitlement.starts_at = now
+                        entitlement.expires_at = next_charge
+                        entitlement.rule_version = subscription.policy_version
+                    normalized["entitlement_applied"] = True
+                    normalized["reason"] = "verified_paid_charge_applied"
+            elif event_name not in {"subscription_charge_failed"}:
+                normalized["reason"] = "verified_subscription_state_only"
+            provider_event.normalized_data = normalized
+            subscription.updated_at = now
+        return {"accepted": True, "outcome": "billing_ledger_updated"}
 
     @app.post("/api/v1/integrations/eduzz/webhook", status_code=202)
     async def receive_eduzz_webhook(request: Request):
