@@ -1,7 +1,7 @@
 """Add versioned commercial subscription policy for Conecta."""
 from alembic import op
 
-revision = "0016_commercial_subscription_policy"
+revision = "0016_commercial_policy"
 down_revision = "0015_password_reset_tokens"
 branch_labels = None
 depends_on = None
