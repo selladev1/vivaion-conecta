@@ -1,4 +1,5 @@
 import hashlib
+from datetime import datetime, timedelta, timezone
 import hmac
 import json
 import time
@@ -8,7 +9,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, select
 from sqlalchemy.pool import StaticPool
 
-from app.db.models import Account, Base, BenefitRule, GamificationConfig, GamificationPointEntry, StudentAffiliation, StudentProductBenefit
+from app.db.models import Account, AuditEvent, Base, BenefitRule, DashboardAdminRequest, GamificationBadgeEvent, GamificationConfig, GamificationPointEntry, StudentAffiliation, StudentCourseCompletion, StudentProductBenefit
 from app.services.gamification import award_points, compensate_points
 from app.services.student_benefits import apply_student_product_event
 from app.product_app import create_product_app
@@ -301,4 +302,72 @@ def test_dashboard_admin_audit_is_paginated_and_does_not_expose_details(monkeypa
             "GET", "/api/v1/admin/audit", b"", "conecta:admin:read", actor, str(uuid.uuid4())
         ))
         assert invalid.status_code == 422
+    engine.dispose()
+
+
+def test_published_course_completion_badge_reconciles_history_without_rewriting_points(monkeypatch):
+    from sqlalchemy.orm import Session
+
+    monkeypatch.setenv("CONECTA_ADMIN_HMAC_SECRET", SECRET)
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine, tables=[
+        Account.__table__, AuditEvent.__table__, DashboardAdminRequest.__table__,
+        GamificationBadgeEvent.__table__, GamificationConfig.__table__, GamificationPointEntry.__table__,
+        StudentAffiliation.__table__, StudentCourseCompletion.__table__,
+    ])
+    app = create_product_app(engine=engine, allowed_origins={ORIGIN}, environment="test")
+    actor = str(uuid.uuid4())
+    account_id = uuid.uuid4()
+    completed_at = datetime.now(timezone.utc) - timedelta(days=400)
+    with Session(engine) as db, db.begin():
+        db.add(Account(id=account_id, email_normalized="history@example.test", status="active"))
+        db.add(StudentAffiliation(
+            account_id=account_id, issuer="https://student.example.test", subject="history-student",
+            status="active", last_event_id="student-link", source_changed_at=completed_at,
+        ))
+        for index in range(3):
+            db.add(StudentCourseCompletion(
+                account_id=account_id, provider="vivaion_student", source_reference=f"course-history-{index}",
+                product_type="curso_livre", completed_at=completed_at + timedelta(days=index),
+                source_changed_at=completed_at + timedelta(days=index), last_event_id=f"completion-{index}",
+            ))
+
+    badge_path = "/api/v1/admin/gamification/badges"
+    publish_path = "/api/v1/admin/gamification/publish"
+    with TestClient(app, base_url=ORIGIN) as client:
+        def create_and_publish(version_points):
+            payload = {
+                "criteria": {"type": "course_completion", "threshold": 3, "product_reference": "curso_livre"},
+                "category": "vivaion_course_completion", "description": "Concluiu cursos livres",
+                "icon": "graduation", "search_visible": True, "priority": 100,
+                "points_awarded": version_points, "search_topics": [],
+            }
+            body = json.dumps({
+                "config_type": "badge", "config_key": "historico-cursos-livres",
+                "title": "Histórico de cursos livres", "payload": payload,
+            }, separators=(",", ":")).encode()
+            created = client.post(badge_path, content=body, headers=sign(
+                "POST", badge_path, body, "conecta:gamification:write", actor, str(uuid.uuid4())
+            ))
+            assert created.status_code == 201
+            publish_body = json.dumps({"config_id": created.json()["id"]}, separators=(",", ":")).encode()
+            published = client.post(publish_path, content=publish_body, headers=sign(
+                "POST", publish_path, publish_body, "conecta:gamification:publish", actor, str(uuid.uuid4())
+            ))
+            assert published.status_code == 200
+            return published.json()
+
+        first = create_and_publish(5)
+        assert first["historical_course_completion_status"] == "reconciled"
+        assert first["historical_course_completion_awards"] == 1
+        second = create_and_publish(20)
+        assert second["historical_course_completion_awards"] == 0
+
+    with Session(engine) as db:
+        grants = db.query(GamificationBadgeEvent).filter_by(account_id=account_id, action="awarded").all()
+        entries = db.query(GamificationPointEntry).filter_by(account_id=account_id, event_key="badge.awarded").all()
+        assert len(grants) == 1
+        assert len(entries) == 1
+        assert entries[0].points_delta == 5
+        assert entries[0].rule_version == 1
     engine.dispose()

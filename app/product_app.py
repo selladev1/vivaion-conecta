@@ -38,7 +38,7 @@ from app.taxonomy import PROFESSIONS, AUDIENCES, TOPICS, normalize, phrase, priv
 from app.search import search_catalog
 from app.services.profile_drafts import get_profile_draft, save_profile_draft
 from app.services.student_benefits import apply_student_product_event, calculate_student_benefit_period, refresh_student_benefit_entitlement
-from app.services.gamification import award_points_for_event, compensate_points, evaluate_badges_for_event, revoke_access_badges
+from app.services.gamification import award_points_for_event, compensate_points, evaluate_badges_for_event, reconcile_historical_course_completion_badge, revoke_access_badges
 from app.services.email_outbox import derive_password_setup_token, password_setup_secret, process_email_outbox
 from app.services.documents import MAX_DOCUMENT_BYTES, remove_private_document, store_private_document
 from app.services.professionals import decide_profile_version, submit_profile_version
@@ -1747,16 +1747,35 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 effective_at = effective_at.astimezone(timezone.utc)
                 if effective_at < datetime.now(timezone.utc):
                     raise HTTPException(422, "A vigência não pode retroagir sobre eventos anteriores")
+            published_at = datetime.now(timezone.utc)
+            is_completion_badge = row.config_type == "badge" and row.payload.get("criteria", {}).get("type") == "course_completion"
+            if is_completion_badge and effective_at > published_at:
+                raise HTTPException(422, "Selos de conclusão com histórico devem entrar em vigor ao serem publicados; publique na data desejada.")
             row.status = "published"
-            row.published_at = datetime.now(timezone.utc)
+            row.published_at = published_at
             row.effective_at = effective_at
+            db.flush()
+            historical_awards = 0
+            historical_status = "not_applicable"
+            if is_completion_badge:
+                if row.payload.get("search_topics"):
+                    historical_status = "skipped_course_topics_unavailable"
+                else:
+                    historical_awards = reconcile_historical_course_completion_badge(
+                        db, config=row, effective_at=effective_at,
+                    )
+                    historical_status = "reconciled"
             db.add(AuditEvent(actor_account_id=None, action="gamification.config_published", target_type="gamification_config",
                               target_id=str(row.id), details={"dashboard_actor_id": actor, "request_id": request_id,
                                                                "config_type": row.config_type, "config_key": row.config_key,
-                                                               "version": row.version_number, "effective_at": effective_at.isoformat()}))
+                                                               "version": row.version_number, "effective_at": effective_at.isoformat(),
+                                                               "historical_course_completion_awards": historical_awards,
+                                                               "historical_course_completion_status": historical_status}))
             db.commit()
             return {"id": str(row.id), "type": row.config_type, "key": row.config_key,
-                    "version": row.version_number, "status": row.status, "effective_at": row.effective_at.isoformat()}
+                    "version": row.version_number, "status": row.status, "effective_at": row.effective_at.isoformat(),
+                    "historical_course_completion_awards": historical_awards,
+                    "historical_course_completion_status": historical_status}
 
     @app.post("/api/v1/admin/gamification/points/compensate", status_code=201)
     def dashboard_admin_compensate_points(data: GamificationCorrectionInput, request: Request):

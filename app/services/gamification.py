@@ -13,7 +13,7 @@ from app.taxonomy import normalize
 
 from app.db.models import (
     Account, GamificationBadgeEvent, GamificationConfig, GamificationPointEntry,
-    StudentCourseCompletion, StudentProductBenefit,
+    StudentAffiliation, StudentCourseCompletion, StudentProductBenefit,
 )
 
 
@@ -217,12 +217,13 @@ def evaluate_badges_for_event(
     session: Session, *, account_id: uuid.UUID, event_key: str,
     source_reference: str, product_reference: str | None = None,
     purchase_reference: str | None = None, course_topics: list[str] | None = None,
-    at: datetime | None = None,
+    at: datetime | None = None, only_badge_key: str | None = None,
 ) -> list[GamificationBadgeEvent]:
-    """Award currently effective badges without rewriting past awards.
+    """Award effective badges without rewriting past awards.
 
-    Criteria are evaluated only when their corresponding verified event arrives.
-    Publishing a changed criterion therefore never recalculates earlier badges.
+    Normal verified events use their event time. Explicit historical reconciliation
+    may pass a newly published badge key and its effective time; this creates a new
+    immutable award and never changes an earlier grant.
     """
     happened_at = at or datetime.now(timezone.utc)
     session.scalar(select(Account.id).where(Account.id == account_id).with_for_update())
@@ -231,6 +232,7 @@ def evaluate_badges_for_event(
             GamificationConfig.config_type == "badge",
             GamificationConfig.status == "published",
             GamificationConfig.effective_at <= happened_at,
+            *([GamificationConfig.config_key == only_badge_key] if only_badge_key else []),
         ).order_by(GamificationConfig.config_key, GamificationConfig.version_number.desc())
     ).all()
     point_total = None
@@ -339,6 +341,51 @@ def evaluate_badges_for_event(
         session.flush()
         awards.append(row)
         _award_badge_points(session, account_id=account_id, badge_event=row, config=config)
+    return awards
+
+
+def reconcile_historical_course_completion_badge(
+    session: Session, *, config: GamificationConfig, effective_at: datetime,
+) -> int:
+    """Apply a newly published nature-based badge to already imported completions.
+
+    This runs only for course-completion badges with no topic filter because the
+    current historical table stores verified course nature but not topic tags.
+    Prior awards are left intact; each account can receive this badge key once.
+    """
+    criteria = config.payload.get("criteria", {})
+    if config.config_type != "badge" or criteria.get("type") != "course_completion":
+        return 0
+    if config.payload.get("search_topics"):
+        return 0
+    threshold = criteria.get("threshold")
+    if not isinstance(threshold, int) or isinstance(threshold, bool) or threshold < 1:
+        return 0
+    query = select(StudentCourseCompletion.account_id).join(
+        StudentAffiliation, StudentAffiliation.account_id == StudentCourseCompletion.account_id,
+    ).where(StudentAffiliation.status == "active").group_by(StudentCourseCompletion.account_id).having(
+        func.count(StudentCourseCompletion.id) >= threshold
+    )
+    product_reference = criteria.get("product_reference")
+    if product_reference:
+        query = query.where(StudentCourseCompletion.product_type == product_reference)
+    account_ids = session.scalars(query).all()
+    awards = 0
+    for account_id in account_ids:
+        prior_award = session.scalar(select(GamificationBadgeEvent.id).where(
+            GamificationBadgeEvent.account_id == account_id,
+            GamificationBadgeEvent.badge_key == config.config_key,
+            GamificationBadgeEvent.action == "awarded",
+        ).limit(1))
+        if prior_award is not None:
+            continue
+        grants = evaluate_badges_for_event(
+            session, account_id=account_id, event_key="course.completed",
+            source_reference=f"historical-course-completions:{config.id}:{account_id}",
+            product_reference=product_reference, at=effective_at,
+            only_badge_key=config.config_key,
+        )
+        awards += sum(1 for grant in grants if grant.badge_version == config.version_number)
     return awards
 
 
