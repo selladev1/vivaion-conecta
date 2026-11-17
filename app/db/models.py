@@ -668,6 +668,8 @@ class StudentCourseCompletion(Base):
     account_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("accounts.id", ondelete="CASCADE"), nullable=False)
     provider: Mapped[str] = mapped_column(String(40), nullable=False)
     source_reference: Mapped[str] = mapped_column(String(64), nullable=False)
+    student_course_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    search_topics: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
     product_type: Mapped[str] = mapped_column(String(32), nullable=False)
     completed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     source_changed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)

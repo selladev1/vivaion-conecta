@@ -1758,13 +1758,10 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             historical_awards = 0
             historical_status = "not_applicable"
             if is_completion_badge:
-                if row.payload.get("search_topics"):
-                    historical_status = "skipped_course_topics_unavailable"
-                else:
-                    historical_awards = reconcile_historical_course_completion_badge(
-                        db, config=row, effective_at=effective_at,
-                    )
-                    historical_status = "reconciled"
+                historical_awards = reconcile_historical_course_completion_badge(
+                    db, config=row, effective_at=effective_at,
+                )
+                historical_status = "reconciled"
             db.add(AuditEvent(actor_account_id=None, action="gamification.config_published", target_type="gamification_config",
                               target_id=str(row.id), details={"dashboard_actor_id": actor, "request_id": request_id,
                                                                "config_type": row.config_type, "config_key": row.config_key,
@@ -1776,6 +1773,37 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     "version": row.version_number, "status": row.status, "effective_at": row.effective_at.isoformat(),
                     "historical_course_completion_awards": historical_awards,
                     "historical_course_completion_status": historical_status}
+
+    @app.post("/api/v1/admin/gamification/reconcile")
+    def dashboard_admin_reconcile_historical_gamification(request: Request):
+        permission = "conecta:gamification:publish"
+        identity = verify_dashboard_admin_request(request, permission)
+        with session_factory() as db, db.begin():
+            actor, request_id = require_admin_actor(db, request, identity)
+            if request_id:
+                record_dashboard_admin_request(db, (actor, request_id), permission)
+            now = datetime.now(timezone.utc)
+            configs = db.scalars(select(GamificationConfig).where(
+                GamificationConfig.config_type == "badge",
+                GamificationConfig.status == "published",
+                GamificationConfig.effective_at <= now,
+            ).order_by(GamificationConfig.config_key, GamificationConfig.version_number.desc()).limit(300)).all()
+            reconciled = 0
+            awards = 0
+            for config in configs:
+                if config.payload.get("criteria", {}).get("type") != "course_completion":
+                    continue
+                awards += reconcile_historical_course_completion_badge(
+                    db, config=config, effective_at=config.effective_at or now,
+                )
+                reconciled += 1
+            db.add(AuditEvent(
+                actor_account_id=None, action="gamification.historical_course_completions_reconciled",
+                target_type="gamification", target_id="student-course-completions",
+                details={"dashboard_actor_id": actor, "request_id": request_id,
+                         "configs_reconciled": reconciled, "historical_badges_awarded": awards},
+            ))
+            return {"configs_reconciled": reconciled, "historical_course_completion_awards": awards}
 
     @app.post("/api/v1/admin/gamification/points/compensate", status_code=201)
     def dashboard_admin_compensate_points(data: GamificationCorrectionInput, request: Request):
@@ -2337,6 +2365,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
         if issuer != expected_issuer:
             raise HTTPException(401, "Emissor inválido")
         course_topics: list[str] = []
+        student_course_id: uuid.UUID | None = None
         if event_type == "student.conecta.opted_in":
             required = {"event_id", "event_type", "issuer", "subject", "email", "email_verified", "consent_version", "consented_at"}
             allowed = required | {"cpf_fingerprint"}
@@ -2388,10 +2417,15 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             source_changed_at = source_changed_at.astimezone(timezone.utc)
             email = None
         elif event_type == "student.conecta.course_completed":
-            allowed = {"event_id", "event_type", "issuer", "subject", "source_reference", "product_type", "completed_at", "changed_at"}
+            required = {"event_id", "event_type", "issuer", "subject", "source_reference", "product_type", "completed_at", "changed_at"}
             completion_fields = set(event) - {"search_topics"}
-            if completion_fields != allowed:
+            if completion_fields not in (required, required | {"course_id"}):
                 raise HTTPException(422, "Evento de conclusão inválido")
+            if event.get("course_id") is not None:
+                try:
+                    student_course_id = uuid.UUID(str(event["course_id"]))
+                except (ValueError, TypeError):
+                    raise HTTPException(422, "Identificador do curso Student inválido") from None
             course_topics = event.get("search_topics", [])
             if (not isinstance(course_topics, list) or len(course_topics) > 30
                     or any(not isinstance(topic, str) or not topic.strip() or len(topic.strip()) > 80 or privacy_violation(topic) for topic in course_topics)):
@@ -2547,11 +2581,14 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     if completion is None:
                         db.add(StudentCourseCompletion(
                             id=uuid.uuid4(), account_id=account.id, provider="vivaion_student",
-                            source_reference=source_reference, product_type=product_type,
+                            source_reference=source_reference, student_course_id=student_course_id,
+                            search_topics=course_topics, product_type=product_type,
                             completed_at=completed_at, source_changed_at=source_changed_at,
                             last_event_id=event_id,
                         ))
                     elif previous_change is None or source_changed_at >= previous_change:
+                        completion.student_course_id = student_course_id or completion.student_course_id
+                        completion.search_topics = course_topics
                         completion.product_type = product_type
                         completion.completed_at = completed_at
                         completion.source_changed_at = source_changed_at

@@ -14,7 +14,7 @@ from sqlalchemy.pool import StaticPool
 from app.db.models import (
     Account, AccountCredential, AccountSession, Base, BenefitRule, CommercialEntitlement, EmailOutbox, EmailVerificationToken,
     ExternalIdentity, PasswordSetupToken, ProfessionalProfile, ProfileVersion,
-    ProviderEvent, StudentAffiliation, StudentProductBenefit, ProfessionalDocument,
+    ProviderEvent, StudentAffiliation, StudentCourseCompletion, StudentProductBenefit, ProfessionalDocument,
     StaffMembership, AuditEvent,
 )
 from app.product_app import MailerUnavailable, create_product_app
@@ -565,6 +565,8 @@ def test_student_course_completion_event_is_signature_checked_and_idempotent(set
         "issuer": "https://student.vivaion.com.br",
         "subject": str(subject),
         "source_reference": source_reference,
+        "course_id": str(uuid.uuid4()),
+        "search_topics": ["CAA", "comunicação alternativa"],
         "product_type": "formacao",
         "completed_at": completed_at.isoformat(),
         "changed_at": completed_at.isoformat(),
@@ -595,6 +597,10 @@ def test_student_course_completion_event_is_signature_checked_and_idempotent(set
         event = db.scalar(select(ProviderEvent).where(ProviderEvent.provider_event_id == str(event_id)))
         assert event is not None
         assert event.processing_status == "processed"
+        completion = db.scalar(select(StudentCourseCompletion).where(StudentCourseCompletion.source_reference == source_reference))
+        assert completion is not None
+        assert completion.search_topics == ["CAA", "comunicação alternativa"]
+        assert completion.student_course_id is not None
         assert db.query(ProviderEvent).filter_by(provider_event_id=str(event_id)).count() == 1
 
 def test_student_product_benefits_sum_calendar_months_idempotently_and_revoke(setup_api, monkeypatch):

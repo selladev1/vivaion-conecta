@@ -294,10 +294,21 @@ def evaluate_badges_for_event(
             count = session.scalar(select(func.count()).select_from(query.subquery())) or 0
             matched = int(count) >= threshold
         elif kind == "course_completion":
-            query = select(StudentCourseCompletion.id).where(StudentCourseCompletion.account_id == account_id)
+            query = select(StudentCourseCompletion).where(StudentCourseCompletion.account_id == account_id)
             if required_product:
                 query = query.where(StudentCourseCompletion.product_type == required_product)
-            count = session.scalar(select(func.count()).select_from(query.subquery())) or 0
+            if configured_search_topics:
+                completion_rows = session.scalars(query).all()
+                configured_topics = {normalize(str(topic)) for topic in configured_search_topics if normalize(str(topic))}
+                count = sum(
+                    1 for completion in completion_rows
+                    if configured_topics.intersection(
+                        normalize(str(topic)) for topic in (completion.search_topics or [])
+                        if normalize(str(topic))
+                    )
+                )
+            else:
+                count = session.scalar(select(func.count()).select_from(query.with_only_columns(StudentCourseCompletion.id).subquery())) or 0
             matched = int(count) >= threshold
         if not matched:
             continue
@@ -349,14 +360,12 @@ def reconcile_historical_course_completion_badge(
 ) -> int:
     """Apply a newly published nature-based badge to already imported completions.
 
-    This runs only for course-completion badges with no topic filter because the
-    current historical table stores verified course nature but not topic tags.
+    Historical awards use only verified completion rows and their catalog topics.
+    Prior awards are left intact and each account can receive a badge key once.
     Prior awards are left intact; each account can receive this badge key once.
     """
     criteria = config.payload.get("criteria", {})
     if config.config_type != "badge" or criteria.get("type") != "course_completion":
-        return 0
-    if config.payload.get("search_topics"):
         return 0
     threshold = criteria.get("threshold")
     if not isinstance(threshold, int) or isinstance(threshold, bool) or threshold < 1:
