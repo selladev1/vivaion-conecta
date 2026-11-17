@@ -602,6 +602,8 @@ class CommercialPayment(Base):
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="pending")
     paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     settled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    period_starts_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    period_ends_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
@@ -611,7 +613,9 @@ class CommercialPayment(Base):
         CheckConstraint("provider IN ('appmax','eduzz')", name="ck_commercial_payment_provider"),
         CheckConstraint("amount_cents >= 0 AND refunded_amount_cents BETWEEN 0 AND amount_cents", name="ck_commercial_payment_amounts"),
         CheckConstraint("status IN ('pending','paid','failed','partially_refunded','refunded','chargeback_pending','chargeback_lost','chargeback_won')", name="ck_commercial_payment_status"),
+        CheckConstraint("period_ends_at IS NULL OR period_starts_at IS NULL OR period_ends_at > period_starts_at", name="ck_commercial_payment_period"),
         Index("ix_commercial_payment_subscription_created", "subscription_id", "created_at"),
+        Index("ix_commercial_payment_subscription_period", "subscription_id", "period_ends_at"),
         Index("ix_commercial_payment_status_created", "status", "created_at"),
     )
 

@@ -1224,6 +1224,8 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     "currency": row.currency,
                     "status": row.status,
                     "paid_at": row.paid_at.isoformat() if row.paid_at else None,
+                    "period_starts_at": row.period_starts_at.isoformat() if row.period_starts_at else None,
+                    "period_ends_at": row.period_ends_at.isoformat() if row.period_ends_at else None,
                     "created_at": row.created_at.isoformat() if row.created_at else None,
                 } for row, provider_subscription_id, email in payment_rows],
                 "ledger_limit": page_size,
@@ -2100,6 +2102,31 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 db.execute(text("UPDATE commercial_subscription_operations SET status='superseded', updated_at=now() WHERE subscription_id=:sid AND status IN ('queued','retry')"), {"sid": subscription.id})
             elif event_name == "subscription_charge_failed":
                 subscription.status = "past_due"
+                # Keep one auditable payment attempt per provider order, even when
+                # the charge failed. Its amount is the policy amount expected by
+                # Conecta because Appmax does not verify a paid value for failures.
+                payment = db.scalar(select(CommercialPayment).where(
+                    CommercialPayment.provider == "appmax",
+                    CommercialPayment.provider_order_id == order_id,
+                ).with_for_update())
+                if payment is None:
+                    payment = CommercialPayment(
+                        id=uuid.uuid4(), subscription_id=subscription.id,
+                        provider="appmax", provider_order_id=order_id,
+                        amount_cents=subscription.monthly_price_cents,
+                        refunded_amount_cents=0, currency="BRL", status="failed",
+                    )
+                    db.add(payment)
+                else:
+                    if payment.subscription_id != subscription.id:
+                        raise HTTPException(409, "Pedido já associado a outra assinatura")
+                    payment.amount_cents = subscription.monthly_price_cents
+                    payment.refunded_amount_cents = 0
+                    payment.status = "failed"
+                    payment.paid_at = None
+                    payment.settled_at = None
+                    payment.period_starts_at = None
+                    payment.period_ends_at = None
                 if subscription.professional_id is not None:
                     overdue_entitlement = db.scalar(select(CommercialEntitlement).where(
                         CommercialEntitlement.professional_id == subscription.professional_id,
@@ -2140,7 +2167,8 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                         id=uuid.uuid4(), subscription_id=subscription.id,
                         provider="appmax", provider_order_id=order_id,
                         amount_cents=amount_cents, refunded_amount_cents=0,
-                        currency="BRL", status="paid", paid_at=now,
+                        currency="BRL", status="paid", paid_at=now, settled_at=now,
+                        period_starts_at=now, period_ends_at=next_charge,
                     )
                     db.add(payment)
                 else:
@@ -2151,6 +2179,8 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     payment.status = "paid"
                     payment.paid_at = now
                     payment.settled_at = now
+                    payment.period_starts_at = now
+                    payment.period_ends_at = next_charge
                 if subscription.professional_id is not None:
                     entitlement = db.scalar(select(CommercialEntitlement).where(
                         CommercialEntitlement.professional_id == subscription.professional_id,
@@ -3037,6 +3067,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     provider_order_id=checkout_order_id, amount_cents=paid_cents,
                     refunded_amount_cents=0, currency="BRL", status="paid",
                     paid_at=now, settled_at=now,
+                    period_starts_at=now, period_ends_at=next_charge_at,
                 ))
                 entitlement = db.scalar(select(CommercialEntitlement).where(
                     CommercialEntitlement.professional_id == checkout_professional_id,
