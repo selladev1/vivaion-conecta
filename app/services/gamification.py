@@ -99,6 +99,13 @@ def award_points_for_event(
 ) -> GamificationPointEntry:
     """Resolve the latest effective rule for this event and optional product."""
     happened_at = at or datetime.now(timezone.utc)
+    prior = session.scalar(select(GamificationPointEntry).where(
+        GamificationPointEntry.account_id == account_id,
+        GamificationPointEntry.event_key == event_key,
+        GamificationPointEntry.source_reference == source_reference,
+    ).limit(1))
+    if prior is not None:
+        return prior
     product_reference = (context or {}).get("product_reference")
     configs = session.scalars(
         select(GamificationConfig).where(
@@ -124,6 +131,54 @@ def award_points_for_event(
         source_reference=source_reference, rule_key=config.config_key,
         multiplier=multiplier, context=context, at=happened_at,
     )
+
+
+def reconcile_historical_course_completion_points(
+    session: Session, *, effective_at: datetime,
+) -> int:
+    """Award current course-completion rules once for previously imported history.
+
+    Historical point entries are append-only. A source completion with any existing
+    course.completed ledger entry is left untouched when rules are later versioned.
+    """
+    completions = session.execute(
+        select(StudentCourseCompletion).join(
+            StudentAffiliation,
+            StudentAffiliation.account_id == StudentCourseCompletion.account_id,
+        ).where(
+            StudentAffiliation.status == "active",
+        ).order_by(
+            StudentCourseCompletion.account_id,
+            StudentCourseCompletion.completed_at,
+            StudentCourseCompletion.source_reference,
+        )
+    ).scalars().all()
+    awarded = 0
+    for completion in completions:
+        # One completion is one point event, even after later rule edits.
+        existing = session.scalar(select(GamificationPointEntry.id).where(
+            GamificationPointEntry.account_id == completion.account_id,
+            GamificationPointEntry.event_key == "course.completed",
+            GamificationPointEntry.source_reference == completion.source_reference,
+        ).limit(1))
+        if existing is not None:
+            continue
+        context = {
+            "product_reference": completion.product_type,
+            "historical_reconciliation": True,
+            "historical_completion_at": completion.completed_at.isoformat(),
+        }
+        try:
+            entry = award_points_for_event(
+                session, account_id=completion.account_id, event_key="course.completed",
+                source_reference=completion.source_reference, context=context, at=effective_at,
+            )
+        except LookupError:
+            # No applicable published rule, or this product has no matching rule.
+            continue
+        if entry.source_reference == completion.source_reference:
+            awarded += 1
+    return awarded
 
 
 def compensate_points(

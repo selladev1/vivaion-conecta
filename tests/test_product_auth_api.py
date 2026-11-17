@@ -15,7 +15,7 @@ from app.db.models import (
     Account, AccountCredential, AccountSession, Base, BenefitRule, CommercialEntitlement, EmailOutbox, EmailVerificationToken,
     ExternalIdentity, PasswordSetupToken, ProfessionalProfile, ProfileVersion,
     ProviderEvent, StudentAffiliation, StudentCourseCompletion, StudentProductBenefit, ProfessionalDocument,
-    StaffMembership, AuditEvent,
+    StaffMembership, AuditEvent, GamificationConfig, GamificationPointEntry,
 )
 from app.product_app import MailerUnavailable, create_product_app
 from app.services.auth import _DUMMY_PASSWORD_HASH, authenticate, create_session, get_session, verify_email, verify_password
@@ -583,7 +583,14 @@ def test_student_course_completion_event_is_signature_checked_and_idempotent(set
             StudentAffiliation(
                 account_id=account_id, issuer="https://student.vivaion.com.br",
                 subject=str(subject), status="active", last_event_id=str(uuid.uuid4()),
-                source_changed_at=completed_at - timedelta(days=1),
+                source_changed_at=completed_at + timedelta(days=1),
+            ),
+            GamificationConfig(
+                config_type="rule", config_key="historical-completion",
+                version_number=1, status="published", title="Historical completion",
+                payload={"event_key": "course.completed", "recipient": "actor", "points": 4},
+                created_by="test", published_at=datetime.now(timezone.utc),
+                effective_at=datetime.now(timezone.utc),
             ),
         ])
 
@@ -602,6 +609,14 @@ def test_student_course_completion_event_is_signature_checked_and_idempotent(set
         assert completion.search_topics == ["CAA", "comunicação alternativa"]
         assert completion.student_course_id is not None
         assert db.query(ProviderEvent).filter_by(provider_event_id=str(event_id)).count() == 1
+        points = db.query(GamificationPointEntry).filter_by(
+            account_id=account_id, event_key="course.completed",
+            source_reference=source_reference,
+        ).all()
+        assert len(points) == 1
+        assert points[0].points_delta == 4
+        assert points[0].award_snapshot["context"]["historical_reconciliation"] is True
+        assert points[0].award_snapshot["context"]["historical_completion_at"] == completed_at.isoformat()
 
 def test_student_product_benefits_sum_calendar_months_idempotently_and_revoke(setup_api, monkeypatch):
     engine, mailer, client = setup_api

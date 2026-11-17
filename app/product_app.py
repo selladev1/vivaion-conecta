@@ -38,7 +38,7 @@ from app.taxonomy import PROFESSIONS, AUDIENCES, TOPICS, normalize, phrase, priv
 from app.search import search_catalog
 from app.services.profile_drafts import get_profile_draft, save_profile_draft
 from app.services.student_benefits import apply_student_product_event, calculate_student_benefit_period, refresh_student_benefit_entitlement
-from app.services.gamification import award_points_for_event, compensate_points, evaluate_badges_for_event, reconcile_historical_course_completion_badge, revoke_access_badges
+from app.services.gamification import award_points_for_event, compensate_points, evaluate_badges_for_event, reconcile_historical_course_completion_badge, reconcile_historical_course_completion_points, revoke_access_badges
 from app.services.email_outbox import derive_password_setup_token, password_setup_secret, process_email_outbox
 from app.services.documents import MAX_DOCUMENT_BYTES, remove_private_document, store_private_document
 from app.services.professionals import decide_profile_version, submit_profile_version
@@ -1749,6 +1749,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     raise HTTPException(422, "A vigência não pode retroagir sobre eventos anteriores")
             published_at = datetime.now(timezone.utc)
             is_completion_badge = row.config_type == "badge" and row.payload.get("criteria", {}).get("type") == "course_completion"
+            is_completion_rule = row.config_type == "rule" and row.payload.get("event_key") == "course.completed"
             if is_completion_badge and effective_at > published_at:
                 raise HTTPException(422, "Selos de conclusão com histórico devem entrar em vigor ao serem publicados; publique na data desejada.")
             row.status = "published"
@@ -1757,25 +1758,37 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             db.flush()
             historical_awards = 0
             historical_status = "not_applicable"
+            historical_points = 0
+            historical_points_status = "not_applicable"
             if is_completion_badge:
                 historical_awards = reconcile_historical_course_completion_badge(
                     db, config=row, effective_at=effective_at,
                 )
                 historical_status = "reconciled"
+            if is_completion_rule and effective_at <= published_at:
+                historical_points = reconcile_historical_course_completion_points(db, effective_at=published_at)
+                historical_points_status = "reconciled"
+            elif is_completion_rule:
+                historical_points_status = "deferred_until_effective"
             db.add(AuditEvent(actor_account_id=None, action="gamification.config_published", target_type="gamification_config",
                               target_id=str(row.id), details={"dashboard_actor_id": actor, "request_id": request_id,
                                                                "config_type": row.config_type, "config_key": row.config_key,
                                                                "version": row.version_number, "effective_at": effective_at.isoformat(),
                                                                "historical_course_completion_awards": historical_awards,
-                                                               "historical_course_completion_status": historical_status}))
+                                                               "historical_course_completion_status": historical_status,
+                                                               "historical_course_completion_points": historical_points,
+                                                               "historical_course_completion_points_status": historical_points_status}))
             db.commit()
             return {"id": str(row.id), "type": row.config_type, "key": row.config_key,
                     "version": row.version_number, "status": row.status, "effective_at": row.effective_at.isoformat(),
                     "historical_course_completion_awards": historical_awards,
-                    "historical_course_completion_status": historical_status}
+                    "historical_course_completion_status": historical_status,
+                    "historical_course_completion_points": historical_points,
+                    "historical_course_completion_points_status": historical_points_status}
 
     @app.post("/api/v1/admin/gamification/reconcile")
-    def dashboard_admin_reconcile_historical_gamification(request: Request):
+    async def dashboard_admin_reconcile_historical_gamification(request: Request):
+        await request.body()
         permission = "conecta:gamification:publish"
         identity = verify_dashboard_admin_request(request, permission)
         with session_factory() as db, db.begin():
@@ -1797,13 +1810,16 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     db, config=config, effective_at=config.effective_at or now,
                 )
                 reconciled += 1
+            historical_points = reconcile_historical_course_completion_points(db, effective_at=now)
             db.add(AuditEvent(
                 actor_account_id=None, action="gamification.historical_course_completions_reconciled",
                 target_type="gamification", target_id="student-course-completions",
                 details={"dashboard_actor_id": actor, "request_id": request_id,
-                         "configs_reconciled": reconciled, "historical_badges_awarded": awards},
+                         "configs_reconciled": reconciled, "historical_badges_awarded": awards,
+                         "historical_course_completion_points": historical_points},
             ))
-            return {"configs_reconciled": reconciled, "historical_course_completion_awards": awards}
+            return {"configs_reconciled": reconciled, "historical_course_completion_awards": awards,
+                    "historical_course_completion_points": historical_points}
 
     @app.post("/api/v1/admin/gamification/points/compensate", status_code=201)
     def dashboard_admin_compensate_points(data: GamificationCorrectionInput, request: Request):
@@ -2593,11 +2609,21 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                         completion.completed_at = completed_at
                         completion.source_changed_at = source_changed_at
                         completion.last_event_id = event_id
+                    linked_at = affiliation.source_changed_at
+                    if linked_at.tzinfo is None:
+                        linked_at = linked_at.replace(tzinfo=timezone.utc)
+                    historical_completion = completed_at < linked_at
+                    award_at = datetime.now(timezone.utc) if historical_completion else completed_at
+                    completion_context = {
+                        "product_reference": product_type,
+                        "historical_reconciliation": historical_completion,
+                        "historical_completion_at": completed_at.isoformat(),
+                    }
                     try:
                         award_points_for_event(
                             db, account_id=account.id, event_key="course.completed",
                             source_reference=source_reference,
-                            context={"product_reference": product_type}, at=completed_at,
+                            context=completion_context, at=award_at,
                         )
                     except LookupError:
                         # Course points remain opt-in through an explicitly published admin rule.
@@ -2605,7 +2631,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     evaluate_badges_for_event(
                         db, account_id=account.id, event_key="course.completed",
                         source_reference=source_reference, product_reference=product_type,
-                        course_topics=course_topics, at=completed_at,
+                        course_topics=course_topics, at=award_at,
                     )
                     stored.processing_status = "processed"
                     outcome = "course_completion_recorded"

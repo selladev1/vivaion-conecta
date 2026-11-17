@@ -333,8 +333,33 @@ def test_published_course_completion_badge_reconciles_history_without_rewriting_
             ))
 
     badge_path = "/api/v1/admin/gamification/badges"
+    rule_path = "/api/v1/admin/gamification/rules"
     publish_path = "/api/v1/admin/gamification/publish"
     with TestClient(app, base_url=ORIGIN) as client:
+        def create_and_publish_rule(version_points):
+            body = json.dumps({
+                "config_type": "rule", "config_key": "historico-conclusao-curso",
+                "title": "Pontos por conclusão", "payload": {
+                    "event_key": "course.completed", "recipient": "actor",
+                    "points": version_points, "product_reference": "curso_livre",
+                },
+            }, separators=(",", ":")).encode()
+            created = client.post(rule_path, content=body, headers=sign(
+                "POST", rule_path, body, "conecta:gamification:write", actor, str(uuid.uuid4())
+            ))
+            assert created.status_code == 201
+            publish_body = json.dumps({"config_id": created.json()["id"]}, separators=(",", ":")).encode()
+            published = client.post(publish_path, content=publish_body, headers=sign(
+                "POST", publish_path, publish_body, "conecta:gamification:publish", actor, str(uuid.uuid4())
+            ))
+            assert published.status_code == 200
+            return published.json()
+
+        first_points = create_and_publish_rule(2)
+        assert first_points["historical_course_completion_points"] == 3
+        second_points = create_and_publish_rule(99)
+        assert second_points["historical_course_completion_points"] == 0
+
         def create_and_publish(version_points):
             payload = {
                 "criteria": {"type": "course_completion", "threshold": 3, "product_reference": "curso_livre"},
@@ -363,11 +388,23 @@ def test_published_course_completion_badge_reconciles_history_without_rewriting_
         second = create_and_publish(20)
         assert second["historical_course_completion_awards"] == 0
 
+        reconcile_path = "/api/v1/admin/gamification/reconcile"
+        reconciled = client.post(reconcile_path, content=b"{}", headers=sign(
+            "POST", reconcile_path, b"{}", "conecta:gamification:publish", actor, str(uuid.uuid4())
+        ))
+        assert reconciled.status_code == 200, reconciled.text
+        assert reconciled.json()["historical_course_completion_points"] == 0
+
     with Session(engine) as db:
         grants = db.query(GamificationBadgeEvent).filter_by(account_id=account_id, action="awarded").all()
-        entries = db.query(GamificationPointEntry).filter_by(account_id=account_id, event_key="badge.awarded").all()
+        badge_entries = db.query(GamificationPointEntry).filter_by(account_id=account_id, event_key="badge.awarded").all()
+        course_entries = db.query(GamificationPointEntry).filter_by(account_id=account_id, event_key="course.completed").all()
         assert len(grants) == 1
-        assert len(entries) == 1
-        assert entries[0].points_delta == 5
-        assert entries[0].rule_version == 1
+        assert len(badge_entries) == 1
+        assert badge_entries[0].points_delta == 5
+        assert badge_entries[0].rule_version == 1
+        assert len(course_entries) == 3
+        assert {entry.points_delta for entry in course_entries} == {2}
+        assert {entry.rule_version for entry in course_entries} == {1}
+        assert all(entry.award_snapshot["context"]["historical_reconciliation"] for entry in course_entries)
     engine.dispose()
