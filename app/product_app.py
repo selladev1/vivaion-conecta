@@ -40,7 +40,7 @@ from app.services.profile_drafts import get_profile_draft, save_profile_draft
 from app.services.student_benefits import apply_student_product_event, calculate_student_benefit_period, refresh_student_benefit_entitlement
 from app.services.gamification import award_points_for_event, compensate_points, evaluate_badges_for_event, reconcile_historical_course_completion_badge, reconcile_historical_course_completion_points, revoke_access_badges
 from app.services.email_outbox import derive_password_setup_token, password_setup_secret, process_email_outbox
-from app.services.documents import MAX_DOCUMENT_BYTES, remove_private_document, store_private_document
+from app.services.documents import MAX_DOCUMENT_BYTES, remove_private_document, scan_private_file, store_private_document
 from app.services.professionals import decide_profile_version, submit_profile_version
 from app.services.auth import (
     authenticate,
@@ -4476,6 +4476,87 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             ))
             media_type = document.media_type
         return FileResponse(path, media_type=media_type, filename=f"documento-{parsed_document_id}.bin")
+
+    @app.post("/api/v1/admin/documents/{document_id}/rescan")
+    def rescan_review_document(document_id: str, request: Request):
+        identity = verify_dashboard_admin_request(request, "conecta:reviews:write")
+        raw_session = request.cookies.get("conecta_session", "")
+        try:
+            parsed_document_id = uuid.UUID(document_id)
+        except ValueError:
+            raise HTTPException(404, "Documento não encontrado") from None
+        with session_factory() as db, db.begin():
+            reviewer_id = None
+            dashboard_actor_id = None
+            if identity is None:
+                result = get_session(db, raw_session) if raw_session else None
+                if result is None:
+                    raise HTTPException(401, "Autenticação necessária")
+                _session_row, reviewer = result
+                membership = db.scalar(select(StaffMembership).where(
+                    StaffMembership.account_id == reviewer.id, StaffMembership.active.is_(True)
+                ))
+                if membership is None:
+                    raise HTTPException(403, "Acesso de avaliador necessário")
+                reviewer_id = reviewer.id
+            else:
+                dashboard_actor_id = identity[0]
+
+            document = db.scalar(select(ProfessionalDocument).where(
+                ProfessionalDocument.id == parsed_document_id
+            ).with_for_update())
+            if document is None:
+                raise HTTPException(404, "Documento não encontrado")
+            if document.scan_status != "quarantined":
+                raise HTTPException(409, "Somente documentos em quarentena podem ser reanalisados")
+            if not re.fullmatch(r"[a-f0-9]{32}", document.object_key) or not re.fullmatch(r"[a-f0-9]{64}", document.sha256):
+                raise HTTPException(404, "Documento não encontrado")
+
+            root = Path(os.getenv("CONECTA_DOCUMENT_STORAGE", "/var/lib/vivaion-conecta/private-documents"))
+            try:
+                if root.is_symlink():
+                    raise OSError("unsafe storage root")
+                resolved_root = root.resolve(strict=True)
+                candidate = resolved_root / document.object_key
+                if candidate.is_symlink():
+                    raise OSError("unsafe document path")
+                path = candidate.resolve(strict=True)
+            except OSError:
+                raise HTTPException(404, "Documento não encontrado") from None
+            if path != candidate or path.parent != resolved_root or not path.is_file():
+                raise HTTPException(404, "Documento não encontrado")
+            if path.stat().st_size != document.size_bytes or path.stat().st_size > MAX_DOCUMENT_BYTES:
+                raise HTTPException(409, "O arquivo não corresponde ao documento armazenado")
+
+            stored_hash = document.sha256
+            if hashlib.sha256(path.read_bytes()).hexdigest() != stored_hash:
+                scan_status = "quarantined"
+                outcome = "integrity_mismatch"
+            else:
+                scan_status = scan_private_file(path)
+                # Refuse to release a file if it changed while the scanner was reading it.
+                if hashlib.sha256(path.read_bytes()).hexdigest() != stored_hash:
+                    scan_status = "quarantined"
+                    outcome = "integrity_mismatch"
+                elif scan_status == "quarantined":
+                    outcome = "scanner_unavailable_or_failed"
+                else:
+                    outcome = "scanned"
+            if scan_status not in {"clean", "rejected", "quarantined"}:
+                scan_status = "quarantined"
+                outcome = "scanner_error"
+            document.scan_status = scan_status
+            db.add(AuditEvent(
+                id=uuid.uuid4(), actor_account_id=reviewer_id,
+                action="professional.document_rescanned", target_type="professional_document",
+                target_id=str(document.id), details={
+                    "dashboard_actor_id": dashboard_actor_id,
+                    "result": scan_status,
+                    "outcome": outcome,
+                    "integrity_verified": outcome != "integrity_mismatch",
+                },
+            ))
+            return {"document_id": str(document.id), "scan_status": scan_status, "outcome": outcome}
 
     @app.post("/api/v1/auth/logout")
     def logout(request: Request, response: Response):
