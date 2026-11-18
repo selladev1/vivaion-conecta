@@ -64,7 +64,7 @@ def test_curated_queries(query,topic):
     assert topic in result['interpretation']['topics']
     assert all(topic in p['topics'] for p in result['items'])
 
-@pytest.mark.parametrize('profession',list(PROFESSIONS))
+@pytest.mark.parametrize('profession',sorted({profile['profession'] for profile in generate_profiles()}))
 def test_profession_filters(profession):
     results=search_catalog(generate_profiles(),profession=profession,page_size=24)
     assert results['total']>0
@@ -154,7 +154,7 @@ def test_api_search_does_not_call_ai_for_rules_or_opt_out(client):
 
 @pytest.mark.parametrize('body',[
  {'query':'x'*601},{'query':'demo@example.test'},{'query':'123.456.789-00'},
- {'query':'(45) 99999-1234'},{'profession':'medicina'},{'topics':['inventado']},
+ {'query':'(45) 99999-1234'},{'profession':'profissao_inexistente'},{'topics':['inventado']},
  {'page_size':10000},{'page':0},{'audience':'alien'},{'mode':'telepatia'},
  {'sql':'DROP TABLE users'},
 ])

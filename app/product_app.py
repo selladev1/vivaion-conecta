@@ -32,7 +32,7 @@ from app.commercial_access import commercial_entitlement_accessible
 from app.db.models import (
     Account, AccountBillingProfile, AccountContact, AccountCredential, AccountSession, AccountNotification, AccountReferralCode, AuditEvent, BenefitRule, CommercialCheckoutAttempt, CommercialEntitlement, CommercialPayment, CommercialSubscription, CommercialSubscriptionOperation, CommercialSubscriptionPolicy, DashboardAdminRequest, EmailOutbox, EmailVerificationToken, ExternalIdentity, GamificationBadgeEvent, GamificationConfig, GamificationPointEntry, PasswordSetupToken, PasswordResetToken, ReferralAttribution, ServiceReview, ServiceReviewInvitation,
     ProfessionalDocument, ProfessionalProfile, ProfessionalRequirement, ProfileVersion, ProviderEvent, StaffMembership,
-    StudentAffiliation, StudentCourseCompletion, StudentProductBenefit,
+    StudentAffiliation, StudentCourseCompletion, StudentProductBenefit, StudentBenefitLedgerEntry,
 )
 from app.taxonomy import PROFESSIONS, AUDIENCES, TOPICS, normalize, phrase, privacy_violation
 from app.search import search_catalog
@@ -40,7 +40,7 @@ from app.services.profile_drafts import get_profile_draft, save_profile_draft
 from app.services.student_benefits import apply_student_product_event, calculate_student_benefit_period, refresh_student_benefit_entitlement
 from app.services.gamification import award_points_for_event, compensate_points, evaluate_badges_for_event, reconcile_historical_course_completion_badge, reconcile_historical_course_completion_points, revoke_access_badges
 from app.services.email_outbox import derive_password_setup_token, password_setup_secret, process_email_outbox
-from app.services.documents import MAX_DOCUMENT_BYTES, remove_private_document, scan_private_file, store_private_document
+from app.services.documents import MAX_DOCUMENT_BYTES, detect_media_type, remove_private_document, scan_private_file, store_private_document
 from app.services.professionals import decide_profile_version, submit_profile_version
 from app.services.auth import (
     authenticate,
@@ -184,6 +184,11 @@ class ProfessionalDraftInput(StrictModel):
     city: str = Field(min_length=2, max_length=100)
     state: str = Field(min_length=2, max_length=2)
     about: str = Field(min_length=20, max_length=1200)
+    education: str = Field(default="", max_length=800)
+    experience: str = Field(default="", max_length=800)
+    public_contact_whatsapp: str = Field(default="", max_length=24)
+    public_contact_consent: bool = False
+    public_photo_consent: bool = False
     registry_name: str = Field(default="", max_length=80)
     registry_number: str = Field(default="", max_length=80)
     registry_state: str = Field(default="", max_length=2)
@@ -212,6 +217,31 @@ class ProfessionalDraftInput(StrictModel):
         if not re.fullmatch(r"[A-Z]{2}", value):
             raise ValueError("Use the two-letter state code")
         return value
+
+    @field_validator("education", "experience")
+    @classmethod
+    def normalized_optional_profile_text(cls, value: str) -> str:
+        return " ".join(value.split())
+
+    @field_validator("public_contact_whatsapp")
+    @classmethod
+    def normalized_public_whatsapp(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            return ""
+        international = value.startswith("+")
+        digits = re.sub(r"\D", "", value)
+        if not international and len(digits) in {10, 11}:
+            digits = "55" + digits
+        if not digits.isdigit() or not 8 <= len(digits) <= 15:
+            raise ValueError("Informe um WhatsApp válido, com DDI quando necessário")
+        return "+" + digits
+
+    @model_validator(mode="after")
+    def public_contact_requires_explicit_consent(self):
+        if self.public_contact_consent and not self.public_contact_whatsapp:
+            raise ValueError("Informe o WhatsApp antes de autorizar sua publicação")
+        return self
 
     @field_validator("registry_name", "registry_number", "specialty_registration")
     @classmethod
@@ -1977,6 +2007,164 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
         professions = {item.profession_code: item.label for item in active_rules}
         return {"professions": professions, "profession_requirements": [{"code": item.profession_code, "label": item.label, "classification": item.classification, "council_name": item.requirements.get("council_name", ""), "requires_registration": bool(item.requirements.get("requires_registration")), "registry_name_required": bool(item.requirements.get("registry_name_required", True)), "registry_number_required": bool(item.requirements.get("registry_number_required", True)), "registry_state_required": bool(item.requirements.get("registry_state_required", True)), "required_document_types": item.requirements.get("required_document_types", []), "specialty_document_required": bool(item.requirements.get("specialty_document_required")), "guidance": item.requirements.get("guidance", "")} for item in active_rules], "audiences": AUDIENCES, "cities": cities, "has_public_professionals": bool(rows)}
 
+    @app.get("/api/v1/public/professionals/{professional_id}")
+    def public_professional_profile(professional_id: str):
+        try:
+            parsed_id = uuid.UUID(professional_id)
+        except (ValueError, TypeError, AttributeError):
+            raise HTTPException(404, "Perfil não encontrado") from None
+        now = datetime.now(timezone.utc)
+        active_entitlement = select(CommercialEntitlement.id).where(
+            CommercialEntitlement.professional_id == ProfessionalProfile.id,
+            commercial_entitlement_accessible(now),
+        ).exists()
+        stmt = select(ProfessionalProfile, ProfileVersion, StudentAffiliation).join(
+            ProfileVersion,
+            and_(ProfessionalProfile.approved_version_id == ProfileVersion.id,
+                 ProfessionalProfile.id == ProfileVersion.professional_id),
+        ).join(Account, Account.id == ProfessionalProfile.account_id).outerjoin(
+            StudentAffiliation,
+            and_(StudentAffiliation.account_id == Account.id, StudentAffiliation.status == "active"),
+        ).where(
+            ProfessionalProfile.id == parsed_id,
+            ProfessionalProfile.professional_status == "approved",
+            ProfessionalProfile.suspended.is_(False),
+            Account.status == "active",
+            ProfileVersion.status == "approved",
+            active_entitlement,
+        )
+        with session_factory() as db:
+            row = db.execute(stmt).first()
+            if row is None:
+                raise HTTPException(404, "Perfil não encontrado")
+            professional, version, affiliation = row
+            content = version.content if isinstance(version.content, dict) else {}
+            requirement = version.requirements_snapshot if isinstance(version.requirements_snapshot, dict) else {}
+            requirement_details = requirement.get("requirements", {}) if isinstance(requirement.get("requirements"), dict) else {}
+            registration_verified = bool(requirement_details.get("requires_registration"))
+            profession_label = str(requirement.get("label") or PROFESSIONS.get(professional.profession_code, professional.profession_code))[:120]
+            topics = [TOPICS[key]["label"] for key in content.get("topics", []) if isinstance(key, str) and key in TOPICS] if isinstance(content.get("topics", []), list) else []
+            audiences = [AUDIENCES[key] for key in content.get("audiences", []) if isinstance(key, str) and key in AUDIENCES] if isinstance(content.get("audiences", []), list) else []
+            has_student_product = db.scalar(select(StudentProductBenefit.id).where(
+                StudentProductBenefit.account_id == professional.account_id,
+                StudentProductBenefit.provider == "vivaion_student",
+                StudentProductBenefit.status == "active",
+            ).limit(1)) is not None
+            points = db.scalar(select(func.coalesce(func.sum(GamificationPointEntry.points_delta), 0)).where(
+                GamificationPointEntry.account_id == professional.account_id
+            )) or 0
+            badge_alias = GamificationBadgeEvent
+            revoked_alias = GamificationBadgeEvent.__table__.alias("revoked_public_profile_badge")
+            active_badge = ~select(revoked_alias.c.id).where(
+                revoked_alias.c.action == "revoked",
+                revoked_alias.c.reversal_of == badge_alias.id,
+            ).exists()
+            grants = db.scalars(select(badge_alias).where(
+                badge_alias.account_id == professional.account_id,
+                badge_alias.action == "awarded",
+                active_badge,
+            ).order_by(badge_alias.created_at.desc()).limit(100)).all()
+            badges = []
+            for grant in grants:
+                snapshot = grant.event_snapshot if isinstance(grant.event_snapshot, dict) else {}
+                if snapshot.get("search_visible", True) is False:
+                    continue
+                badges.append({
+                    "title": str(snapshot.get("badge_title", grant.badge_key))[:160],
+                    "description": str(snapshot.get("badge_description", ""))[:500],
+                    "category": str(snapshot.get("badge_category", "custom"))[:40],
+                    "icon": str(snapshot.get("badge_icon", "award"))[:24],
+                    "kind": str((snapshot.get("criteria") or {}).get("type", ""))[:40] if isinstance(snapshot.get("criteria", {}), dict) else "",
+                })
+            contact_whatsapp = content.get("public_contact_whatsapp", "") if content.get("public_contact_consent") is True else ""
+            if not isinstance(contact_whatsapp, str) or not re.fullmatch(r"\+[1-9][0-9]{7,14}", contact_whatsapp):
+                contact_whatsapp = ""
+            photo_document = db.scalar(select(ProfessionalDocument).where(
+                ProfessionalDocument.profile_version_id == version.id,
+                ProfessionalDocument.document_type == "profile_photo",
+                ProfessionalDocument.scan_status == "clean",
+                ProfessionalDocument.media_type.in_(["image/jpeg", "image/png"]),
+            ).order_by(ProfessionalDocument.created_at.desc()).limit(1)) if content.get("public_photo_consent") is True else None
+            return {
+                "id": str(professional.id),
+                "name": str(content.get("display_name", ""))[:100],
+                "photo_url": f"/api/v1/public/professionals/{professional.id}/photo" if photo_document else None,
+                "profession": professional.profession_code,
+                "profession_label": profession_label,
+                "headline": str(content.get("headline", ""))[:160],
+                "about": str(content.get("about", ""))[:1200],
+                "education": str(content.get("education", ""))[:800],
+                "experience": str(content.get("experience", ""))[:800],
+                "city": str(content.get("city", ""))[:100],
+                "state": str(content.get("state", ""))[:2].upper(),
+                "topics": topics[:30],
+                "audiences": audiences[:20],
+                "modes": [v for v in content.get("modes", []) if v in {"online", "presencial", "hibrido"}] if isinstance(content.get("modes", []), list) else [],
+                "accepting": bool(content.get("accepting", False)),
+                "registration_verified": registration_verified,
+                "is_vivaion_student": bool(affiliation and has_student_product),
+                "badges": badges[:20],
+                "gamification_points": max(0, int(points)),
+                "public_contact_whatsapp": contact_whatsapp or None,
+            }
+
+    @app.get("/api/v1/public/professionals/{professional_id}/photo")
+    def public_professional_photo(professional_id: str):
+        try:
+            parsed_id = uuid.UUID(professional_id)
+        except (ValueError, TypeError, AttributeError):
+            raise HTTPException(404, "Imagem não encontrada") from None
+        now = datetime.now(timezone.utc)
+        active_entitlement = select(CommercialEntitlement.id).where(
+            CommercialEntitlement.professional_id == ProfessionalProfile.id,
+            commercial_entitlement_accessible(now),
+        ).exists()
+        stmt = select(ProfessionalDocument).join(
+            ProfileVersion, ProfessionalDocument.profile_version_id == ProfileVersion.id,
+        ).join(
+            ProfessionalProfile, ProfileVersion.professional_id == ProfessionalProfile.id,
+        ).join(Account, Account.id == ProfessionalProfile.account_id).where(
+            ProfessionalProfile.id == parsed_id,
+            ProfessionalProfile.approved_version_id == ProfileVersion.id,
+            ProfessionalProfile.professional_status == "approved",
+            ProfessionalProfile.suspended.is_(False),
+            Account.status == "active",
+            ProfileVersion.status == "approved",
+            ProfileVersion.content["public_photo_consent"].as_boolean().is_(True),
+            ProfessionalDocument.document_type == "profile_photo",
+            ProfessionalDocument.scan_status == "clean",
+            ProfessionalDocument.media_type.in_(["image/jpeg", "image/png"]),
+            active_entitlement,
+        ).order_by(ProfessionalDocument.created_at.desc()).limit(1)
+        with session_factory() as db:
+            document = db.scalar(stmt)
+            if document is None or not re.fullmatch(r"[a-f0-9]{32}", document.object_key):
+                raise HTTPException(404, "Imagem não encontrada")
+            root = Path(os.getenv("CONECTA_DOCUMENT_STORAGE", "/var/lib/vivaion-conecta/private-documents"))
+            try:
+                if root.is_symlink():
+                    raise OSError("unsafe storage root")
+                resolved_root = root.resolve(strict=True)
+                candidate = resolved_root / document.object_key
+                if candidate.is_symlink():
+                    raise OSError("unsafe image path")
+                path = candidate.resolve(strict=True)
+            except OSError:
+                raise HTTPException(404, "Imagem não encontrada") from None
+            if path != candidate or path.parent != resolved_root or not path.is_file():
+                raise HTTPException(404, "Imagem não encontrada")
+            if path.stat().st_size != document.size_bytes or path.stat().st_size > MAX_DOCUMENT_BYTES:
+                raise HTTPException(404, "Imagem não encontrada")
+            image = path.read_bytes()
+            if hashlib.sha256(image).hexdigest() != document.sha256:
+                raise HTTPException(404, "Imagem não encontrada")
+            media_type = document.media_type
+        return Response(image, media_type=media_type, headers={
+            "Cache-Control": "public, max-age=300",
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "default-src 'none'; sandbox",
+        })
+
     @app.post("/api/v1/public/search")
     def public_search(data: PublicSearchInput):
         profession_filter = data.profession
@@ -2615,14 +2803,26 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                         affiliation.last_event_id = event_id
                         affiliation.source_changed_at = source_changed_at
                     if affiliation is not None and affiliation.status == "revoked":
-                        db.query(StudentProductBenefit).filter(
+                        active_benefits = db.scalars(select(StudentProductBenefit).where(
                             StudentProductBenefit.account_id == identity.account_id,
+                            StudentProductBenefit.provider == "vivaion_student",
                             StudentProductBenefit.status == "active",
-                        ).update({
-                            StudentProductBenefit.status: "revoked",
-                            StudentProductBenefit.source_changed_at: source_changed_at,
-                            StudentProductBenefit.last_event_id: event_id,
-                        }, synchronize_session=False)
+                        ).order_by(
+                            StudentProductBenefit.access_released_at,
+                            StudentProductBenefit.benefit_months.desc(),
+                            StudentProductBenefit.source_reference,
+                        ).with_for_update()).all()
+                        for benefit in active_benefits:
+                            reversal_id = (
+                                f"student-revoke:{event_id[:60]}:{hashlib.sha256(benefit.source_reference.encode()).hexdigest()[:32]}"
+                            )
+                            apply_student_product_event(
+                                db, account_id=identity.account_id, event_id=reversal_id,
+                                source_reference=benefit.source_reference,
+                                product_type=benefit.product_type,
+                                access_released_at=benefit.access_released_at,
+                                changed_at=source_changed_at, active=False,
+                            )
                         refresh_student_benefit_entitlement(db, identity.account_id)
                         db.query(CommercialEntitlement).filter(
                             CommercialEntitlement.professional_id.in_(
@@ -3997,11 +4197,13 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
         except ValueError:
             raise HTTPException(422, "Versão de perfil inválida") from None
         document_type = request.query_params.get("document_type", "other").strip()
-        if document_type not in {"diploma", "professional_registration", "specialty_certificate", "other"}:
+        if document_type not in {"diploma", "professional_registration", "specialty_certificate", "profile_photo", "other"}:
             raise HTTPException(422, "Categoria de documento inválida")
         data = await request.body()
         if not data or len(data) > MAX_DOCUMENT_BYTES:
             raise HTTPException(413, "Documento vazio ou acima do limite de 8 MB")
+        if document_type == "profile_photo" and detect_media_type(data) not in {"image/jpeg", "image/png"}:
+            raise HTTPException(422, "A foto profissional deve ser JPG ou PNG")
         storage_root = os.getenv("CONECTA_DOCUMENT_STORAGE", "/var/lib/vivaion-conecta/private-documents")
         with session_factory() as db, db.begin():
             result = get_session(db, raw_session) if raw_session else None

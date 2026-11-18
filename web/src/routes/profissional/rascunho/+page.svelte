@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
 
   type Document = { document_id: string; scan_status: string; media_type: string; size_bytes: number; document_type: string };
-  type Draft = { status?: string; version_id: string; profession_code: string; content: { display_name?: string; headline?: string; city?: string; state?: string; about?: string; registry_name?: string; registry_number?: string; registry_state?: string; specialty_registration?: string } };
+  type Draft = { status?: string; version_id: string; profession_code: string; content: { display_name?: string; headline?: string; city?: string; state?: string; about?: string; education?: string; experience?: string; public_contact_whatsapp?: string; public_contact_consent?: boolean; public_photo_consent?: boolean; registry_name?: string; registry_number?: string; registry_state?: string; specialty_registration?: string } };
   type AccessSeal = { nature: string; status: string; access_released_at: string; benefit_months: number };
   type CompletionSeal = { nature: string; status: string; completed_at: string };
   type ProfessionRule = { code: string; label: string; classification: string; council_name: string; requires_registration: boolean; registry_name_required?: boolean; registry_number_required?: boolean; registry_state_required?: boolean; required_document_types: string[]; specialty_document_required: boolean; guidance: string };
@@ -14,6 +14,11 @@
   let city = $state('');
   let region = $state('');
   let about = $state('');
+  let education = $state('');
+  let experience = $state('');
+  let publicWhatsapp = $state('');
+  let publicContactConsent = $state(false);
+  let publicPhotoConsent = $state(false);
   let registryName = $state('');
   let registryNumber = $state('');
   let registryState = $state('');
@@ -143,6 +148,11 @@
         city = draft.content.city ?? '';
         region = draft.content.state ?? '';
         about = draft.content.about ?? '';
+        education = draft.content.education ?? '';
+        experience = draft.content.experience ?? '';
+        publicWhatsapp = draft.content.public_contact_whatsapp ?? '';
+        publicContactConsent = draft.content.public_contact_consent ?? false;
+        publicPhotoConsent = draft.content.public_photo_consent ?? false;
         registryName = draft.content.registry_name ?? '';
         registryNumber = draft.content.registry_number ?? '';
         registryState = draft.content.registry_state ?? '';
@@ -261,7 +271,7 @@
       const response = await fetch('/api/v1/professionals/draft', {
         method: 'PUT', credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json', 'X-Conecta-Request': 'product', 'X-CSRF-Token': csrfToken() },
-        body: JSON.stringify({ profession_code: profession, display_name: displayName, headline, city, state: region.toUpperCase(), about, registry_name: registryName, registry_number: registryNumber, registry_state: registryState.toUpperCase(), specialty_registration: specialtyRegistration })
+        body: JSON.stringify({ profession_code: profession, display_name: displayName, headline, city, state: region.toUpperCase(), about, education, experience, public_contact_whatsapp: publicWhatsapp, public_contact_consent: publicContactConsent, public_photo_consent: publicPhotoConsent, registry_name: registryName, registry_number: registryNumber, registry_state: registryState.toUpperCase(), specialty_registration: specialtyRegistration })
       });
       const result = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(result.detail ?? 'Não foi possível salvar agora.');
@@ -301,6 +311,15 @@
       {/if}
       <label>Sobre seu trabalho<textarea bind:value={about} required minlength="20" maxlength="1200" rows="6" placeholder="Conte brevemente sua abordagem e as pessoas que atende."></textarea></label>
       <p class="count">{about.length}/1200 caracteres</p>
+      <label>Formação acadêmica<textarea bind:value={education} maxlength="800" rows="3" placeholder="Informe cursos ou títulos relevantes que queira apresentar"></textarea></label>
+      <label>Experiência profissional<textarea bind:value={experience} maxlength="800" rows="3" placeholder="Descreva sua experiência relevante"></textarea></label>
+      <fieldset class="registry-fields">
+        <legend>Contato público</legend>
+        <label>WhatsApp para solicitações de atendimento<input bind:value={publicWhatsapp} maxlength="24" inputmode="tel" autocomplete="tel" placeholder="+55 11 99999-9999" /></label>
+        <label class="consent"><input bind:checked={publicContactConsent} type="checkbox" />Autorizo exibir este WhatsApp no meu perfil público para que pessoas interessadas possam iniciar uma conversa.</label>
+        <label class="consent"><input bind:checked={publicPhotoConsent} type="checkbox" />Autorizo exibir publicamente a foto profissional que enviar neste rascunho, se o perfil for aprovado.</label>
+        <p class="hint">A foto só fica pública após aprovação e verificação antivírus, com esta autorização marcada. E-mail, documentos e dados de cobrança continuam privados.</p>
+      </fieldset>
       {#if error}<p class="alert" role="alert">{error}</p>{/if}{#if notice}<p class="success" role="status">{notice}</p>{/if}{#if logoutError}<p class="alert" role="alert">{logoutError}</p>{/if}
       <button disabled={saving}>{saving ? 'Salvando…' : 'Salvar rascunho'} <span aria-hidden="true">→</span></button>
     </form>
@@ -309,13 +328,13 @@
         <h2>Documentos profissionais</h2>
         <p>Envie diploma, registro profissional ou certificados em PDF, JPG ou PNG. Arquivos de até 8 MB ficam privados e só a equipe autorizada pode acessá-los.</p>
         <form class="upload" onsubmit={uploadDocument}>
-          <label>Tipo de documento<select bind:value={documentType}><option value="professional_registration">Registro profissional ou documento do órgão competente</option><option value="diploma">Diploma ou formação</option><option value="specialty_certificate">Título ou habilitação</option><option value="other">Outro documento</option></select></label>
-          <label>Escolha um documento<input bind:this={fileInput} type="file" accept="application/pdf,image/jpeg,image/png" required /></label>
+          <label>Tipo de documento<select bind:value={documentType}><option value="professional_registration">Registro profissional ou documento do órgão competente</option><option value="diploma">Diploma ou formação</option><option value="specialty_certificate">Título ou habilitação</option><option value="profile_photo">Foto profissional pública</option><option value="other">Outro documento</option></select></label>
+          <label>Escolha um documento<input bind:this={fileInput} type="file" accept={documentType === 'profile_photo' ? 'image/jpeg,image/png' : 'application/pdf,image/jpeg,image/png'} required /></label>
           <button disabled={uploading}>{uploading ? 'Enviando…' : 'Enviar documento'}</button>
         </form>
         {#if documents.length}
           <ul>{#each documents as document}
-            <li><span>{({ diploma: 'Diploma ou formação', professional_registration: 'Registro profissional ou documento do órgão competente', specialty_certificate: 'Título ou habilitação', other: 'Outro documento' } as Record<string, string>)[document.document_type] ?? 'Documento'} · {document.media_type} · {(document.size_bytes / 1024).toFixed(0)} KB · {document.scan_status === 'clean' ? 'Verificado' : document.scan_status === 'rejected' ? 'Rejeitado pela verificação' : 'Em quarentena'}</span><button class="remove" type="button" onclick={() => deleteDocument(document.document_id)}>Remover</button></li>
+            <li><span>{({ diploma: 'Diploma ou formação', professional_registration: 'Registro profissional ou documento do órgão competente', specialty_certificate: 'Título ou habilitação', profile_photo: 'Foto profissional pública', other: 'Outro documento' } as Record<string, string>)[document.document_type] ?? 'Documento'} · {document.media_type} · {(document.size_bytes / 1024).toFixed(0)} KB · {document.scan_status === 'clean' ? 'Verificado' : document.scan_status === 'rejected' ? 'Rejeitado pela verificação' : 'Em quarentena'}</span><button class="remove" type="button" onclick={() => deleteDocument(document.document_id)}>Remover</button></li>
           {/each}</ul>
         {:else}<p class="empty">Nenhum documento enviado para este rascunho.</p>{/if}
         <button class="submit" type="button" disabled={submitting || !documents.length || documents.some((doc) => doc.scan_status !== 'clean')} onclick={submitForReview}>{submitting ? 'Enviando…' : 'Enviar perfil para avaliação humana'}</button>

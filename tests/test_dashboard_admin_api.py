@@ -129,11 +129,13 @@ def test_partial_product_payment_cannot_leave_a_partial_conecta_benefit():
         db.add(StudentAffiliation(account_id=account_id, issuer="https://student.example.test", subject="student-1", status="active", last_event_id="link-1", source_changed_at=now))
         db.add(BenefitRule(provider="vivaion_student", product_reference="curso_livre", benefit_type="exemption", duration_months=3, version=1, active=True))
         db.flush()
-        try:
-            apply_student_product_event(db, account_id=account_id, event_id="event-partial", source_reference="purchase-1", product_type="curso_livre", access_released_at=now, changed_at=now, active=True, benefit_fraction="0.5")
-            assert False, "A partial purchase must not grant fractional Conecta time"
-        except ValueError as exc:
-            assert "fully paid" in str(exc)
+        partial = apply_student_product_event(
+            db, account_id=account_id, event_id="event-partial", source_reference="purchase-1",
+            product_type="curso_livre", access_released_at=now, changed_at=now,
+            active=True, benefit_fraction="0.5",
+        )
+        assert partial == "ignored_incomplete_purchase"
+        assert db.query(StudentProductBenefit).filter_by(source_reference="purchase-1").count() == 0
         result = apply_student_product_event(db, account_id=account_id, event_id="event-paid", source_reference="purchase-1", product_type="curso_livre", access_released_at=now, changed_at=now, active=True, benefit_fraction="1")
         assert result == "benefit_updated"
         benefit = db.query(StudentProductBenefit).filter_by(source_reference="purchase-1").one()
@@ -288,7 +290,7 @@ def test_dashboard_admin_audit_is_paginated_and_does_not_expose_details(monkeypa
     with TestClient(app, base_url=ORIGIN) as client:
         path = "/api/v1/admin/audit?page=1&page_size=10"
         response = client.get(path, headers=sign(
-            "GET", "/api/v1/admin/audit", b"", "conecta:admin:read", actor, str(uuid.uuid4())
+            "GET", path, b"", "conecta:admin:read", actor, str(uuid.uuid4())
         ))
         assert response.status_code == 200
         payload = response.json()
@@ -298,8 +300,9 @@ def test_dashboard_admin_audit_is_paginated_and_does_not_expose_details(monkeypa
         assert "details" not in payload["items"][0]
         assert "must-not-leak" not in response.text
 
-        invalid = client.get("/api/v1/admin/audit?page=1&page_size=101", headers=sign(
-            "GET", "/api/v1/admin/audit", b"", "conecta:admin:read", actor, str(uuid.uuid4())
+        invalid_path = "/api/v1/admin/audit?page=1&page_size=101"
+        invalid = client.get(invalid_path, headers=sign(
+            "GET", invalid_path, b"", "conecta:admin:read", actor, str(uuid.uuid4())
         ))
         assert invalid.status_code == 422
     engine.dispose()

@@ -14,8 +14,8 @@ from sqlalchemy.pool import StaticPool
 from app.db.models import (
     Account, AccountCredential, AccountSession, Base, BenefitRule, CommercialEntitlement, EmailOutbox, EmailVerificationToken,
     ExternalIdentity, PasswordSetupToken, ProfessionalProfile, ProfileVersion,
-    ProviderEvent, StudentAffiliation, StudentCourseCompletion, StudentProductBenefit, ProfessionalDocument,
-    StaffMembership, AuditEvent, GamificationConfig, GamificationPointEntry,
+    ProviderEvent, StudentAffiliation, StudentCourseCompletion, StudentProductBenefit, StudentBenefitLedgerEntry, ProfessionalDocument,
+    StaffMembership, AuditEvent, GamificationConfig, GamificationPointEntry, ProfessionalRequirement,
 )
 from app.product_app import MailerUnavailable, create_product_app
 from app.services.auth import _DUMMY_PASSWORD_HASH, authenticate, create_session, get_session, verify_email, verify_password
@@ -54,6 +54,15 @@ def signed_student_event(client, payload, *, secret, timestamp=None, signature_o
             "X-Vivaion-Signature": "v1=" + (signature_override or signature),
         },
     )
+
+
+def add_fono_requirement(db):
+    db.add(ProfessionalRequirement(
+        id=uuid.uuid4(), profession_code="fono", version=1,
+        label="Fonoaudióloga", classification="regulated_profession",
+        requirements={"requires_registration": False, "required_document_types": []},
+        source_urls=[], active=True, created_by="test",
+    ))
 
 
 @pytest.fixture
@@ -235,6 +244,7 @@ def test_login_session_rotation_keeps_new_session_and_caps_old_sessions(setup_ap
 def test_professional_draft_is_private_owner_scoped_and_never_submitted(setup_api):
     engine, _mailer, client = setup_api
     with Session(engine) as db, db.begin():
+        add_fono_requirement(db)
         account = Account(id=uuid.uuid4(), email_normalized="professional@example.test", status="active")
         db.add(account)
         db.flush()
@@ -496,6 +506,84 @@ def test_public_search_exposes_only_approved_and_financially_active_profiles(set
     assert public["bio"] == "Atendimento para desenvolvimento da fala."
 
 
+def test_public_professional_profile_is_gated_and_only_shares_contact_with_consent(setup_api, tmp_path, monkeypatch):
+    engine, _mailer, client = setup_api
+    now = datetime.now(timezone.utc)
+    account_id = uuid.uuid4()
+    profile_id = uuid.uuid4()
+    with Session(engine) as db, db.begin():
+        account = Account(id=account_id, email_normalized="public-profile@example.test", status="active")
+        profile = ProfessionalProfile(
+            id=profile_id, account_id=account_id, profession_code="fono",
+            professional_status="approved", suspended=False,
+        )
+        version = ProfileVersion(
+            id=uuid.uuid4(), professional_id=profile_id, version_number=1,
+            status="approved", requirements_snapshot={"label": "Fonoaudióloga", "requirements": {"requires_registration": True}},
+            content={
+                "display_name": "Ana Fono", "headline": "Cuidado em linguagem e comunicação",
+                "about": "Atendimento para desenvolvimento da fala.",
+                "education": "Fonoaudiologia, Universidade Exemplo",
+                "experience": "Atuação clínica com crianças e famílias.",
+                "city": "Campinas", "state": "SP", "topics": ["linguagem"],
+                "audiences": ["crianca"], "modes": ["online", "presencial"],
+                "accepting": True, "public_contact_whatsapp": "+5511999999999",
+                "public_contact_consent": False, "public_photo_consent": False,
+                "registry_number": "NAO_PUBLICAR-CRFa-123", "email": "internal@example.test",
+            },
+        )
+        db.add_all([account, profile, version])
+        db.flush()
+        profile.approved_version_id = version.id
+        db.add(CommercialEntitlement(
+            id=uuid.uuid4(), professional_id=profile_id,
+            status="subscription_active", source="subscription",
+            starts_at=now - timedelta(minutes=1), expires_at=now + timedelta(days=1),
+        ))
+
+    search = client.post("/api/v1/public/search", json={}, headers=WRITE_HEADERS)
+    assert search.status_code == 200 and search.json()["total"] == 1
+    assert search.json()["items"][0]["id"] == str(profile_id)
+    assert "public_contact_whatsapp" not in search.json()["items"][0]
+
+    response = client.get(f"/api/v1/public/professionals/{profile_id}")
+    assert response.status_code == 200
+    public = response.json()
+    assert public["name"] == "Ana Fono"
+    assert public["profession_label"] == "Fonoaudióloga"
+    assert public["registration_verified"] is True
+    assert public["education"] == "Fonoaudiologia, Universidade Exemplo"
+    assert public["experience"] == "Atuação clínica com crianças e famílias."
+    assert public["public_contact_whatsapp"] is None
+    assert public["photo_url"] is None
+    assert client.get(f"/api/v1/public/professionals/{profile_id}/photo").status_code == 404
+    assert "registry_number" not in public and "email" not in public
+    assert client.get("/api/v1/public/professionals/not-a-uuid").status_code == 404
+    assert client.get(f"/api/v1/public/professionals/{uuid.uuid4()}").status_code == 404
+
+    with Session(engine) as db, db.begin():
+        version = db.get(ProfileVersion, db.scalar(select(ProfessionalProfile).where(ProfessionalProfile.id == profile_id)).approved_version_id)
+        version.content = {**version.content, "public_contact_consent": True, "public_photo_consent": True}
+        storage = tmp_path / "private-documents"
+        storage.mkdir(mode=0o700)
+        monkeypatch.setenv("CONECTA_DOCUMENT_STORAGE", str(storage))
+        image = b"\x89PNG\r\n\x1a\nprofile-photo"
+        object_key = uuid.uuid4().hex
+        (storage / object_key).write_bytes(image)
+        db.add(ProfessionalDocument(
+            id=uuid.uuid4(), profile_version_id=version.id, object_key=object_key,
+            sha256=hashlib.sha256(image).hexdigest(), media_type="image/png",
+            size_bytes=len(image), document_type="profile_photo", scan_status="clean",
+        ))
+    consented = client.get(f"/api/v1/public/professionals/{profile_id}")
+    assert consented.status_code == 200
+    assert consented.json()["public_contact_whatsapp"] == "+5511999999999"
+    assert consented.json()["photo_url"] == f"/api/v1/public/professionals/{profile_id}/photo"
+    photo = client.get(consented.json()["photo_url"])
+    assert photo.status_code == 200 and photo.content == image
+    assert photo.headers["x-content-type-options"] == "nosniff"
+
+
 def test_public_student_badge_requires_active_link_and_product_entitlement(setup_api):
     engine, _mailer, client = setup_api
     now = datetime.now(timezone.utc)
@@ -721,6 +809,82 @@ def test_student_product_benefits_sum_calendar_months_idempotently_and_revoke(se
         assert db.query(StudentProductBenefit).filter_by(account_id=account_id, status="active").count() == 2
 
 
+def test_student_partial_refund_preserves_consumed_period_and_is_auditable(setup_api, monkeypatch):
+    engine, _mailer, client = setup_api
+    secret = "s" * 40
+    monkeypatch.setenv("VIVAION_WEBHOOK_SECRET", secret)
+    now = datetime.now(timezone.utc)
+    subject = uuid.uuid4()
+    account_id = uuid.uuid4()
+    released_at = now - timedelta(days=180)
+    source_reference = hashlib.sha256(b"partial-refund-purchase").hexdigest()
+    with Session(engine) as db, db.begin():
+        db.add_all([
+            Account(id=account_id, email_normalized="refund@example.test", status="active"),
+            ProfessionalProfile(
+                id=uuid.uuid4(), account_id=account_id, profession_code="fono",
+                professional_status="pending", suspended=False,
+            ),
+            ExternalIdentity(
+                id=uuid.uuid4(), account_id=account_id,
+                issuer="https://student.vivaion.com.br", subject=str(subject),
+                provider="vivaion_student",
+            ),
+            StudentAffiliation(
+                account_id=account_id, issuer="https://student.vivaion.com.br",
+                subject=str(subject), status="active", last_event_id=str(uuid.uuid4()),
+                source_changed_at=released_at,
+            ),
+            BenefitRule(
+                id=uuid.uuid4(), provider="vivaion_student", product_reference="pos_graduacao",
+                benefit_type="exemption", duration_months=12, version=1, active=True,
+            ),
+        ])
+
+    grant = product_event_payload(
+        event_type="student.conecta.product_granted", subject=subject,
+        source_reference=source_reference, product_type="pos_graduacao",
+        purchased_at=released_at, changed_at=released_at + timedelta(minutes=1),
+    )
+    first = signed_student_event(client, grant, secret=secret)
+    assert first.status_code == 202
+    with Session(engine) as db:
+        original_expiry = db.scalar(select(CommercialEntitlement)).expires_at.replace(tzinfo=timezone.utc)
+        assert original_expiry > now + timedelta(days=150)
+
+    partial = product_event_payload(
+        event_type="student.conecta.product_granted", subject=subject,
+        source_reference=source_reference, product_type="pos_graduacao",
+        purchased_at=released_at, changed_at=released_at + timedelta(days=181),
+    )
+    partial["benefit_fraction"] = "0.75"
+    adjusted = signed_student_event(client, partial, secret=secret)
+    assert adjusted.status_code == 202
+    with Session(engine) as db:
+        entitlement = db.scalar(select(CommercialEntitlement))
+        partial_expiry = entitlement.expires_at.replace(tzinfo=timezone.utc)
+        assert now + timedelta(days=60) < partial_expiry < now + timedelta(days=120)
+        entry = db.scalar(select(StudentBenefitLedgerEntry).where(StudentBenefitLedgerEntry.action == "partial_refund"))
+        assert entry is not None and entry.consumed_seconds >= 150 * 86400
+        assert entry.duration_delta_seconds < 0
+
+    revoked = product_event_payload(
+        event_type="student.conecta.product_revoked", subject=subject,
+        source_reference=source_reference, product_type="pos_graduacao",
+        purchased_at=released_at, changed_at=released_at + timedelta(days=182),
+    )
+    full_reversal = signed_student_event(client, revoked, secret=secret)
+    assert full_reversal.status_code == 202
+    with Session(engine) as db:
+        row = db.scalar(select(StudentProductBenefit).where(StudentProductBenefit.source_reference == source_reference))
+        assert row.status == "revoked"
+        entries = db.scalars(select(StudentBenefitLedgerEntry).order_by(StudentBenefitLedgerEntry.recorded_at, StudentBenefitLedgerEntry.action)).all()
+        assert [entry.action for entry in entries] == ["grant", "partial_refund", "revocation"]
+        assert entries[-1].consumed_seconds >= entries[1].consumed_seconds
+        assert entries[-1].effective_duration_seconds == entries[-1].consumed_seconds
+        assert db.scalar(select(CommercialEntitlement).where(CommercialEntitlement.source == "student_link")).status == "revoked"
+
+
 def test_student_product_events_ignore_unlinked_and_out_of_order_updates(setup_api, monkeypatch):
     engine, _mailer, client = setup_api
     secret = "s" * 40
@@ -801,6 +965,7 @@ def test_document_upload_stays_quarantined_and_submission_is_blocked_without_sca
     monkeypatch.setattr("app.services.documents.shutil.which", lambda _name: None)
     monkeypatch.setenv("CONECTA_DOCUMENT_STORAGE", str(tmp_path / "private"))
     with Session(engine) as db, db.begin():
+        add_fono_requirement(db)
         account = Account(id=uuid.uuid4(), email_normalized="quarantine@example.test", status="active")
         db.add(account)
         db.flush()
@@ -841,6 +1006,7 @@ def test_clean_document_human_review_and_commercial_publication_gate(setup_api, 
     monkeypatch.setattr(product_app, "store_private_document", lambda data, *, storage_root:
         original_store(data, storage_root=storage_root, scanner=lambda _path: "clean"))
     with Session(engine) as db, db.begin():
+        add_fono_requirement(db)
         account = Account(id=uuid.uuid4(), email_normalized="professional-clean@example.test", status="active")
         db.add(account)
         db.flush()

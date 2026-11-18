@@ -143,6 +143,7 @@
               <div class="professional-badges" aria-label="Selos do profissional">{#each profile.badges.slice(0, 3) as badge}<span class="professional-badge"><span aria-hidden="true">🏅</span><strong>{badge}</strong><small>Conquista verificada</small></span>{/each}</div>
             {/if}
             {#if profile.gamification_points > 0}<p class="points-score">{profile.gamification_points} pontos Vivaion Conecta</p>{/if}
+            <a class="profile-link" href={`/profissional/${encodeURIComponent(profile.id)}`}>Ver perfil e contato <span aria-hidden="true">→</span></a>
           </article>
         {/each}
       </div>
@@ -191,6 +192,8 @@
   .search-button:disabled { opacity:.65; cursor:wait; }
   .cards { display:grid; grid-template-columns:repeat(3,1fr); gap:18px; margin-top:28px; }
   .profile-card { border:1px solid #e5e7e5; border-radius:12px; padding:21px; background:white; }
+  .profile-link { display:inline-flex; align-items:center; gap:8px; margin-top:16px; padding:10px 14px; border-radius:8px; background:#163b58; color:#fff; text-decoration:none; font-weight:700; }
+  .profile-link:focus-visible { outline:3px solid #d36a2c; outline-offset:3px; }
   .card-top { display:flex; justify-content:space-between; align-items:center; }
   .avatar { width:44px; height:44px; display:grid; place-items:center; border-radius:50%; background:#edf4f6; color:#174f82; font-weight:800; }
   .student-badge { font-size:9px; letter-spacing:.1em; font-weight:800; color:#103254; background:#e8f2f5; border:1px solid #b7d2db; padding:7px 9px; border-radius:99px; }

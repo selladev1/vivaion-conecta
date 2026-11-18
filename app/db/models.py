@@ -9,6 +9,7 @@ from typing import Any
 from sqlalchemy import (
     CheckConstraint,
     DateTime,
+    BigInteger,
     ForeignKey,
     ForeignKeyConstraint,
     Index,
@@ -57,7 +58,7 @@ class AccountBillingProfile(Base):
 
     __table_args__ = (
         CheckConstraint("length(trim(full_name)) BETWEEN 2 AND 120", name="ck_billing_profile_name"),
-        CheckConstraint("phone_e164 ~ '^[+][1-9][0-9]{7,14}$'", name="ck_billing_profile_phone"),
+        CheckConstraint("phone_e164 ~ '^[+][1-9][0-9]{7,14}$'", name="ck_billing_profile_phone").ddl_if(dialect="postgresql"),
     )
 
 
@@ -448,7 +449,7 @@ class ProfessionalDocument(Base):
     version: Mapped[ProfileVersion] = relationship(back_populates="documents")
     __table_args__ = (
         CheckConstraint("size_bytes > 0", name="ck_document_size_positive"),
-        CheckConstraint("document_type IN ('diploma','professional_registration','specialty_certificate','other')", name="ck_document_type"),
+        CheckConstraint("document_type IN ('diploma','professional_registration','specialty_certificate','profile_photo','other')", name="ck_document_type"),
         CheckConstraint("scan_status IN ('quarantined','clean','rejected')", name="ck_document_scan_status"),
     )
 
@@ -658,6 +659,36 @@ class ProviderEvent(Base):
     __table_args__ = (
         UniqueConstraint("provider", "provider_event_id", name="uq_provider_event"),
         CheckConstraint("processing_status IN ('received','processed','ignored','failed')", name="ck_provider_event_status"),
+    )
+
+
+class StudentBenefitLedgerEntry(Base):
+    """Append-only accounting snapshots for Student benefit grants and reversals."""
+    __tablename__ = "student_benefit_ledger_entries"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    account_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("accounts.id", ondelete="CASCADE"), nullable=False)
+    source_reference: Mapped[str] = mapped_column(String(64), nullable=False)
+    provider_event_id: Mapped[str] = mapped_column(String(160), nullable=False, unique=True)
+    action: Mapped[str] = mapped_column(String(24), nullable=False)
+    source_changed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    product_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    benefit_months: Mapped[int] = mapped_column(Integer, nullable=False)
+    rule_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    previous_fraction: Mapped[Decimal | None] = mapped_column(Numeric(6, 5))
+    new_fraction: Mapped[Decimal] = mapped_column(Numeric(6, 5), nullable=False)
+    consumed_seconds: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    duration_delta_seconds: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    effective_duration_seconds: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    details: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+
+    __table_args__ = (
+        CheckConstraint("action IN ('grant','partial_refund','revocation','compensation')", name="ck_student_benefit_ledger_action"),
+        CheckConstraint("benefit_months > 0", name="ck_student_benefit_ledger_months"),
+        CheckConstraint("consumed_seconds >= 0 AND effective_duration_seconds >= 0", name="ck_student_benefit_ledger_durations"),
+        CheckConstraint("new_fraction >= 0 AND new_fraction <= 1", name="ck_student_benefit_ledger_fraction"),
+        Index("ix_student_benefit_ledger_account_source", "account_id", "source_reference", "recorded_at"),
     )
 
 

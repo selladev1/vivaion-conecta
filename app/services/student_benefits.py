@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.db.models import (
     Account, BenefitRule, CommercialEntitlement, ProfessionalProfile,
-    StudentAffiliation, StudentProductBenefit,
+    StudentAffiliation, StudentProductBenefit, StudentBenefitLedgerEntry,
 )
 
 PRODUCT_TYPES = {"pos_graduacao", "formacao", "curso_livre", "mentoria", "evento", "imersao", "seminario", "outro"}
@@ -51,8 +51,58 @@ def benefit_rule_for(session: Session, product_type: str) -> BenefitRule | None:
     return next((rule for rule in rules if rule.product_reference == product_type), rules[0])
 
 
+def _student_benefit_segments(session: Session, account_id: uuid.UUID) -> list[dict]:
+    rows = session.scalars(
+        select(StudentProductBenefit).where(
+            StudentProductBenefit.account_id == account_id,
+            StudentProductBenefit.provider == "vivaion_student",
+        ).order_by(StudentProductBenefit.access_released_at, StudentProductBenefit.benefit_months.desc(), StudentProductBenefit.source_reference)
+    ).all()
+    if not rows:
+        return []
+    adjustments = session.scalars(
+        select(StudentBenefitLedgerEntry).where(
+            StudentBenefitLedgerEntry.account_id == account_id,
+        ).order_by(StudentBenefitLedgerEntry.source_changed_at, StudentBenefitLedgerEntry.recorded_at, StudentBenefitLedgerEntry.id)
+    ).all()
+    latest_by_source = {}
+    for entry in adjustments:
+        latest_by_source[entry.source_reference] = entry
+
+    segments: list[dict] = []
+    expires_at: datetime | None = None
+    for purchase in rows:
+        adjustment = latest_by_source.get(purchase.source_reference)
+        if purchase.status != "active" and adjustment is None:
+            # Legacy reversals before the append-only ledger do not affect new awards.
+            continue
+        released_at = _utc(purchase.access_released_at)
+        base = released_at if expires_at is None else max(released_at, expires_at)
+        full_end = add_calendar_months(base, purchase.benefit_months)
+        calendar_seconds = max(0, int((full_end - base).total_seconds()))
+        gross_seconds = int(Decimal(calendar_seconds) * Decimal(str(purchase.benefit_fraction)))
+        effective_seconds = (
+            max(0, int(adjustment.effective_duration_seconds))
+            if adjustment is not None and adjustment.action in {"partial_refund", "revocation"}
+            else gross_seconds
+        )
+        end = base + timedelta(seconds=effective_seconds)
+        segments.append({
+            "source_reference": purchase.source_reference,
+            "status": purchase.status,
+            "start": base,
+            "end": end,
+            "calendar_seconds": calendar_seconds,
+            "gross_seconds": gross_seconds,
+            "effective_seconds": effective_seconds,
+            "purchase": purchase,
+        })
+        expires_at = end
+    return segments
+
+
 def calculate_student_benefit_period(session: Session, account_id: uuid.UUID) -> tuple[datetime | None, datetime | None, int]:
-    """Return the current stacked Student benefit period for one linked account."""
+    """Return the stacked Student benefit period, retaining consumed time after reversals."""
     affiliation = session.get(StudentAffiliation, account_id)
     active_purchases = session.scalars(
         select(StudentProductBenefit).where(
@@ -61,18 +111,14 @@ def calculate_student_benefit_period(session: Session, account_id: uuid.UUID) ->
             StudentProductBenefit.status == "active",
         ).order_by(StudentProductBenefit.access_released_at, StudentProductBenefit.benefit_months.desc(), StudentProductBenefit.source_reference)
     ).all()
-    starts_at: datetime | None = None
-    expires_at: datetime | None = None
-    max_rule_version = 0
-    if affiliation is not None and affiliation.status == "active":
-        for purchase in active_purchases:
-            released_at = _utc(purchase.access_released_at)
-            base = released_at if expires_at is None else max(released_at, expires_at)
-            full_end = add_calendar_months(base, purchase.benefit_months)
-            fraction = Decimal(str(purchase.benefit_fraction))
-            expires_at = base + timedelta(seconds=(full_end - base).total_seconds() * float(fraction))
-            starts_at = released_at if starts_at is None else min(starts_at, released_at)
-            max_rule_version = max(max_rule_version, purchase.rule_version)
+    if affiliation is None or affiliation.status != "active" or not active_purchases:
+        return None, None, 0
+    segments = _student_benefit_segments(session, account_id)
+    if not segments:
+        return None, None, 0
+    starts_at = min(_utc(purchase.access_released_at) for purchase in active_purchases)
+    expires_at = segments[-1]["end"]
+    max_rule_version = max(purchase.rule_version for purchase in active_purchases)
     return starts_at, expires_at, max_rule_version
 
 
@@ -127,7 +173,7 @@ def apply_student_product_event(session: Session, *, account_id: uuid.UUID,
                                 product_type: str, access_released_at: datetime,
                                 changed_at: datetime, active: bool,
                                 benefit_fraction: Decimal | float | str = Decimal("1")) -> str:
-    """Apply a grant/revocation from a trusted, opted-in Vivaion Student source."""
+    """Apply a trusted Student grant, partial refund, full reversal, or compensation."""
     if product_type not in PRODUCT_TYPES:
         raise ValueError("Unsupported Vivaion product type")
     account = session.scalar(select(Account).where(Account.id == account_id).with_for_update())
@@ -137,16 +183,13 @@ def apply_student_product_event(session: Session, *, account_id: uuid.UUID,
 
     source_changed_at = _utc(changed_at)
     access_released_at = _utc(access_released_at)
+    recorded_at = datetime.now(timezone.utc)
     try:
         fraction = Decimal(str(benefit_fraction))
     except (InvalidOperation, ValueError):
         raise ValueError("Invalid benefit fraction") from None
     if not fraction.is_finite() or fraction <= 0 or fraction > 1:
         raise ValueError("Invalid benefit fraction")
-    if active and fraction != Decimal("1"):
-        raise ValueError("Conecta benefit requires the product to be fully paid")
-    if not active:
-        fraction = Decimal("1")
     row = session.scalar(select(StudentProductBenefit).where(
         StudentProductBenefit.provider == "vivaion_student",
         StudentProductBenefit.source_reference == source_reference,
@@ -155,17 +198,25 @@ def apply_student_product_event(session: Session, *, account_id: uuid.UUID,
         raise ValueError("Purchase reference belongs to another account")
     if row is not None:
         previous = _utc(row.source_changed_at)
-        if source_changed_at < previous:
+        if source_changed_at <= previous:
             return "ignored_stale_event"
         if row.product_type != product_type:
             raise ValueError("Purchase reference product type changed")
-        row.status = "active" if active else "revoked"
-        row.purchased_at = access_released_at
-        row.access_released_at = access_released_at
-        row.benefit_fraction = fraction
-        row.source_changed_at = source_changed_at
-        row.last_event_id = event_id
-    else:
+        if _utc(row.access_released_at) != access_released_at:
+            raise ValueError("Purchase reference access release date changed")
+    elif active and fraction != Decimal("1"):
+        # Installments do not create duplicate or partial grants. A reduced fraction
+        # is accepted only as a later adjustment to an already granted purchase.
+        return "ignored_incomplete_purchase"
+
+    segments_before = {item["source_reference"]: item for item in _student_benefit_segments(session, account_id)}
+    previous_fraction = Decimal(str(row.benefit_fraction)) if row is not None else None
+    previous_status = row.status if row is not None else None
+    previous_segment = segments_before.get(source_reference)
+    previous_duration = previous_segment["effective_seconds"] if previous_segment else 0
+    consumed_seconds = 0
+    effective_seconds = 0
+    if row is None:
         rule = benefit_rule_for(session, product_type)
         if rule is None or rule.duration_months is None:
             raise ValueError("No active calendar-month rule for product")
@@ -174,11 +225,68 @@ def apply_student_product_event(session: Session, *, account_id: uuid.UUID,
             source_reference=source_reference, product_type=product_type,
             status="active" if active else "revoked", purchased_at=access_released_at,
             access_released_at=access_released_at,
-            benefit_fraction=fraction, source_changed_at=source_changed_at, last_event_id=event_id,
-            benefit_months=rule.duration_months, rule_version=rule.version,
+            benefit_fraction=fraction if active else Decimal("1"), source_changed_at=source_changed_at,
+            last_event_id=event_id, benefit_months=rule.duration_months, rule_version=rule.version,
         )
         session.add(row)
         session.flush()
+        if active:
+            segment = next((item for item in _student_benefit_segments(session, account_id) if item["source_reference"] == source_reference), None)
+            effective_seconds = segment["effective_seconds"] if segment else 0
+    else:
+        if previous_segment is not None:
+            consumed_seconds = min(
+                previous_duration,
+                max(0, int((recorded_at - previous_segment["start"]).total_seconds())),
+            )
+        elif previous_status == "revoked":
+            consumed_seconds = previous_duration
+        if active:
+            base = previous_segment["start"] if previous_segment is not None else max(
+                access_released_at,
+                max((item["end"] for item in segments_before.values()), default=access_released_at),
+            )
+            calendar_seconds = max(0, int((add_calendar_months(base, row.benefit_months) - base).total_seconds()))
+            new_gross_seconds = int(Decimal(calendar_seconds) * fraction)
+            effective_seconds = max(consumed_seconds, new_gross_seconds)
+            if previous_status == "active" and previous_fraction == fraction and previous_segment is not None:
+                effective_seconds = previous_duration
+            row.status = "active"
+            row.benefit_fraction = fraction
+        else:
+            effective_seconds = consumed_seconds
+            row.status = "revoked"
+        row.purchased_at = access_released_at
+        row.source_changed_at = source_changed_at
+        row.last_event_id = event_id
     session.flush()
-    refresh_student_benefit_entitlement(session, account_id)
+
+    if not active:
+        action = "revocation"
+        ledger_fraction = Decimal("0")
+    elif previous_status == "revoked" or (previous_fraction is not None and fraction > previous_fraction):
+        action = "compensation"
+        ledger_fraction = fraction
+    elif previous_fraction is not None and (
+        fraction < previous_fraction
+        or (previous_segment is not None and previous_duration < previous_segment["gross_seconds"])
+    ):
+        action = "partial_refund"
+        ledger_fraction = fraction
+    else:
+        action = "grant"
+        ledger_fraction = fraction
+    session.add(StudentBenefitLedgerEntry(
+        id=uuid.uuid4(), account_id=account_id, source_reference=source_reference,
+        provider_event_id=event_id, action=action, source_changed_at=source_changed_at,
+        recorded_at=recorded_at, product_type=product_type,
+        benefit_months=row.benefit_months, rule_version=row.rule_version,
+        previous_fraction=previous_fraction, new_fraction=ledger_fraction,
+        consumed_seconds=consumed_seconds,
+        duration_delta_seconds=effective_seconds - previous_duration,
+        effective_duration_seconds=effective_seconds,
+        details={"status": row.status, "access_released_at": access_released_at.isoformat()},
+    ))
+    session.flush()
+    refresh_student_benefit_entitlement(session, account_id, now=recorded_at)
     return "benefit_updated"
