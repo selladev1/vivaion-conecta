@@ -756,7 +756,8 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
         if not isinstance(body, bytes):
             body = bytes(body)
         body_digest = hashlib.sha256(body).hexdigest()
-        canonical = "\n".join((timestamp, request_id, request.method.upper(), request.url.path, body_digest, actor_id, permission))
+        signed_path = request.url.path + (f"?{request.url.query}" if request.url.query else "")
+        canonical = "\n".join((timestamp, request_id, request.method.upper(), signed_path, body_digest, actor_id, permission))
         expected = hmac.new(secret.encode(), canonical.encode(), hashlib.sha256).hexdigest()
         if not hmac.compare_digest(expected, signature):
             raise HTTPException(401, "Assinatura administrativa inválida")
@@ -978,14 +979,26 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             }
 
     @app.get("/api/v1/admin/benefits")
-    def dashboard_admin_benefits(request: Request):
+    def dashboard_admin_benefits(
+        request: Request, page: int = 1, page_size: int = 25, email: str | None = None,
+    ):
         identity = verify_dashboard_admin_request(request, "conecta:benefits:read")
+        if page < 1 or page_size < 1 or page_size > 100:
+            raise HTTPException(422, "Página inválida")
+        normalized_email = (email or "").strip().casefold()
+        if normalized_email and (len(normalized_email) > 320 or not re.fullmatch(r"[^@\s]{1,64}@[^@\s.]+(?:\.[^@\s.]+)+", normalized_email)):
+            raise HTTPException(422, "E-mail de filtro inválido")
         with session_factory() as db:
             require_admin_actor(db, request, identity)
+            statement = select(StudentProductBenefit, Account.email_normalized).join(
+                Account, Account.id == StudentProductBenefit.account_id,
+            )
+            if normalized_email:
+                statement = statement.where(func.lower(Account.email_normalized) == normalized_email)
+            total = int(db.scalar(select(func.count()).select_from(statement.subquery())) or 0)
             rows = db.execute(
-                select(StudentProductBenefit, Account.email_normalized)
-                .join(Account, Account.id == StudentProductBenefit.account_id)
-                .order_by(StudentProductBenefit.updated_at.desc()).limit(100)
+                statement.order_by(StudentProductBenefit.updated_at.desc(), StudentProductBenefit.id.desc())
+                .offset((page - 1) * page_size).limit(page_size)
             ).all()
             counts = db.execute(select(StudentProductBenefit.status, func.count()).group_by(StudentProductBenefit.status)).all()
             rules = db.scalars(select(BenefitRule).where(BenefitRule.provider == "vivaion_student").order_by(
@@ -1017,10 +1030,16 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     "product_type": benefit.product_type, "status": benefit.status,
                     "purchased_at": benefit.purchased_at.isoformat(),
                     "access_released_at": benefit.access_released_at.isoformat(),
-                    "benefit_months": benefit.benefit_months, "rule_version": benefit.rule_version,
+                    "benefit_months": benefit.benefit_months, "benefit_fraction": float(benefit.benefit_fraction),
+                    "rule_version": benefit.rule_version,
+                    "source_reference_prefix": benefit.source_reference[:12],
+                    "source_changed_at": benefit.source_changed_at.isoformat(),
                     "updated_at": benefit.updated_at.isoformat() if benefit.updated_at else None,
                 } for benefit, email in rows],
-                "limit": 100,
+                "items_pagination": {
+                    "page": page, "page_size": page_size, "total": total,
+                    "pages": (total + page_size - 1) // page_size,
+                },
             }
 
     @app.post("/api/v1/admin/benefits/rules", status_code=201)
