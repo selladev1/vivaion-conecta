@@ -1579,11 +1579,15 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
 
     @app.get("/api/v1/admin/course-completions")
     def dashboard_admin_course_completions(
-        request: Request, page: int = 1, page_size: int = 25, product_type: str | None = None,
+        request: Request, page: int = 1, page_size: int = 25,
+        product_type: str | None = None, email: str | None = None,
     ):
         identity = verify_dashboard_admin_request(request, "conecta:admin:read")
         if page < 1 or page_size < 1 or page_size > 100:
             raise HTTPException(422, "Página inválida")
+        normalized_email = (email or "").strip().casefold()
+        if normalized_email and (len(normalized_email) > 320 or not re.fullmatch(r"[^@\s]{1,64}@[^@\s.]+(?:\.[^@\s.]+)+", normalized_email)):
+            raise HTTPException(422, "E-mail de filtro inválido")
         normalized_type = (product_type or "").strip().lower()
         allowed_types = {"pos_graduacao", "formacao", "curso_livre", "mentoria", "evento", "imersao", "seminario", "outro"}
         if normalized_type and normalized_type not in allowed_types:
@@ -1593,6 +1597,8 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             statement = select(StudentCourseCompletion, Account.email_normalized).join(
                 Account, Account.id == StudentCourseCompletion.account_id,
             )
+            if normalized_email:
+                statement = statement.where(func.lower(Account.email_normalized) == normalized_email)
             if normalized_type:
                 statement = statement.where(StudentCourseCompletion.product_type == normalized_type)
             total = int(db.scalar(select(func.count()).select_from(statement.subquery())) or 0)
@@ -1621,6 +1627,8 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 "items": [{
                     "email_masked": (email[:1] + "***@" + email.split("@", 1)[1]) if "@" in email else "***",
                     "product_type": completion.product_type,
+                    "student_course_id": str(completion.student_course_id) if completion.student_course_id else None,
+                    "search_topics": completion.search_topics if isinstance(completion.search_topics, list) else [],
                     "completed_at": completion.completed_at.isoformat(),
                     "received_at": completion.created_at.isoformat() if completion.created_at else None,
                     "course_points": int(points or 0),
