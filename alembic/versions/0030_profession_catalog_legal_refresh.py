@@ -3,7 +3,7 @@ from alembic import op
 import sqlalchemy as sa
 import uuid
 
-revision = "0030_profession_catalog_legal_refresh"
+revision = "0030_prof_catalog_legal"
 down_revision = "0029_student_completion_topics"
 branch_labels = None
 depends_on = None
