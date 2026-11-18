@@ -8,6 +8,7 @@
   type ProfessionRule = { code: string; label: string; classification: string; council_name: string; requires_registration: boolean; registry_name_required?: boolean; registry_number_required?: boolean; registry_state_required?: boolean; required_document_types: string[]; specialty_document_required: boolean; guidance: string };
   let professions = $state<ProfessionRule[]>([]);
   let profession = $state('fono');
+  let selectedRule = $derived(professions.find((item) => item.code === profession));
   let displayName = $state('');
   let headline = $state('');
   let city = $state('');
@@ -284,13 +285,11 @@
     <form onsubmit={save}>
       <label>Nome profissional<input bind:value={displayName} required minlength="2" maxlength="100" autocomplete="name" placeholder="Como deseja aparecer no perfil" /></label>
       <label>Profissão ou área<select bind:value={profession} required>{#each professions as item}<option value={item.code}>{item.label}</option>{/each}</select><small>Alterar a profissão depois poderá exigir nova avaliação.</small></label>
-      {#if professions.find((item) => item.code === profession)}
-        {@const selectedRule = professions.find((item) => item.code === profession)}
-        <div class="hint" role="note">{selectedRule?.guidance} {selectedRule?.requires_registration ? `Registro exigido: ${selectedRule.council_name}.` : 'A área não exige registro em conselho específico nesta configuração.'}</div>
+      {#if selectedRule}
+        <div class="hint" role="note">{selectedRule.guidance} {selectedRule.requires_registration ? `Registro exigido: ${selectedRule.council_name}.` : 'A área não exige registro em conselho específico nesta configuração.'}</div>
       {/if}
       <label>Frase de apresentação<input bind:value={headline} required minlength="8" maxlength="160" placeholder="Ex.: Cuidado em linguagem e comunicação" /></label>
       <div class="row"><label>Cidade<input bind:value={city} required minlength="2" maxlength="100" autocomplete="address-level2" /></label><label>Estado (UF)<input bind:value={region} required minlength="2" maxlength="2" autocomplete="address-level1" placeholder="SP" oninput={(event) => region = event.currentTarget.value.toUpperCase()} /></label></div>
-      {@const selectedRule = professions.find((item) => item.code === profession)}
       {#if selectedRule?.requires_registration && (selectedRule.registry_name_required !== false || selectedRule.registry_number_required !== false || selectedRule.registry_state_required !== false)}
         <fieldset class="registry-fields">
           <legend>Registro profissional para conferência</legend>
