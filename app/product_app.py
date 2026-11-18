@@ -1615,6 +1615,8 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             require_admin_actor(db, request, identity)
             statement = select(StudentCourseCompletion, Account.email_normalized).join(
                 Account, Account.id == StudentCourseCompletion.account_id,
+            ).outerjoin(
+                StudentAffiliation, StudentAffiliation.account_id == StudentCourseCompletion.account_id,
             )
             if normalized_email:
                 statement = statement.where(func.lower(Account.email_normalized) == normalized_email)
@@ -1638,7 +1640,10 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             point_total = award_total + correction_total
             has_points = matching_awards.exists()
             rows = db.execute(
-                statement.add_columns(point_total.label("course_points"), has_points.label("points_awarded"))
+                statement.add_columns(
+                    point_total.label("course_points"), has_points.label("points_awarded"),
+                    func.coalesce(StudentCourseCompletion.completed_at < StudentAffiliation.created_at, False).label("before_student_link"),
+                )
                 .order_by(StudentCourseCompletion.completed_at.desc(), StudentCourseCompletion.id.desc())
                 .offset((page - 1) * page_size).limit(page_size)
             ).all()
@@ -1652,8 +1657,9 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     "received_at": completion.created_at.isoformat() if completion.created_at else None,
                     "course_points": int(points or 0),
                     "points_awarded": bool(has_award),
+                    "before_student_link": bool(before_student_link),
                     "source_reference_prefix": completion.source_reference[:12],
-                } for completion, email, points, has_award in rows],
+                } for completion, email, points, has_award, before_student_link in rows],
                 "page": page,
                 "page_size": page_size,
                 "total": total,
