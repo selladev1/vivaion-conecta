@@ -5,7 +5,7 @@
   type Draft = { status?: string; version_id: string; profession_code: string; content: { display_name?: string; headline?: string; city?: string; state?: string; about?: string; registry_name?: string; registry_number?: string; registry_state?: string; specialty_registration?: string } };
   type AccessSeal = { nature: string; status: string; access_released_at: string; benefit_months: number };
   type CompletionSeal = { nature: string; status: string; completed_at: string };
-  type ProfessionRule = { code: string; label: string; classification: string; council_name: string; requires_registration: boolean; required_document_types: string[]; specialty_document_required: boolean; guidance: string };
+  type ProfessionRule = { code: string; label: string; classification: string; council_name: string; requires_registration: boolean; registry_name_required?: boolean; registry_number_required?: boolean; registry_state_required?: boolean; required_document_types: string[]; specialty_document_required: boolean; guidance: string };
   let professions = $state<ProfessionRule[]>([]);
   let profession = $state('fono');
   let displayName = $state('');
@@ -290,13 +290,16 @@
       {/if}
       <label>Frase de apresentação<input bind:value={headline} required minlength="8" maxlength="160" placeholder="Ex.: Cuidado em linguagem e comunicação" /></label>
       <div class="row"><label>Cidade<input bind:value={city} required minlength="2" maxlength="100" autocomplete="address-level2" /></label><label>Estado (UF)<input bind:value={region} required minlength="2" maxlength="2" autocomplete="address-level1" placeholder="SP" oninput={(event) => region = event.currentTarget.value.toUpperCase()} /></label></div>
-      <fieldset class="registry-fields">
-        <legend>Registro profissional para conferência</legend>
-        <p class="hint">Preencha os dados de registro quando forem exigidos para sua área. A equipe Vivaion confere os dados e os documentos; preencher esta área não aprova nem publica o perfil.</p>
-        <div class="row"><label>Conselho ou órgão emissor<input bind:value={registryName} maxlength="80" placeholder="Ex.: CRP, CRM, CREFITO" /></label><label>UF do registro<input bind:value={registryState} maxlength="2" placeholder="SP" oninput={(event) => registryState = event.currentTarget.value.toUpperCase()} /></label></div>
-        <label>Número do registro<input bind:value={registryNumber} maxlength="80" autocomplete="off" placeholder="Número como consta no registro" /></label>
-        <label>Qualificação ou título adicional<input bind:value={specialtyRegistration} maxlength="160" placeholder="Ex.: RQE ou título de especialista, quando aplicável" /></label>
-      </fieldset>
+      {@const selectedRule = professions.find((item) => item.code === profession)}
+      {#if selectedRule?.requires_registration && (selectedRule.registry_name_required !== false || selectedRule.registry_number_required !== false || selectedRule.registry_state_required !== false)}
+        <fieldset class="registry-fields">
+          <legend>Registro profissional para conferência</legend>
+          <p class="hint">{selectedRule.council_name}. A equipe Vivaion confere os dados e os documentos; informar o registro não aprova nem publica o perfil.</p>
+          <div class="row">{#if selectedRule.registry_name_required !== false}<label>Conselho ou órgão de registro<input bind:value={registryName} maxlength="80" placeholder={selectedRule.council_name || "Ex.: CRP, CRM, CREFITO"} /></label>{/if}{#if selectedRule.registry_state_required !== false}<label>UF do registro<input bind:value={registryState} maxlength="2" placeholder="SP" oninput={(event) => registryState = event.currentTarget.value.toUpperCase()} /></label>{/if}</div>
+          {#if selectedRule.registry_number_required !== false}<label>Número do registro<input bind:value={registryNumber} maxlength="80" autocomplete="off" placeholder="Número como consta no registro" /></label>{/if}
+          {#if selectedRule.registry_number_required !== false}<label>Qualificação ou título adicional<input bind:value={specialtyRegistration} maxlength="160" placeholder="Ex.: RQE ou título de especialista, quando aplicável" /></label>{/if}
+        </fieldset>
+      {/if}
       <label>Sobre seu trabalho<textarea bind:value={about} required minlength="20" maxlength="1200" rows="6" placeholder="Conte brevemente sua abordagem e as pessoas que atende."></textarea></label>
       <p class="count">{about.length}/1200 caracteres</p>
       {#if error}<p class="alert" role="alert">{error}</p>{/if}{#if notice}<p class="success" role="status">{notice}</p>{/if}{#if logoutError}<p class="alert" role="alert">{logoutError}</p>{/if}
