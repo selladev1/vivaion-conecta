@@ -1577,6 +1577,62 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 "limit": 100,
             }
 
+    @app.get("/api/v1/admin/course-completions")
+    def dashboard_admin_course_completions(
+        request: Request, page: int = 1, page_size: int = 25, product_type: str | None = None,
+    ):
+        identity = verify_dashboard_admin_request(request, "conecta:admin:read")
+        if page < 1 or page_size < 1 or page_size > 100:
+            raise HTTPException(422, "Página inválida")
+        normalized_type = (product_type or "").strip().lower()
+        allowed_types = {"pos_graduacao", "formacao", "curso_livre", "mentoria", "evento", "imersao", "seminario", "outro"}
+        if normalized_type and normalized_type not in allowed_types:
+            raise HTTPException(422, "Categoria de curso inválida")
+        with session_factory() as db:
+            require_admin_actor(db, request, identity)
+            statement = select(StudentCourseCompletion, Account.email_normalized).join(
+                Account, Account.id == StudentCourseCompletion.account_id,
+            )
+            if normalized_type:
+                statement = statement.where(StudentCourseCompletion.product_type == normalized_type)
+            total = int(db.scalar(select(func.count()).select_from(statement.subquery())) or 0)
+            matching_awards = select(GamificationPointEntry.id).where(
+                GamificationPointEntry.account_id == StudentCourseCompletion.account_id,
+                GamificationPointEntry.event_key == "course.completed",
+                GamificationPointEntry.source_reference == StudentCourseCompletion.source_reference,
+            ).correlate(StudentCourseCompletion)
+            award_total = select(func.coalesce(func.sum(GamificationPointEntry.points_delta), 0)).where(
+                GamificationPointEntry.account_id == StudentCourseCompletion.account_id,
+                GamificationPointEntry.event_key == "course.completed",
+                GamificationPointEntry.source_reference == StudentCourseCompletion.source_reference,
+            ).correlate(StudentCourseCompletion).scalar_subquery()
+            correction_total = select(func.coalesce(func.sum(GamificationPointEntry.points_delta), 0)).where(
+                GamificationPointEntry.event_key == "admin.compensation",
+                GamificationPointEntry.reversal_of.in_(matching_awards),
+            ).correlate(StudentCourseCompletion).scalar_subquery()
+            point_total = award_total + correction_total
+            has_points = matching_awards.exists()
+            rows = db.execute(
+                statement.add_columns(point_total.label("course_points"), has_points.label("points_awarded"))
+                .order_by(StudentCourseCompletion.completed_at.desc(), StudentCourseCompletion.id.desc())
+                .offset((page - 1) * page_size).limit(page_size)
+            ).all()
+            return {
+                "items": [{
+                    "email_masked": (email[:1] + "***@" + email.split("@", 1)[1]) if "@" in email else "***",
+                    "product_type": completion.product_type,
+                    "completed_at": completion.completed_at.isoformat(),
+                    "received_at": completion.created_at.isoformat() if completion.created_at else None,
+                    "course_points": int(points or 0),
+                    "points_awarded": bool(has_award),
+                    "source_reference_prefix": completion.source_reference[:12],
+                } for completion, email, points, has_award in rows],
+                "page": page,
+                "page_size": page_size,
+                "total": total,
+                "pages": (total + page_size - 1) // page_size,
+            }
+
     @app.get("/api/v1/admin/gamification")
     def dashboard_admin_gamification(request: Request):
         identity = verify_dashboard_admin_request(request, "conecta:gamification:read")
