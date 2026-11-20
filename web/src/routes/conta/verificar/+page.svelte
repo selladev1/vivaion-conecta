@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { apiErrorMessage } from '../../../lib/api-error.js';
   import { onMount } from 'svelte';
 
   let status: 'loading' | 'success' | 'error' = $state('loading');
@@ -19,7 +20,7 @@
         body: JSON.stringify({ token })
       });
       const result = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(result.detail ?? 'Não foi possível confirmar o e-mail.');
+      if (!response.ok) throw new Error(apiErrorMessage(result, 'Não foi possível confirmar o e-mail.'));
       status = 'success';
       message = 'E-mail confirmado. Agora você pode entrar e continuar o cadastro.';
     } catch (cause) {

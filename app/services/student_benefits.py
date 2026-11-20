@@ -81,10 +81,13 @@ def _student_benefit_segments(session: Session, account_id: uuid.UUID) -> list[d
         full_end = add_calendar_months(base, purchase.benefit_months)
         calendar_seconds = max(0, int((full_end - base).total_seconds()))
         gross_seconds = int(Decimal(calendar_seconds) * Decimal(str(purchase.benefit_fraction)))
+        # Reaffirmations and compensations also retain time already consumed.
+        # Falling back to the reduced gross grant would erase that time after
+        # a partial refund whose remaining fraction is below prior usage.
         effective_seconds = (
             max(0, int(adjustment.effective_duration_seconds))
             if adjustment is not None and adjustment.action in {"partial_refund", "revocation"}
-            else gross_seconds
+            else max(gross_seconds, int(adjustment.consumed_seconds) if adjustment else 0)
         )
         end = base + timedelta(seconds=effective_seconds)
         segments.append({

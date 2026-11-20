@@ -1,0 +1,205 @@
+// Local browser tests: API responses and Appmax SDK are synthetic.
+// All requests outside the local test origin are blocked.
+import test, { after, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer } from 'node:net';
+import { spawn } from 'node:child_process';
+import { chromium } from 'playwright';
+
+/** @type {import('node:child_process').ChildProcess | undefined} */
+let server;
+/** @type {import('playwright').Browser | undefined} */
+let browser;
+let origin = '';
+let output = '';
+/** @type {string[]} */
+const browserErrors = [];
+/** @type {string[]} */
+const externalRequests = [];
+before(async () => {
+  const probe = createServer();
+  await new Promise(resolve => probe.listen(0, '127.0.0.1', () => resolve(true)));
+  const address = probe.address();
+  assert.ok(address && typeof address !== 'string');
+  const port = address.port;
+  await new Promise((resolve, reject) => probe.close(error => error ? reject(error) : resolve(true)));
+  origin = 'http://127.0.0.1:' + port;
+  server = spawn(process.execPath, ['build/index.js'], {
+    cwd: process.cwd(),
+    env: {PATH:process.env.PATH,HOST:'127.0.0.1',PORT:String(port),ORIGIN:origin},
+    stdio:['ignore','pipe','pipe']
+  });
+  server.stdout?.on('data', data => output += String(data));
+  server.stderr?.on('data', data => output += String(data));
+  let ready = false;
+  for (let i=0; i<100; i++) {
+    if (server.exitCode !== null) throw new Error('Local web process exited: ' + output);
+    try { if ((await fetch(origin,{signal:AbortSignal.timeout(300)})).ok) {ready=true;break;} } catch {}
+    await new Promise(resolve => setTimeout(resolve,50));
+  }
+  assert.equal(ready,true,'Local web process must answer');
+  browser = await chromium.launch({headless:true});
+});
+after(async () => {
+  await browser?.close();
+  server?.kill('SIGTERM');
+  assert.deepEqual(externalRequests,[],'No request may reach external infrastructure');
+  assert.deepEqual(browserErrors,[],'No uncaught browser exception');
+});
+/** @param {unknown} data @param {number} [status] */
+const json = (data,status=200) => ({status,contentType:'application/json',body:JSON.stringify(data)});
+const catalog = {
+  professions:{fono:'Fonoaudiologia'},audiences:{criancas:'Crianças'},topics:{linguagem:'Linguagem'},
+  cities:['São Paulo / SP'],has_public_professionals:true,
+  profession_requirements:[{code:'fono',label:'Fonoaudiologia',classification:'regulated',council_name:'Conselho',
+    requires_registration:true,registry_name_required:true,registry_number_required:true,registry_state_required:true,
+    required_document_types:['professional_registration'],guidance:'Confira o registro.'}]
+};
+/** @param {(path: string, request: import('playwright').Request) => ReturnType<typeof json> | undefined | Promise<ReturnType<typeof json> | undefined>} responder */
+async function localPage(responder) {
+  assert.ok(browser);
+  const context = await browser.newContext();
+  await context.route('**/*', async route => {
+    const url = new URL(route.request().url());
+    if (url.origin !== origin) {externalRequests.push(url.origin);await route.abort();return;}
+    if (url.pathname.startsWith('/api/') || url.pathname === '/synthetic-sdk.js') {
+      await route.fulfill(await responder(url.pathname,route.request()) ?? json({detail:'Unexpected synthetic request'},501));
+    } else await route.continue();
+  });
+  const page = await context.newPage();
+  page.on('pageerror', error => browserErrors.push(error.message));
+  page.setDefaultTimeout(5000);
+  return page;
+}
+test('search paginates and retains submitted filters', async () => {
+  /** @type {{query: string, page: number}[]} */
+  const searches=[];
+  const page=await localPage((path,request) => {
+    if(path==='/api/v1/public/catalog') return json(catalog);
+    if(path==='/api/v1/public/search') {
+      const body=request.postDataJSON();searches.push(body);
+      const start=(body.page-1)*12;
+      return json({total:13,interpretation:{message:''},items:Array.from({length:body.page===1?12:1},(_,i)=>({
+        id:String(start+i+1),name:'Profissional '+(start+i+1),profession:'fono',headline:'Atendimento sintético',
+        city:'São Paulo',state:'SP',modes:['online'],audiences:['criancas'],topics:['linguagem'],badges:[],
+        gamification_points:0,is_vivaion_student:false
+      }))});
+    }
+  });
+  await page.goto(origin);
+  await page.getByRole('heading',{name:'Profissional 1',exact:true}).waitFor();
+  await page.getByRole('button',{name:'Próxima →'}).click();
+  await page.getByRole('heading',{name:'Profissional 13',exact:true}).waitFor();
+  await page.getByLabel('O que você procura?').fill('linguagem');
+  await page.getByRole('button',{name:'Buscar',exact:false}).click();
+  await page.getByRole('heading',{name:'Profissional 1',exact:true}).waitFor();
+  await page.getByLabel('O que você procura?').fill('texto ainda não enviado');
+  await page.getByRole('button',{name:'Próxima →'}).click();
+  await page.getByRole('heading',{name:'Profissional 13',exact:true}).waitFor();
+  const lastSearch = searches.at(-1);
+  assert.ok(lastSearch);
+  assert.equal(lastSearch.query,'linguagem');assert.equal(lastSearch.page,2);
+  assert.equal(await page.getByRole('button',{name:'Próxima →'}).isDisabled(),true);
+  assert.equal(await page.getByRole('link',{name:'Ver perfil e contato'}).getAttribute('href'),'/profissional/13');
+});
+test('profile reloads after same-route client navigation',async()=>{
+  const page=await localPage(path=>{
+    if(path.startsWith('/api/v1/public/professionals/')){
+      const id=path.split('/').at(-1);
+      return json({id,name:'Profissional '+id,profession_label:'Fonoaudiologia',photo_url:null,headline:'Perfil sintético',
+        about:'Descrição sintética de perfil.',education:'',experience:'',city:'São Paulo',state:'SP',topics:[],audiences:[],
+        modes:['online'],accepting:true,registration_verified:false,is_vivaion_student:false,badges:[],
+        gamification_points:0,public_contact_whatsapp:null});
+    }
+  });
+  await page.goto(origin+'/profissional/1');
+  await page.getByRole('heading',{name:'Profissional 1',exact:true}).waitFor();
+  await page.evaluate(()=>{
+    const link=document.createElement('a');link.href='/profissional/2';link.textContent='Próximo perfil sintético';document.body.appendChild(link);
+  });
+  await page.getByRole('link',{name:'Próximo perfil sintético'}).click();
+  await page.getByRole('heading',{name:'Profissional 2',exact:true}).waitFor();
+  assert.equal(await page.getByRole('heading',{name:'Profissional 1',exact:true}).count(),0);
+});
+test('draft taxonomy persists and unsaved edits block submission',async()=>{
+  /** @type {Record<string, unknown> | undefined} */
+  let saved;
+  const content={display_name:'Profissional Sintético',headline:'Atendimento para teste local',city:'São Paulo',state:'SP',
+    about:'Descrição sintética para verificar o formulário profissional.',modes:['online'],audiences:['criancas'],
+    topics:['linguagem'],accepting:true,registry_name:'Conselho',registry_number:'TESTE',registry_state:'SP'};
+  const page=await localPage((path,request)=>{
+    if(path==='/api/v1/auth/me')return json({account_id:'synthetic',email:'synthetic@example.test'});
+    if(path==='/api/v1/public/catalog')return json(catalog);
+    if(path==='/api/v1/referrals/code')return json({referral_url:''});
+    if(path==='/api/v1/professionals/draft'){
+      if(request.method()==='PUT'){saved=request.postDataJSON();return json({version_id:'version-synthetic'});}
+      return json({version_id:'version-synthetic',profession_code:'fono',content});
+    }
+    if(path==='/api/v1/professionals/status')return json({professional_status:'draft',versions:[{version_id:'version-synthetic',
+      status:'draft',documents:[{document_id:'document-synthetic',scan_status:'clean',media_type:'application/pdf',
+      size_bytes:100,document_type:'professional_registration'}]}],product_access_seals:[],completed_course_seals:[]});
+  });
+  await page.goto(origin+'/profissional/rascunho');
+  await page.getByRole('button',{name:'Salvar rascunho',exact:false}).waitFor();
+  for(const label of ['Online','Crianças','Linguagem'])assert.equal(await page.getByRole('checkbox',{name:label,exact:true}).isChecked(),true);
+  const submit=page.getByRole('button',{name:'Enviar perfil para avaliação humana'});
+  assert.equal(await submit.isEnabled(),true);
+  await page.getByRole('checkbox',{name:'Presencial',exact:true}).check();
+  assert.equal(await submit.isDisabled(),true);
+  await page.getByRole('button',{name:'Salvar rascunho',exact:false}).click();
+  await page.getByText('Rascunho salvo. Ele continua privado e ainda não foi enviado para avaliação.').waitFor();
+  assert.ok(saved);
+  assert.deepEqual(saved.modes,['online','presencial']);assert.deepEqual(saved.audiences,['criancas']);
+  assert.deepEqual(saved.topics,['linguagem']);assert.equal(saved.accepting,true);
+  assert.equal(await submit.isEnabled(),true);
+});
+test('checkout renders before SDK and refresh never creates a payment',async()=>{
+  let reads=0;
+  /** @type {string[]} */
+  const mutations=[];
+  const page=await localPage((path,request)=>{
+    if(request.method()!=='GET')mutations.push(path);
+    if(path.endsWith('/checkout-config'))return json({enabled:true,external_id:'synthetic',script_url:'/synthetic-sdk.js',
+      price_cents:990,billing_interval:'month',reason:null});
+    if(path==='/synthetic-sdk.js')return{status:200,contentType:'application/javascript',
+      body:"window.AppmaxScripts={init(options){window.syntheticSdkSawForm=Boolean(document.querySelector('[data-appmax-checkout]'));options.onIp({ip:'192.0.2.44'});}};"};
+    if(path==='/api/v1/account/subscription/checkout/attempt-synthetic'){
+      reads++;return json({attempt_id:'attempt-synthetic',status:reads===1?'processing':'active',amount_cents:990});
+    }
+  });
+  await page.addInitScript(()=>localStorage.setItem('conecta-checkout-attempt','attempt-synthetic'));
+  await page.goto(origin+'/conta/assinar');
+  await page.getByRole('button',{name:'Atualizar situação do pedido'}).waitFor();
+  await page.waitForFunction(()=>'syntheticSdkSawForm' in window && window.syntheticSdkSawForm===true);
+  assert.equal(await page.getByRole('button',{name:'Pedido já preparado'}).isDisabled(),true);
+  await page.getByRole('button',{name:'Atualizar situação do pedido'}).click();
+  await page.getByText('Assinatura ativa. Seu acesso comercial foi atualizado.',{exact:true}).waitFor();
+  assert.equal(reads,2);assert.deepEqual(mutations,[]);
+  assert.equal(await page.getByRole('button',{name:'Preparar cobrança →'}).count(),0);
+});
+
+
+test('human reviewer sees candidate fields and cannot approve quarantine', async () => {
+  const page = await localPage((path, request) => {
+    if (path === '/api/v1/public/catalog') return json(catalog);
+    if (path === '/api/v1/admin/reviews') {
+      const number = new URL(request.url()).searchParams.get('page') ?? '1';
+      return json({page:Number(number),pages:2,total:2,items:[{
+        professional_id:'synthetic-'+number,version_id:'version-'+number,version_number:1,profession_code:'fono',submitted_at:null,
+        public_profile:{display_name:'Revisão sintética '+number,headline:'Atuação para teste local',city:'São Paulo',state:'SP',
+          about:'Perfil inteiramente sintético para teste.',education:'Formação sintética',experience:'Experiência sintética',
+          modes:['online'],audiences:['criancas'],topics:['linguagem'],accepting:true,registry_name:'Conselho',registry_number:'TESTE',
+          registry_state:'SP',public_contact_consent:false,public_photo_consent:false},
+        documents:{count:1,scan_statuses:['quarantined'],items:[{document_id:'doc-synthetic',scan_status:'quarantined',document_type:'diploma'}]}
+      }]});
+    }
+  });
+  await page.goto(origin+'/admin/avaliacoes');
+  await page.getByRole('heading',{name:'Revisão sintética 1'}).waitFor();
+  await page.getByText('Formação sintética',{exact:true}).waitFor();
+  await page.getByText('Linguagem',{exact:true}).waitFor();
+  assert.equal(await page.getByRole('button',{name:'Aprovar',exact:true}).isDisabled(),true);
+  assert.equal(await page.getByRole('link',{name:'Diploma ou formação 1'}).count(),0);
+  await page.getByRole('button',{name:'Próxima →'}).click();
+  await page.getByRole('heading',{name:'Revisão sintética 2'}).waitFor();
+});

@@ -1,6 +1,6 @@
 <script lang="ts">
+  import { apiErrorMessage } from '../../../lib/api-error.js';
   import { page } from '$app/state';
-  import { onMount } from 'svelte';
 
   type PublicInvite = { professional: { display_name: string; profession_code: string; city?: string | null; state?: string | null }; privacy: string };
   const token = $derived(String(page.params.token ?? ''));
@@ -17,19 +17,36 @@
   let sending = $state(false);
   let error = $state('');
   let notice = $state('');
+  let submitted = $state(false);
 
   function csrfToken() {
     const token = document.cookie.split('; ').find((part) => part.startsWith('conecta_csrf='))?.split('=').slice(1).join('=');
     return token ? decodeURIComponent(token) : '';
   }
 
-  onMount(async () => {
+  $effect(() => {
+    const currentToken = token;
+    const controller = new AbortController();
+    void loadInvitation(currentToken, controller.signal);
+    return () => controller.abort();
+  });
+
+  async function loadInvitation(currentToken: string, signal: AbortSignal) {
+    invite = null;
+    loading = true;
+    error = '';
+    notice = '';
+    submitted = false;
+    stars = 0;
+    consent = false;
     try {
       const [inviteResponse, sessionResponse] = await Promise.all([
-        fetch(`/api/v1/public/service-reviews/${encodeURIComponent(token)}`, { cache: 'no-store' }),
-        fetch('/api/v1/auth/me', { credentials: 'same-origin' })
+        fetch(`/api/v1/public/service-reviews/${encodeURIComponent(currentToken)}`, { cache: 'no-store', signal }),
+        fetch('/api/v1/auth/me', { credentials: 'same-origin', signal })
       ]);
-      if (!inviteResponse.ok) throw new Error('Este convite é inválido, expirou ou já foi usado. Peça um novo link ao profissional.');
+      if (signal.aborted) return;
+      if (inviteResponse.status === 404 || inviteResponse.status === 410) throw new Error('Este convite é inválido, expirou ou já foi usado. Peça um novo link ao profissional.');
+      if (!inviteResponse.ok) throw new Error('Não foi possível carregar o convite. Tente novamente em instantes.');
       invite = await inviteResponse.json();
       signedIn = sessionResponse.ok;
       if (signedIn) {
@@ -37,12 +54,14 @@
         email = account.email ?? '';
       }
     } catch (cause) {
-      error = cause instanceof Error ? cause.message : 'Não foi possível abrir o convite.';
-    } finally { loading = false; }
-  });
+      if (!signal.aborted) error = cause instanceof Error ? cause.message : 'Não foi possível abrir o convite.';
+    } finally { if (!signal.aborted) loading = false; }
+  }
 
   async function submit(event: SubmitEvent) {
-    event.preventDefault(); error = ''; notice = '';
+    event.preventDefault();
+    if (sending || submitted) return;
+    error = ''; notice = '';
     if (stars < 1 || stars > 5) { error = 'Escolha uma nota de 1 a 5 estrelas.'; return; }
     sending = true;
     try {
@@ -52,12 +71,14 @@
         body: JSON.stringify({ token, stars, full_name: fullName, email, phone, cpf, password: signedIn ? null : password, privacy_consent: consent })
       });
       const result = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(result.detail ?? 'Não foi possível enviar. Confira os dados e tente novamente.');
+      if (!response.ok) throw new Error(apiErrorMessage(result, 'Não foi possível enviar. Confira os dados e tente novamente.'));
       if (result.status === 'email_verification_required') {
+        submitted = true;
         notice = 'Avaliação recebida. Confirme o e-mail enviado para concluir o cadastro; depois disso ela seguirá para moderação. A nota e sua identidade não serão publicadas.';
       } else if (result.status === 'check_email_or_sign_in') {
         notice = 'Este e-mail ou CPF pode já ter uma conta. Entre na sua conta e abra novamente este convite para concluir a avaliação.';
       } else {
+        submitted = true;
         notice = 'Obrigado pela avaliação. Ela foi enviada para moderação e continua privada.';
       }
     } catch (cause) { error = cause instanceof Error ? cause.message : 'Serviço indisponível. Tente novamente.'; }
@@ -75,6 +96,7 @@
   {:else if error && !invite}<p class="alert" role="alert">{error}</p>
   {:else if invite}
     <section class="professional"><span>Profissional</span><strong>{invite.professional.display_name}</strong><small>{invite.professional.profession_code}{invite.professional.city ? ` · ${invite.professional.city}${invite.professional.state ? ` / ${invite.professional.state}` : ''}` : ''}</small></section>
+    {#if submitted}<p class="success" role="status">{notice}</p><a href="/conta/painel">Acessar minha conta →</a>{:else}
     <form onsubmit={submit}>
       <fieldset><legend>Sua nota</legend><div class="stars" role="radiogroup" aria-label="Escolha de uma a cinco estrelas">{#each [1,2,3,4,5] as value}<button class:chosen={stars >= value} type="button" role="radio" aria-checked={stars === value} aria-label={`${value} estrela${value > 1 ? 's' : ''}`} onclick={() => stars = value}>★</button>{/each}</div><small>{stars ? `${stars} de 5 estrelas` : 'Selecione uma nota'}</small></fieldset>
       <label>Nome completo<input bind:value={fullName} required minlength="2" maxlength="120" autocomplete="name" /></label>
@@ -86,6 +108,7 @@
       {#if error}<p class="alert" role="alert">{error}</p>{/if}{#if notice}<p class="success" role="status">{notice}</p>{/if}
       <button class="submit" type="submit" disabled={sending}>{sending ? 'Enviando…' : 'Enviar avaliação privada'}</button>
     </form>
+    {/if}
     <p class="privacy">{invite.privacy}</p>
   {/if}
 </main>

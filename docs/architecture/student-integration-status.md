@@ -1,5 +1,7 @@
 # Estado da integração Student ↔ Conecta
 
+> Registro de uma etapa anterior. As referências a releases, contadores e HML abaixo não foram revalidadas em 20/11/2026. Para continuar, use [o roteiro atual](../HOMOLOGACAO_E_MIGRACAO_CONECTA.md) e o relatório do workspace.
+
 ## Separação
 
 Student segue autoridade de identidade, consentimento e produtos. Conecta mantém banco próprio, contas, perfis, revisão, documentos, assinatura, benefícios, selos, pontos, avaliações e busca. Conecta não consulta `unyomdb`.

@@ -1,5 +1,7 @@
 <script lang="ts">
+  import { apiErrorMessage } from '../../lib/api-error.js';
   import { onMount } from 'svelte';
+  import { safeNextPath } from '../../lib/navigation.js';
 
   let mode: 'login' | 'register' = $state('login');
   let email = $state('');
@@ -8,11 +10,7 @@
   let message = $state('');
   let error = $state('');
   let referralCode = $state('');
-  let nextPath = '/profissional/rascunho';
-
-  function safeNextPath(value: string | null) {
-    return value && value.startsWith('/') && !value.startsWith('//') && !/[\\\r\n]/.test(value) ? value : '/profissional/rascunho';
-  }
+  let nextPath = '/conta/painel';
 
   function requestHeaders() {
     return { 'Content-Type': 'application/json', 'X-Conecta-Request': 'product' };
@@ -44,7 +42,7 @@
         body: JSON.stringify({ email, password, ...(mode === 'register' && referralCode ? { referral_code: referralCode } : {}) })
       });
       const result = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(result.detail ?? 'Não foi possível concluir agora. Tente novamente.');
+      if (!response.ok) throw new Error(apiErrorMessage(result, 'Não foi possível concluir agora. Tente novamente.'));
       if (mode === 'register') {
         message = 'Se o endereço puder ser cadastrado, enviaremos instruções para confirmar o e-mail. Depois, entre para continuar.';
         password = '';
@@ -70,7 +68,7 @@
   <section class="panel">
     <p class="eyebrow">SUA CONTA CONECTA</p>
     <h1>{mode === 'login' ? 'Que bom ter você de volta.' : 'Comece seu cadastro.'}</h1>
-    <p class="intro">{mode === 'login' ? 'Entre para continuar seu cadastro profissional.' : 'Crie uma conta para preparar seu perfil profissional.'}</p>
+    <p class="intro">{mode === 'login' ? 'Entre para acompanhar sua conta, benefícios e avaliações.' : 'Crie uma conta para preparar seu perfil profissional.'}</p>
     <form onsubmit={submit}>
       <label>E-mail<input bind:value={email} type="email" autocomplete="email" required maxlength="320" /></label>
       <label>Senha<input bind:value={password} type="password" autocomplete={mode === 'login' ? 'current-password' : 'new-password'} required minlength="12" maxlength="128" /><small>Use pelo menos 12 caracteres.</small></label>
@@ -79,7 +77,7 @@
     {#if error}<p class="alert" role="alert">{error}</p>{/if}
     {#if message}<p class="success" role="status">{message}</p>{/if}
     {#if mode === 'login'}<p class="switch"><a href="/conta/recuperar-senha">Esqueci minha senha</a></p>{/if}
-    <p class="switch">{mode === 'login' ? 'Ainda não tem conta?' : 'Já tem conta?'} <button class="text-button" type="button" onclick={() => { mode = mode === 'login' ? 'register' : 'login'; message = ''; error = ''; }}> {mode === 'login' ? 'Criar cadastro' : 'Entrar'}</button></p>
+    <p class="switch">{mode === 'login' ? 'Ainda não tem conta?' : 'Já tem conta?'} <button class="text-button" type="button" disabled={busy} onclick={() => { mode = mode === 'login' ? 'register' : 'login'; message = ''; error = ''; }}> {mode === 'login' ? 'Criar cadastro' : 'Entrar'}</button></p>
     <p class="privacy">Seu perfil permanece privado enquanto estiver em rascunho. A publicação depende de análise humana e das condições comerciais aplicáveis.</p>
   </section>
 </main>

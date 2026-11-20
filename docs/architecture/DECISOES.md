@@ -1,5 +1,7 @@
 # Arquitetura e decisões atuais do Vivaion Conecta
 
+> Registro de uma etapa anterior. As referências a releases, contadores e HML abaixo não foram revalidadas em 20/11/2026. Para continuar, use [o roteiro atual](../HOMOLOGACAO_E_MIGRACAO_CONECTA.md) e o relatório do workspace.
+
 ## Estado operacional — 15/11/2026
 
 - Produto HML release `ab32747`, FastAPI/SvelteKit, PostgreSQL próprio `vivaion_conecta_hml`, migration `0020_professional_docs`.

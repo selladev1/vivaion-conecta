@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, onDestroy } from 'svelte';
 
   type Catalog = {
     professions: Record<string, string>;
@@ -43,42 +43,64 @@
   let loading = $state(false);
   let error = $state('');
   let total = $state(0);
+  let currentPage = $state(1);
+  const pageSize = 12;
+  let appliedFilters = $state({ query: '', profession: '', city: '' });
+  let catalogError = $state('');
+  let interpretation = $state('');
+  const totalPages = $derived(Math.max(1, Math.ceil(total / pageSize)));
+  let activeRequest: AbortController | undefined;
+  let requestNumber = 0;
 
   async function loadCatalog() {
+    catalogError = '';
     try {
       const response = await fetch('/api/v1/public/catalog');
       if (!response.ok) throw new Error();
       catalog = await response.json();
     } catch {
-      error = 'Não foi possível carregar os filtros da busca. Tente novamente em instantes.';
+      catalogError = 'Não foi possível carregar os filtros. Você ainda pode buscar por texto ou tentar novamente.';
     }
   }
 
   async function search(event?: SubmitEvent) {
     event?.preventDefault();
+    await loadPage(1, { query, profession, city });
+  }
+
+  async function loadPage(targetPage: number, filters = appliedFilters) {
+    const requestId = ++requestNumber;
+    activeRequest?.abort();
+    const controller = new AbortController();
+    activeRequest = controller;
     loading = true;
     error = '';
     try {
       const response = await fetch('/api/v1/public/search', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Conecta-Request': 'product' },
-        body: JSON.stringify({ query, profession, city, page: 1, page_size: 12 })
+        body: JSON.stringify({ ...filters, page: targetPage, page_size: pageSize }),
+        signal: controller.signal
       });
       if (!response.ok) throw new Error();
       const result: SearchResult = await response.json();
+      if (controller.signal.aborted || requestId !== requestNumber) return;
       items = result.items;
       total = result.total;
+      currentPage = targetPage;
+      appliedFilters = { ...filters };
+      interpretation = result.interpretation?.message ?? '';
     } catch {
-      error = 'Não foi possível fazer a busca agora. Tente novamente.';
+      if (!controller.signal.aborted && requestId === requestNumber) {
+        error = 'Não foi possível fazer a busca agora. Tente novamente.';
+      }
     } finally {
-      loading = false;
+      if (requestId === requestNumber && !controller.signal.aborted) loading = false;
     }
   }
 
-  onMount(async () => {
-    await loadCatalog();
-    if (catalog) await search();
-  });
+  onMount(() => { void loadCatalog(); void search(); });
+  onDestroy(() => { activeRequest?.abort(); });
 </script>
 
 <svelte:head>
@@ -109,7 +131,7 @@
   <section class="directory" id="busca" aria-labelledby="directory-title">
     <div class="section-heading">
       <div><p class="eyebrow">BUSCA</p><h2 id="directory-title">Como podemos ajudar?</h2></div>
-      {#if catalog}<span class="result-count">{total} profissionais</span>{/if}
+      <span class="result-count" role="status">{loading ? 'Buscando…' : `${total} profissionais`}</span>
     </div>
     <form class="search-panel" onsubmit={search}>
       <label class="query-field"><span>O que você procura?</span><input bind:value={query} maxlength="600" placeholder="Ex.: meu filho fala poucas palavras" autocomplete="off" /></label>
@@ -118,14 +140,16 @@
       <button class="search-button" type="submit" disabled={loading}>{loading ? 'Buscando…' : 'Buscar'} <span aria-hidden="true">→</span></button>
     </form>
 
-    {#if error}<p class="notice" role="alert">{error}</p>{/if}
+    {#if catalogError}<p class="notice" role="alert">{catalogError} <button class="retry" type="button" onclick={loadCatalog}>Recarregar filtros</button></p>{/if}
+    {#if error}<p class="notice" role="alert">{error}{#if items.length} Os resultados abaixo são da última busca concluída.{/if}</p>{/if}
+    {#if interpretation && !loading && !error}<p class="interpretation">{interpretation}</p>{/if}
     {#if items.length}
       <div class="cards">
         {#each items as profile (profile.id)}
           <article class="profile-card">
             <div class="card-top"><span class="avatar" aria-hidden="true">{profile.name.split(' ').slice(0, 2).map((name) => name[0]).join('')}</span>{#if profile.is_vivaion_student}<span class="student-badge">ALUNO VIVAION</span>{:else}<span class="verified-badge">VERIFICADO</span>{/if}</div>
             <h3>{profile.name}</h3>
-            <p class="profession">{catalog?.professions[profile.profession]}</p>
+            <p class="profession">{catalog?.professions[profile.profession] ?? profile.profession}</p>
             <p class="headline">{profile.headline}</p>
             <p class="meta">{profile.city} / {profile.state}</p>
             <div class="tags">{#each profile.audiences.slice(0, 2) as audience}<span>{catalog?.audiences[audience] ?? audience}</span>{/each}</div>
@@ -147,7 +171,7 @@
           </article>
         {/each}
       </div>
-    {:else if catalog && !loading && !error}
+    {:else if !loading && !error}
       {#if catalog && !catalog.has_public_professionals}
         <div class="empty empty-state" aria-live="polite">
           <strong>Ainda não há profissionais com perfil liberado para exibição.</strong>
@@ -157,6 +181,13 @@
       {:else}
         <p class="empty" aria-live="polite">Nenhum profissional aprovado e disponível corresponde a essa busca. Tente mudar o tema, a profissão ou a cidade.</p>
       {/if}
+    {/if}
+    {#if items.length && totalPages > 1}
+      <nav class="pagination" aria-label="Páginas de profissionais">
+        <button type="button" disabled={loading || currentPage <= 1} onclick={() => loadPage(currentPage - 1)}>← Anterior</button>
+        <span role="status">Página {currentPage} de {totalPages}</span>
+        <button type="button" disabled={loading || currentPage >= totalPages} onclick={() => loadPage(currentPage + 1)}>Próxima →</button>
+      </nav>
     {/if}
   </section>
 </main>
@@ -190,6 +221,10 @@
   input, select { width:100%; height:46px; border:1px solid #cbd2d6; background:white; color:#172b3d; border-radius:7px; padding:0 12px; }
   .search-button { height:46px; padding:0 20px; border:0; border-radius:7px; background:var(--color-vivaion-navy); color:white; font-weight:700; cursor:pointer; }
   .search-button:disabled { opacity:.65; cursor:wait; }
+  .pagination { display:flex; justify-content:center; flex-wrap:wrap; gap:16px; margin-top:28px; }
+  .pagination button,.retry { border:1px solid #cbd2d6; border-radius:7px; padding:10px 14px; background:white; color:#174f82; cursor:pointer; font-weight:700; }
+  .pagination button:disabled { opacity:.5; cursor:default; }
+  .interpretation { color:#536671; font-size:14px; }
   .cards { display:grid; grid-template-columns:repeat(3,1fr); gap:18px; margin-top:28px; }
   .profile-card { border:1px solid #e5e7e5; border-radius:12px; padding:21px; background:white; }
   .profile-link { display:inline-flex; align-items:center; gap:8px; margin-top:16px; padding:10px 14px; border-radius:8px; background:#163b58; color:#fff; text-decoration:none; font-weight:700; }

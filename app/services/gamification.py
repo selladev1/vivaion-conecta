@@ -13,7 +13,7 @@ from app.taxonomy import normalize
 
 from app.db.models import (
     Account, GamificationBadgeEvent, GamificationConfig, GamificationPointEntry,
-    StudentAffiliation, StudentCourseCompletion, StudentProductBenefit,
+    ReferralAttribution, StudentAffiliation, StudentCourseCompletion, StudentProductBenefit,
 )
 
 
@@ -37,6 +37,11 @@ def award_points(
         raise ValueError("A stable event source reference is required")
     if not isinstance(multiplier, int) or isinstance(multiplier, bool) or multiplier < 1 or multiplier > 1000:
         raise ValueError("Multiplier must be a positive integer")
+    session.scalar(select(Account.id).where(Account.id == account_id).with_for_update())
+    key = _idempotency_key(str(account_id), event_key, source_reference, rule_key)
+    prior = session.scalar(select(GamificationPointEntry).where(GamificationPointEntry.idempotency_key == key))
+    if prior is not None:
+        return prior
     happened_at = at or datetime.now(timezone.utc)
     config = session.scalar(
         select(GamificationConfig)
@@ -64,10 +69,6 @@ def award_points(
     delta = base_points * multiplier
     if delta > 2_000_000:
         raise ValueError("Points award exceeds the maximum allowed")
-    key = _idempotency_key(str(account_id), event_key, source_reference, rule_key)
-    prior = session.scalar(select(GamificationPointEntry).where(GamificationPointEntry.idempotency_key == key))
-    if prior is not None:
-        return prior
     snapshot = {
         "rule_title": config.title,
         "rule_key": config.config_key,
@@ -99,6 +100,7 @@ def award_points_for_event(
 ) -> GamificationPointEntry:
     """Resolve the latest effective rule for this event and optional product."""
     happened_at = at or datetime.now(timezone.utc)
+    session.scalar(select(Account.id).where(Account.id == account_id).with_for_update())
     prior = session.scalar(select(GamificationPointEntry).where(
         GamificationPointEntry.account_id == account_id,
         GamificationPointEntry.event_key == event_key,
@@ -194,7 +196,9 @@ def compensate_points(
         raise ValueError("A correction reason is required")
     if not correction_reference or len(correction_reference) > 100:
         raise ValueError("A stable correction reference is required")
-    original = session.get(GamificationPointEntry, entry_id)
+    original = session.scalar(select(GamificationPointEntry).where(
+        GamificationPointEntry.id == entry_id,
+    ).with_for_update())
     if original is None or original.reversal_of is not None:
         raise LookupError("Original point entry not found")
     delta = -original.points_delta if points_delta is None else points_delta
@@ -224,6 +228,27 @@ def compensate_points(
     session.add(row)
     session.flush()
     return row
+
+
+def _compensate_remaining_points(
+    session: Session, *, entry_id: uuid.UUID, correction_reference: str, reason: str,
+) -> GamificationPointEntry | None:
+    """Reverse only the uncorrected balance, including after another refund event."""
+    original = session.scalar(select(GamificationPointEntry).where(
+        GamificationPointEntry.id == entry_id,
+    ).with_for_update())
+    if original is None or original.reversal_of is not None:
+        raise LookupError("Original point entry not found")
+    corrected = int(session.scalar(select(func.coalesce(func.sum(GamificationPointEntry.points_delta), 0)).where(
+        GamificationPointEntry.reversal_of == original.id,
+    )) or 0)
+    remaining = original.points_delta + corrected
+    if remaining <= 0:
+        return None
+    return compensate_points(
+        session, entry_id=original.id, correction_reference=correction_reference,
+        reason=reason, points_delta=-remaining,
+    )
 
 
 def _badge_idempotency_key(*parts: str) -> str:
@@ -327,11 +352,15 @@ def evaluate_badges_for_event(
                     .where(GamificationPointEntry.account_id == account_id)
                 ) or 0)
             matched = point_total >= threshold
-        elif kind in {"referral_count", "review_count"}:
-            if kind == "referral_count":
-                source_event = "referral.verified"
-            else:
-                source_event = "review.received" if criteria.get("review_scope", "actor") == "target" else "review.submitted"
+        elif kind == "referral_count":
+            # A verified referral is a fact even when no point rule was published.
+            count = session.scalar(select(func.count(ReferralAttribution.id)).where(
+                ReferralAttribution.referrer_account_id == account_id,
+                ReferralAttribution.status == "verified",
+            )) or 0
+            matched = int(count) >= threshold
+        elif kind == "review_count":
+            source_event = "review.received" if criteria.get("review_scope", "actor") == "target" else "review.submitted"
             count = session.scalar(
                 select(func.count(func.distinct(GamificationPointEntry.source_reference)))
                 .where(GamificationPointEntry.account_id == account_id, GamificationPointEntry.event_key == source_event)
@@ -344,8 +373,6 @@ def evaluate_badges_for_event(
             )
             if required_product:
                 query = query.where(StudentProductBenefit.product_type == required_product)
-            if purchase_reference:
-                query = query.where(StudentProductBenefit.source_reference == purchase_reference)
             count = session.scalar(select(func.count()).select_from(query.subquery())) or 0
             matched = int(count) >= threshold
         elif kind == "course_completion":
@@ -371,7 +398,6 @@ def evaluate_badges_for_event(
             select(GamificationBadgeEvent).where(
                 GamificationBadgeEvent.account_id == account_id,
                 GamificationBadgeEvent.badge_key == config.config_key,
-                GamificationBadgeEvent.badge_version == config.version_number,
                 GamificationBadgeEvent.action == "awarded",
             )
         ).all()
@@ -416,7 +442,6 @@ def reconcile_historical_course_completion_badge(
     """Apply a newly published nature-based badge to already imported completions.
 
     Historical awards use only verified completion rows and their catalog topics.
-    Prior awards are left intact and each account can receive a badge key once.
     Prior awards are left intact; each account can receive this badge key once.
     """
     criteria = config.payload.get("criteria", {})
@@ -443,11 +468,18 @@ def reconcile_historical_course_completion_badge(
         ).limit(1))
         if prior_award is not None:
             continue
+        completion_query = select(StudentCourseCompletion).where(StudentCourseCompletion.account_id == account_id)
+        if product_reference:
+            completion_query = completion_query.where(StudentCourseCompletion.product_type == product_reference)
+        verified_topics = sorted({
+            str(topic) for completion in session.scalars(completion_query).all()
+            for topic in (completion.search_topics or []) if str(topic).strip()
+        })
         grants = evaluate_badges_for_event(
             session, account_id=account_id, event_key="course.completed",
             source_reference=f"historical-course-completions:{config.id}:{account_id}",
             product_reference=product_reference, at=effective_at,
-            only_badge_key=config.config_key,
+            only_badge_key=config.config_key, course_topics=verified_topics,
         )
         awards += sum(1 for grant in grants if grant.badge_version == config.version_number)
     return awards
@@ -457,15 +489,14 @@ def revoke_access_badges(
     session: Session, *, account_id: uuid.UUID, product_reference: str,
     source_reference: str, event_reference: str, reason: str = "product_access_revoked",
 ) -> list[GamificationBadgeEvent]:
-    """Append revocations only for access badges whose live criteria no longer hold."""
+    """Revoke invalid access badges and reverse the purchase's outstanding points."""
+    session.scalar(select(Account.id).where(Account.id == account_id).with_for_update())
     grants = session.scalars(
         select(GamificationBadgeEvent).where(
             GamificationBadgeEvent.account_id == account_id,
             GamificationBadgeEvent.action == "awarded",
         )
     ).all()
-    if not grants:
-        return []
     revoked_ids = set(session.scalars(
         select(GamificationBadgeEvent.reversal_of).where(
             GamificationBadgeEvent.action == "revoked",
@@ -516,7 +547,7 @@ def revoke_access_badges(
             )
         ).all()
         for entry in badge_point_entries:
-            compensate_points(
+            _compensate_remaining_points(
                 session, entry_id=entry.id,
                 correction_reference=f"badge-revoke:{row.id}:{entry.id}",
                 reason="Badge de acesso revogado após perda do acesso ao produto.",
@@ -530,7 +561,7 @@ def revoke_access_badges(
         )
     ).all()
     for entry in access_point_entries:
-        compensate_points(
+        _compensate_remaining_points(
             session, entry_id=entry.id,
             correction_reference=f"access-revoke:{hashlib.sha256(event_reference.encode()).hexdigest()[:32]}:{entry.id}",
             reason="Pontos de acesso removidos após cancelamento do produto.",

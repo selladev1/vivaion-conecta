@@ -82,15 +82,25 @@ def upgrade() -> None:
 def downgrade() -> None:
     table = sa.table(
         "professional_requirements",
-        sa.column("profession_code", sa.String(32)),
-        sa.column("version", sa.Integer()),
-        sa.column("active", sa.Boolean()),
+        sa.column("profession_code", sa.String(32)), sa.column("version", sa.Integer()),
+        sa.column("active", sa.Boolean()), sa.column("created_by", sa.String(160)),
     )
     bind = op.get_bind()
-    for code, *_ in REQUIREMENTS:
+    for code in [item[0] for item in REQUIREMENTS]:
+        created = bind.execute(sa.select(table.c.version).where(
+            table.c.profession_code == code, table.c.active.is_(True),
+            table.c.created_by == "migration:0025",
+        )).scalar_one_or_none()
+        if created is None:
+            continue  # A later administrative decision is never overwritten.
         bind.execute(table.update().where(
-            table.c.profession_code == code, table.c.version > 1
+            table.c.profession_code == code, table.c.version == created
         ).values(active=False))
-        bind.execute(table.update().where(
-            table.c.profession_code == code, table.c.version == 1
-        ).values(active=True))
+        previous = bind.execute(sa.select(sa.func.max(table.c.version)).where(
+            table.c.profession_code == code, table.c.version < created,
+            table.c.created_by.not_in(['migration:0025', 'migration:0026', 'migration:0030']),
+        )).scalar_one_or_none()
+        if previous is not None:
+            bind.execute(table.update().where(
+                table.c.profession_code == code, table.c.version == previous
+            ).values(active=True))

@@ -104,7 +104,12 @@ def _append_version(bind, table, code, *, label=None, classification=None,
     previous = active or bind.execute(sa.select(table).where(
         table.c.profession_code == code
     ).order_by(table.c.version.desc()).limit(1)).mappings().first()
-    next_version = (previous["version"] if previous else 0) + 1
+    # A previous downgrade retains inactive historical versions for audit.
+    # Allocate above all versions, not only above the currently active one.
+    highest = bind.execute(sa.select(sa.func.max(table.c.version)).where(
+        table.c.profession_code == code
+    )).scalar_one_or_none()
+    next_version = (highest or 0) + 1
     if active is not None:
         bind.execute(table.update().where(
             table.c.profession_code == code, table.c.active.is_(True)
@@ -162,7 +167,8 @@ def downgrade() -> None:
             table.c.profession_code == code, table.c.version == created
         ).values(active=False))
         previous = bind.execute(sa.select(sa.func.max(table.c.version)).where(
-            table.c.profession_code == code, table.c.version < created
+            table.c.profession_code == code, table.c.version < created,
+            table.c.created_by != "migration:0030",
         )).scalar_one_or_none()
         if previous is not None:
             bind.execute(table.update().where(

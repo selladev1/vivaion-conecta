@@ -119,14 +119,15 @@ systemctl restart vivaion-conecta-product-hml-api.service vivaion-conecta-produc
 systemctl enable --now conecta-product-hml-email-outbox.timer conecta-product-hml-benefit-reminders.timer conecta-product-hml-subscription-sync.timer
 for attempt in $(seq 1 30); do
   api="$(curl --max-time 3 -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:8089/api/v1/healthz || true)"
+  ready="$(curl --max-time 3 -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:8089/api/v1/readyz || true)"
   web="$(curl --max-time 3 -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:8087/ || true)"
   protected="$(curl --max-time 3 -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:8089/api/v1/professionals/status || true)"
   vhost="$(curl --max-time 3 -k -sS --resolve conecta-hml.vivaion.com.br:443:127.0.0.1 -o /dev/null -w '%{http_code}' https://conecta-hml.vivaion.com.br/ || true)"
-  if [[ "$api" == 200 && "$web" == 200 && "$protected" == 401 && "$vhost" == 200 ]]; then break; fi
+  if [[ "$api" == 200 && "$ready" == 200 && "$web" == 200 && "$protected" == 401 && "$vhost" == 200 ]]; then break; fi
   sleep 1
 done
-if [[ "${api:-}" != 200 || "${web:-}" != 200 || "${protected:-}" != 401 || "${vhost:-}" != 200 ]]; then
-  echo "HML health check failed (api=$api web=$web protected=$protected vhost=$vhost)." >&2
+if [[ "${api:-}" != 200 || "${ready:-}" != 200 || "${web:-}" != 200 || "${protected:-}" != 401 || "${vhost:-}" != 200 ]]; then
+  echo "HML health check failed (api=$api ready=$ready web=$web protected=$protected vhost=$vhost)." >&2
   exit 1
 fi
 systemctl start conecta-product-hml-email-outbox.service

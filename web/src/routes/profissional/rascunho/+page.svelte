@@ -1,12 +1,22 @@
 <script lang="ts">
+  import { apiErrorMessage } from '../../../lib/api-error.js';
   import { onMount } from 'svelte';
 
   type Document = { document_id: string; scan_status: string; media_type: string; size_bytes: number; document_type: string };
-  type Draft = { status?: string; version_id: string; profession_code: string; content: { display_name?: string; headline?: string; city?: string; state?: string; about?: string; education?: string; experience?: string; public_contact_whatsapp?: string; public_contact_consent?: boolean; public_photo_consent?: boolean; registry_name?: string; registry_number?: string; registry_state?: string; specialty_registration?: string } };
+  type Draft = { status?: string; version_id: string; profession_code: string; content: { modes?: string[]; audiences?: string[]; topics?: string[]; accepting?: boolean; display_name?: string; headline?: string; city?: string; state?: string; about?: string; education?: string; experience?: string; public_contact_whatsapp?: string; public_contact_consent?: boolean; public_photo_consent?: boolean; registry_name?: string; registry_number?: string; registry_state?: string; specialty_registration?: string } };
   type AccessSeal = { nature: string; status: string; access_released_at: string; benefit_months: number };
   type CompletionSeal = { nature: string; status: string; completed_at: string };
   type ProfessionRule = { code: string; label: string; classification: string; council_name: string; requires_registration: boolean; registry_name_required?: boolean; registry_number_required?: boolean; registry_state_required?: boolean; required_document_types: string[]; specialty_document_required: boolean; guidance: string };
   let professions = $state<ProfessionRule[]>([]);
+  const modeOptions: Record<string, string> = { online: 'Online', presencial: 'Presencial', hibrido: 'Híbrido' };
+  let audienceOptions = $state<Record<string, string>>({});
+  let topicOptions = $state<Record<string, string>>({});
+  let modes = $state<string[]>([]);
+  let audiences = $state<string[]>([]);
+  let topics = $state<string[]>([]);
+  let accepting = $state(false);
+  let dirty = $state(false);
+  let loadFailed = $state(false);
   let profession = $state('fono');
   let selectedRule = $derived(professions.find((item) => item.code === profession));
   let displayName = $state('');
@@ -64,7 +74,7 @@
         body: JSON.stringify({ cpf: cpfInput })
       });
       const result = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(result.detail ?? 'Não foi possível registrar o vínculo.');
+      if (!response.ok) throw new Error(apiErrorMessage(result, 'Não foi possível registrar o vínculo.'));
       cpfLinkMessage = 'Vínculo protegido registrado. Se o CPF corresponder ao Student, a próxima autorização poderá encontrar esta conta.';
       cpfInput = '';
     } catch (cause) {
@@ -85,7 +95,7 @@
         body: JSON.stringify({ completed_service: true })
       });
       const result = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(result.detail ?? 'Somente um perfil aprovado e regular pode criar convites.');
+      if (!response.ok) throw new Error(apiErrorMessage(result, 'Somente um perfil aprovado e regular pode criar convites.'));
       reviewInviteUrl = result.review_url ?? '';
       reviewInviteMessage = 'Link de uso único criado. Ele expira em 30 dias. Compartilhe somente com a pessoa atendida.';
     } catch (cause) {
@@ -127,9 +137,12 @@
       const session = await fetch('/api/v1/auth/me', { credentials: 'same-origin' });
       if (!session.ok) { window.location.replace('/conta?next=/profissional/rascunho'); return; }
       const catalogResponse = await fetch('/api/v1/public/catalog', { credentials: 'same-origin' });
+      if (!catalogResponse.ok) throw new Error('Não foi possível carregar as opções do cadastro. Recarregue a página para continuar.');
       if (catalogResponse.ok) {
         const catalog = await catalogResponse.json();
         professions = Array.isArray(catalog.profession_requirements) ? catalog.profession_requirements : [];
+        audienceOptions = catalog.audiences ?? {};
+        topicOptions = catalog.topics ?? {};
         if (professions.length && !professions.some((item) => item.code === profession)) profession = professions[0].code;
       }
       const referralResponse = await fetch('/api/v1/referrals/code', {
@@ -148,6 +161,10 @@
         city = draft.content.city ?? '';
         region = draft.content.state ?? '';
         about = draft.content.about ?? '';
+        modes = draft.content.modes ?? [];
+        audiences = draft.content.audiences ?? [];
+        topics = draft.content.topics ?? [];
+        accepting = draft.content.accepting ?? false;
         education = draft.content.education ?? '';
         experience = draft.content.experience ?? '';
         publicWhatsapp = draft.content.public_contact_whatsapp ?? '';
@@ -171,6 +188,7 @@
         reviewReason = latest?.status === 'changes_requested' ? (latest.review_reason ?? '') : '';
       }
     } catch (cause) {
+      loadFailed = true;
       error = cause instanceof Error ? cause.message : 'Serviço indisponível.';
     } finally {
       busy = false;
@@ -221,7 +239,7 @@
         throw new Error('Formato não aceito. Envie uma imagem JPG ou PNG, ou um documento PDF.');
       }
       if (!response.ok) {
-        throw new Error(typeof result.detail === 'string' ? result.detail : 'Não foi possível enviar o documento. Tente novamente.');
+        throw new Error(apiErrorMessage(result, 'Não foi possível enviar o documento. Tente novamente.'));
       }
       notice = result.message ?? 'Documento recebido.';
       if (fileInput) fileInput.value = '';
@@ -239,7 +257,7 @@
         headers: { 'X-Conecta-Request': 'product', 'X-CSRF-Token': csrfToken() }
       });
       const result = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(result.detail ?? 'Não foi possível remover o documento.');
+      if (!response.ok) throw new Error(apiErrorMessage(result, 'Não foi possível remover o documento.'));
       await loadDocuments();
       notice = 'Documento removido do rascunho.';
     } catch (cause) {
@@ -256,7 +274,7 @@
         body: JSON.stringify({})
       });
       const result = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(result.detail ?? 'Não foi possível enviar para avaliação.');
+      if (!response.ok) throw new Error(apiErrorMessage(result, 'Não foi possível enviar para avaliação.'));
       notice = 'Perfil enviado à equipe Vivaion para avaliação humana.';
       await loadDocuments();
       versionId = '';
@@ -271,11 +289,12 @@
       const response = await fetch('/api/v1/professionals/draft', {
         method: 'PUT', credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json', 'X-Conecta-Request': 'product', 'X-CSRF-Token': csrfToken() },
-        body: JSON.stringify({ profession_code: profession, display_name: displayName, headline, city, state: region.toUpperCase(), about, education, experience, public_contact_whatsapp: publicWhatsapp, public_contact_consent: publicContactConsent, public_photo_consent: publicPhotoConsent, registry_name: registryName, registry_number: registryNumber, registry_state: registryState.toUpperCase(), specialty_registration: specialtyRegistration })
+        body: JSON.stringify({ modes, audiences, topics, accepting, profession_code: profession, display_name: displayName, headline, city, state: region.toUpperCase(), about, education, experience, public_contact_whatsapp: publicWhatsapp, public_contact_consent: publicContactConsent, public_photo_consent: publicPhotoConsent, registry_name: registryName, registry_number: registryNumber, registry_state: registryState.toUpperCase(), specialty_registration: specialtyRegistration })
       });
       const result = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(result.detail ?? 'Não foi possível salvar agora.');
+      if (!response.ok) throw new Error(apiErrorMessage(result, 'Não foi possível salvar agora.'));
       versionId = result.version_id;
+      dirty = false;
       notice = 'Rascunho salvo. Ele continua privado e ainda não foi enviado para avaliação.';
       await loadDocuments();
     } catch (cause) {
@@ -291,8 +310,12 @@
   <div class="intro"><p class="eyebrow">CADASTRO PROFISSIONAL · ETAPA 1</p><h1>Prepare seu perfil.</h1><p>Preencha as informações iniciais. Seu perfil fica privado enquanto estiver em rascunho.</p></div>
   <section class="private-note"><span aria-hidden="true">◌</span><p><strong>Salvar não publica seu perfil.</strong> A publicação depende de documentos verificados, aprovação humana e condição comercial ativa ou isenção vigente.</p></section>
   {#if busy}<p class="status">Carregando…</p>{:else}
-    {#if reviewStatus !== 'pending_review'}
-    <form onsubmit={save}>
+    {#if error}<p class="alert" role="alert">{error}</p>{/if}
+    {#if notice}<p class="success" role="status">{notice}</p>{/if}
+    {#if logoutError}<p class="alert" role="alert">{logoutError}</p>{/if}
+    {#if loadFailed}<button type="button" onclick={() => window.location.reload()}>Recarregar cadastro</button>{/if}
+    {#if reviewStatus !== 'pending_review' && !loadFailed}
+    <form onsubmit={save} oninput={() => { dirty = true; }}>
       <label>Nome profissional<input bind:value={displayName} required minlength="2" maxlength="100" autocomplete="name" placeholder="Como deseja aparecer no perfil" /></label>
       <label>Profissão ou área<select bind:value={profession} required>{#each professions as item}<option value={item.code}>{item.label}</option>{/each}</select><small>Alterar a profissão depois poderá exigir nova avaliação.</small></label>
       {#if selectedRule}
@@ -309,6 +332,14 @@
           {#if selectedRule.registry_number_required !== false}<label>Qualificação ou título adicional<input bind:value={specialtyRegistration} maxlength="160" placeholder="Ex.: RQE ou título de especialista, quando aplicável" /></label>{/if}
         </fieldset>
       {/if}
+      <fieldset class="registry-fields">
+        <legend>Atendimento e busca</legend>
+        <p class="hint">Selecione somente modalidades, públicos e temas que correspondam à sua atuação. Estas informações também passam pela avaliação humana.</p>
+        <div class="option-group"><strong>Modalidades</strong>{#each Object.entries(modeOptions) as [code, label]}<label class="consent"><input type="checkbox" bind:group={modes} value={code} />{label}</label>{/each}</div>
+        <div class="option-group"><strong>Públicos atendidos</strong>{#each Object.entries(audienceOptions) as [code, label]}<label class="consent"><input type="checkbox" bind:group={audiences} value={code} />{label}</label>{/each}</div>
+        <div class="option-group"><strong>Temas de atuação</strong>{#each Object.entries(topicOptions) as [code, label]}<label class="consent"><input type="checkbox" bind:group={topics} value={code} />{label}</label>{/each}</div>
+        <label class="consent"><input type="checkbox" bind:checked={accepting} />Estou aceitando solicitações de atendimento.</label>
+      </fieldset>
       <label>Sobre seu trabalho<textarea bind:value={about} required minlength="20" maxlength="1200" rows="6" placeholder="Conte brevemente sua abordagem e as pessoas que atende."></textarea></label>
       <p class="count">{about.length}/1200 caracteres</p>
       <label>Formação acadêmica<textarea bind:value={education} maxlength="800" rows="3" placeholder="Informe cursos ou títulos relevantes que queira apresentar"></textarea></label>
@@ -320,8 +351,7 @@
         <label class="consent"><input bind:checked={publicPhotoConsent} type="checkbox" />Autorizo exibir publicamente a foto profissional que enviar neste rascunho, se o perfil for aprovado.</label>
         <p class="hint">A foto só fica pública após aprovação e verificação antivírus, com esta autorização marcada. E-mail, documentos e dados de cobrança continuam privados.</p>
       </fieldset>
-      {#if error}<p class="alert" role="alert">{error}</p>{/if}{#if notice}<p class="success" role="status">{notice}</p>{/if}{#if logoutError}<p class="alert" role="alert">{logoutError}</p>{/if}
-      <button disabled={saving}>{saving ? 'Salvando…' : 'Salvar rascunho'} <span aria-hidden="true">→</span></button>
+      <button disabled={saving || uploading || submitting}>{saving ? 'Salvando…' : 'Salvar rascunho'} <span aria-hidden="true">→</span></button>
     </form>
     {#if versionId}
       <section class="documents">
@@ -330,14 +360,15 @@
         <form class="upload" onsubmit={uploadDocument}>
           <label>Tipo de documento<select bind:value={documentType}><option value="professional_registration">Registro profissional ou documento do órgão competente</option><option value="diploma">Diploma ou formação</option><option value="specialty_certificate">Título ou habilitação</option><option value="profile_photo">Foto profissional pública</option><option value="other">Outro documento</option></select></label>
           <label>Escolha um documento<input bind:this={fileInput} type="file" accept={documentType === 'profile_photo' ? 'image/jpeg,image/png' : 'application/pdf,image/jpeg,image/png'} required /></label>
-          <button disabled={uploading}>{uploading ? 'Enviando…' : 'Enviar documento'}</button>
+          <button disabled={uploading || saving || submitting}>{uploading ? 'Enviando…' : 'Enviar documento'}</button>
         </form>
         {#if documents.length}
           <ul>{#each documents as document}
-            <li><span>{({ diploma: 'Diploma ou formação', professional_registration: 'Registro profissional ou documento do órgão competente', specialty_certificate: 'Título ou habilitação', profile_photo: 'Foto profissional pública', other: 'Outro documento' } as Record<string, string>)[document.document_type] ?? 'Documento'} · {document.media_type} · {(document.size_bytes / 1024).toFixed(0)} KB · {document.scan_status === 'clean' ? 'Verificado' : document.scan_status === 'rejected' ? 'Rejeitado pela verificação' : 'Em quarentena'}</span><button class="remove" type="button" onclick={() => deleteDocument(document.document_id)}>Remover</button></li>
+            <li><span>{({ diploma: 'Diploma ou formação', professional_registration: 'Registro profissional ou documento do órgão competente', specialty_certificate: 'Título ou habilitação', profile_photo: 'Foto profissional pública', other: 'Outro documento' } as Record<string, string>)[document.document_type] ?? 'Documento'} · {document.media_type} · {(document.size_bytes / 1024).toFixed(0)} KB · {document.scan_status === 'clean' ? 'Verificado' : document.scan_status === 'rejected' ? 'Rejeitado pela verificação' : 'Em quarentena'}</span><button class="remove" type="button" disabled={submitting || uploading || saving} onclick={() => deleteDocument(document.document_id)}>Remover</button></li>
           {/each}</ul>
         {:else}<p class="empty">Nenhum documento enviado para este rascunho.</p>{/if}
-        <button class="submit" type="button" disabled={submitting || !documents.length || documents.some((doc) => doc.scan_status !== 'clean')} onclick={submitForReview}>{submitting ? 'Enviando…' : 'Enviar perfil para avaliação humana'}</button>
+        {#if dirty}<p class="hint" role="status">Você alterou o perfil. Salve o rascunho antes de enviar para avaliação.</p>{/if}
+        <button class="submit" type="button" disabled={submitting || saving || uploading || dirty || !documents.length || documents.some((doc) => doc.scan_status !== 'clean')} onclick={submitForReview}>{submitting ? 'Enviando…' : 'Enviar perfil para avaliação humana'}</button>
         {#if documents.some((doc) => doc.scan_status !== 'clean')}<p class="hint">O envio à equipe fica bloqueado até que todos os arquivos passem pela verificação antivírus.</p>{/if}
       </section>
     {/if}
@@ -382,5 +413,6 @@
 </main>
 <footer>VIVAION <strong>conecta.</strong></footer>
 <style>
+ .consent{display:flex;align-items:flex-start;gap:10px;font-weight:500;line-height:1.5}.consent input{width:18px;height:18px;flex:0 0 18px;margin:2px 0 0}.option-group{display:grid;gap:10px}.option-group>strong{font-size:13px;color:#334e5e}
  .registry-fields{border:1px solid #dfe6e5;border-radius:10px;padding:16px;display:grid;gap:14px}.registry-fields legend{font-weight:750;color:var(--color-vivaion-navy);padding:0 6px}.registry-fields>p{margin:0}.top-line{height:18px;background:var(--color-vivaion-navy)}header{max-width:1120px;margin:auto;padding:24px 26px;display:flex;align-items:center;justify-content:space-between}.brand{display:flex;gap:9px;align-items:center;text-decoration:none;color:var(--color-vivaion-navy)}.brand img{object-fit:contain}.brand span{display:grid}.brand small{font-size:9px;font-weight:800;letter-spacing:.24em}.brand strong{font-size:23px;letter-spacing:-.06em}.brand strong span,footer strong{color:var(--color-vivaion-orange)}nav{display:flex;align-items:center;gap:22px}nav a,.logout{color:#31556d;text-decoration:none;font-size:14px;font-weight:650}.logout{border:0;background:none;padding:8px 0;cursor:pointer;font-family:inherit}main{max-width:790px;margin:35px auto 80px;padding:0 22px}.intro .eyebrow{font-size:10px;font-weight:800;letter-spacing:.18em;color:#39728c}.intro h1{font-size:clamp(38px,8vw,60px);letter-spacing:-.06em;line-height:1;color:var(--color-vivaion-navy);margin:14px 0}.intro>p:last-child{color:#536671;line-height:1.6}.private-note{display:flex;gap:13px;padding:17px 19px;background:#fff2df;border:1px solid #f4dfc3;border-radius:10px;margin:27px 0 30px;color:#664c30}.private-note>span{font-size:22px;color:#bc7841}.private-note p{margin:0;font-size:13px;line-height:1.55}.private-note strong{color:#46351f}form{background:white;border:1px solid #e8e5dc;border-radius:14px;padding:clamp(20px,5vw,34px);display:grid;gap:19px}.documents{background:white;border:1px solid #e8e5dc;border-radius:14px;padding:clamp(20px,5vw,34px);margin-top:22px}.documents h2{margin:0 0 8px;color:var(--color-vivaion-navy);font-size:23px}.documents>p{color:#536671;line-height:1.55;font-size:13px}.documents .upload{border:0;padding:15px 0;display:grid;grid-template-columns:1fr auto;align-items:end;gap:12px}.upload input{height:auto;padding:11px}.documents .upload button,.documents .submit{padding:0 18px}.documents ul{list-style:none;padding:0;margin:8px 0 18px}.documents li{display:flex;gap:12px;align-items:center;justify-content:space-between;padding:12px 0;border-top:1px solid #edf0ed;font-size:12px}.documents .remove{height:auto;background:none;color:#8a4022;border:1px solid #ead0c2;padding:7px 10px}.documents .submit{width:100%}.hint,.empty,.review-state{font-size:12px;color:#65747c}.review-state{padding:13px;background:#edf6ef;border-radius:8px}.student-seals{background:white;border:1px solid #e8e5dc;border-radius:14px;padding:clamp(20px,5vw,34px);margin-top:22px}.student-seals h2{margin:0;color:var(--color-vivaion-navy);font-size:23px}.student-seals h3{margin:22px 0 8px;color:#31556d;font-size:15px}.student-seals>p,.student-seals li span{font-size:13px;color:#65747c;line-height:1.5}.student-seals ul{list-style:none;padding:0;margin:8px 0}.student-seals li{display:grid;gap:4px;padding:12px 0;border-top:1px solid #edf0ed}.student-seals li strong{color:#334e5e}label{display:grid;gap:8px;font-size:13px;font-weight:700;color:#334e5e}input,select,textarea{width:100%;border:1px solid #cbd2d6;border-radius:7px;padding:12px;color:#102530;background:white;font:inherit}input,select{height:47px;padding-top:0;padding-bottom:0}textarea{resize:vertical;line-height:1.55}label small{font-weight:400;color:#697984}.row{display:grid;grid-template-columns:1fr 115px;gap:15px}.count{margin:-14px 0 0;text-align:right;font-size:11px;color:#72808a}button{height:49px;border:0;border-radius:7px;background:var(--color-vivaion-navy);color:white;font-weight:750;cursor:pointer}button:disabled{opacity:.65}.alert,.success{padding:13px;border-radius:8px;font-size:13px;line-height:1.5}.alert{background:#fff1e8;color:#803d16}.success{background:#edf6ef;color:#245937}.status{color:#536671}footer{max-width:1120px;margin:auto;padding:20px 26px;color:#61717b;font-size:12px}footer strong{color:var(--color-vivaion-navy)}@media(max-width:550px){header{padding:18px 20px}nav{gap:12px}nav a{font-size:12px}.row{grid-template-columns:1fr 90px}main{margin-top:25px}.documents .upload{grid-template-columns:1fr}.documents li{align-items:flex-start;flex-direction:column}}
 </style>

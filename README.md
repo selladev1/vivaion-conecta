@@ -46,3 +46,22 @@ O processo de publicacao em HML usa `ops/deploy-product-hml.sh`, aceita apenas w
 ## Limites atuais
 
 A HML permite validar interface e integracao sem modificar o banco ou o processo PM2 da plataforma. O emissor de eventos do Student ainda requer liberacao propria pela esteira oficial da plataforma; o receptor HML foi validado isoladamente e nao cria vinculos sem uma afiliacao Student ativa. A HML nao deve ser tratada como lancamento publico.
+
+## Continuidade e verificação local — 20/11/2026
+
+A etapa no workspace `chat-conecta-hml-0df1072` acrescenta regressões de identidade,
+eventos fora de ordem, revisão, documentos, benefícios, notificações e cobrança,
+além de verificação de tipos/build e smoke de navegador com integrações simuladas.
+
+- [Relatório de continuidade para o Codex](docs/RELATORIO_CONTINUIDADE_CODEX.md).
+- [Homologação integrada, bloqueios e futura migração de domínio](docs/HOMOLOGACAO_E_MIGRACAO_CONECTA.md).
+- [Contrato do Dashboard e fronteira de autenticação/MFA](docs/CONTRATO_DASHBOARD_CONECTA.md).
+
+`GET /api/v1/readyz` verifica a revisão Alembic esperada da release, sem aplicar
+migrações. `GET /api/v1/healthz` continua verificando conectividade do banco.
+Nenhum deles certifica integrações externas. A liberação de produção continua
+bloqueada no código; esta etapa não fez publicação em HML ou produção.
+
+Os registros antigos de operação em `docs/architecture/` descrevem observações
+anteriores. Seus commits, contadores e estados não foram revalidados no ambiente
+nesta etapa e não devem substituir as verificações da esteira oficial.

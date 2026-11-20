@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { apiErrorMessage } from '../../../lib/api-error.js';
   import { onMount } from "svelte";
   type Notice = { id: string; category: string; title: string; message: string; read_at: string | null; created_at: string };
   let items = $state<Notice[]>([]);
@@ -15,7 +16,7 @@
     const response = await fetch("/api/v1/account/notifications", { credentials: "same-origin", cache: "no-store" });
     if (response.status === 401) { window.location.replace("/conta?next=/conta/avisos"); return; }
     const result = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(result.detail ?? "Não foi possível carregar seus avisos.");
+    if (!response.ok) throw new Error(apiErrorMessage(result, "Não foi possível carregar seus avisos."));
     items = result.items ?? [];
     unread = result.unread_count ?? 0;
   }
@@ -34,7 +35,7 @@
         body: "{}",
       });
       const result = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(result.detail ?? "Não foi possível marcar o aviso como lido.");
+      if (!response.ok) throw new Error(apiErrorMessage(result, "Não foi possível marcar o aviso como lido."));
       items = items.map((notice) => notice.id === item.id ? { ...notice, read_at: result.read_at } : notice);
       unread = Math.max(0, unread - 1);
     } catch (cause) { error = cause instanceof Error ? cause.message : "Serviço indisponível."; }

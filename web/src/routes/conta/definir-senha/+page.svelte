@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { apiErrorMessage } from '../../../lib/api-error.js';
   import { onMount } from 'svelte';
 
   let token = $state('');
@@ -26,7 +27,7 @@
         body: JSON.stringify({ token, password })
       });
       const result = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(result.detail ?? 'Não foi possível definir a senha.');
+      if (!response.ok) throw new Error(apiErrorMessage(result, 'Não foi possível definir a senha.'));
       done = true;
       password = '';
       confirmation = '';

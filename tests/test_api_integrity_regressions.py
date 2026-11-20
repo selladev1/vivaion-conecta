@@ -1,0 +1,235 @@
+"""Local synthetic regression checks for administrative mutations and reviewed discovery fields."""
+from datetime import datetime, timedelta, timezone
+import hashlib
+import hmac
+import json
+import time
+import uuid
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import Session
+from sqlalchemy.pool import StaticPool
+
+from app.db.models import (
+    Account, AuditEvent, Base, CommercialEntitlement, DashboardAdminRequest,
+    ProfessionalDocument, ProfessionalProfile, ProfessionalRequirement, ProfileVersion,
+    StaffMembership,
+)
+from app.product_app import create_product_app
+from app.services.auth import create_session
+
+ORIGIN = "http://testserver"
+ADMIN_TEST_KEY = "synthetic-admin-integrity-test-key-not-a-credential"
+WRITE_HEADERS = {"Origin": ORIGIN, "X-Conecta-Request": "product"}
+
+
+def admin_headers(method, path, body=b"", permission="conecta:reviews:read", request_id=None):
+    request_id = request_id or str(uuid.uuid4())
+    actor = str(uuid.UUID(int=101))
+    timestamp = str(int(time.time()))
+    canonical = "\n".join((timestamp, request_id, method, path, hashlib.sha256(body).hexdigest(), actor, permission))
+    return {
+        "Content-Type": "application/json",
+        "X-Conecta-Dashboard-Timestamp": timestamp,
+        "X-Conecta-Dashboard-Request-Id": request_id,
+        "X-Conecta-Dashboard-Actor": actor,
+        "X-Conecta-Dashboard-Permission": permission,
+        "X-Conecta-Dashboard-Signature": hmac.new(ADMIN_TEST_KEY.encode(), canonical.encode(), hashlib.sha256).hexdigest(),
+    }
+
+
+@pytest.fixture
+def api(monkeypatch, tmp_path):
+    monkeypatch.setenv("CONECTA_ADMIN_HMAC_SECRET", ADMIN_TEST_KEY)
+    root = tmp_path / "private"
+    root.mkdir(mode=0o700)
+    monkeypatch.setenv("CONECTA_DOCUMENT_STORAGE", str(root))
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    app = create_product_app(engine=engine, allowed_origins={ORIGIN}, environment="test")
+    with TestClient(app, base_url=ORIGIN) as client:
+        yield engine, client, root
+    engine.dispose()
+
+
+def seed_professional(engine, root, *, scan_status="quarantined", published=False, eligible=False):
+    account_id, profile_id, version_id, document_id = [uuid.uuid4() for _ in range(4)]
+    content = {
+        "profession_code": "fono", "display_name": "Pessoa sintética",
+        "headline": "Perfil de homologação sintética", "city": "Curitiba", "state": "PR",
+        "about": "Descrição sintética de atendimento profissional para testes.",
+        "education": "Formação sintética", "experience": "Experiência sintética",
+        "modes": ["online"], "audiences": ["crianca"], "topics": ["linguagem"],
+        "accepting": True, "public_contact_whatsapp": "+5541999990000",
+        "public_contact_consent": True, "public_photo_consent": False,
+    }
+    document_data = b"%PDF-1.4 synthetic document for local tests"
+    object_key = uuid.uuid4().hex
+    (root / object_key).write_bytes(document_data)
+    with Session(engine) as db, db.begin():
+        db.add(Account(id=account_id, email_normalized=f"synthetic-{account_id}@example.test", status="active"))
+        db.flush()
+        profile = ProfessionalProfile(id=profile_id, account_id=account_id, profession_code="fono",
+                                      professional_status="approved" if published else "pending")
+        db.add(profile)
+        db.flush()
+        db.add(ProfileVersion(id=version_id, professional_id=profile_id, version_number=1, content=content,
+                              status="approved" if published else "pending_review",
+                              submitted_at=datetime.now(timezone.utc)))
+        db.flush()
+        if published:
+            profile.approved_version_id = version_id
+        db.add(ProfessionalDocument(id=document_id, profile_version_id=version_id, object_key=object_key,
+                                   sha256=hashlib.sha256(document_data).hexdigest(), media_type="application/pdf",
+                                   size_bytes=len(document_data), document_type="diploma", scan_status=scan_status))
+        if eligible:
+            db.add(CommercialEntitlement(professional_id=profile_id, status="exemption_active", source="manual",
+                                         starts_at=datetime.now(timezone.utc) - timedelta(days=1),
+                                         expires_at=datetime.now(timezone.utc) + timedelta(days=30)))
+    return account_id, profile_id, version_id, document_id, object_key
+
+
+def test_rescan_cookie_mutation_requires_csrf(api, monkeypatch):
+    engine, client, root = api
+    _, _, _, document_id, _ = seed_professional(engine, root)
+    monkeypatch.setattr("app.product_app.scan_private_file", lambda _path: "quarantined")
+    with Session(engine) as db, db.begin():
+        actor = Account(id=uuid.uuid4(), email_normalized="reviewer@example.test", status="active")
+        db.add(actor)
+        db.flush()
+        db.add(StaffMembership(account_id=actor.id, role="reviewer", active=True))
+        session_cookie, csrf, _ = create_session(db, actor.id)
+    client.cookies.set("conecta_session", session_cookie)
+    client.cookies.set("conecta_csrf", csrf)
+    path = f"/api/v1/admin/documents/{document_id}/rescan"
+    rejected = client.post(path, json={}, headers=WRITE_HEADERS)
+    assert rejected.status_code == 403
+    assert client.post(path, json={}, headers={**WRITE_HEADERS, "X-CSRF-Token": csrf}).status_code == 200
+    with Session(engine) as db:
+        assert len(db.scalars(select(AuditEvent).where(AuditEvent.action == "professional.document_rescanned")).all()) == 1
+
+
+def test_rescan_signed_mutation_rejects_replay_even_if_scanner_stays_unavailable(api, monkeypatch):
+    engine, client, root = api
+    _, _, _, document_id, _ = seed_professional(engine, root)
+    monkeypatch.setattr("app.product_app.scan_private_file", lambda _path: "quarantined")
+    path = f"/api/v1/admin/documents/{document_id}/rescan"
+    request_id = str(uuid.uuid4())
+    headers = admin_headers("POST", path, b"{}", "conecta:reviews:write", request_id)
+    assert client.post(path, content=b"{}", headers=headers).status_code == 200
+    assert client.post(path, content=b"{}", headers=headers).status_code == 409
+    with Session(engine) as db:
+        assert db.scalar(select(DashboardAdminRequest).where(DashboardAdminRequest.request_id == request_id)) is not None
+        event = db.scalar(select(AuditEvent).where(AuditEvent.action == "professional.document_rescanned"))
+        assert event.details["dashboard_request_id"] == request_id
+
+
+def test_document_download_refuses_bytes_changed_after_clean_scan(api):
+    engine, client, root = api
+    _, _, _, document_id, object_key = seed_professional(engine, root, scan_status="clean")
+    path = f"/api/v1/admin/documents/{document_id}"
+    valid = client.get(path, headers=admin_headers("GET", path))
+    assert valid.status_code == 200
+    original = (root / object_key).read_bytes()
+    (root / object_key).write_bytes(b"!" + original[1:])
+    invalid = client.get(path, headers=admin_headers("GET", path))
+    assert invalid.status_code == 409
+    assert b"synthetic document" not in invalid.content
+
+
+def test_admin_review_contains_all_fields_that_can_be_published(api):
+    engine, client, root = api
+    seed_professional(engine, root, scan_status="clean")
+    path = "/api/v1/admin/reviews"
+    response = client.get(path, headers=admin_headers("GET", path))
+    assert response.status_code == 200
+    preview = response.json()["items"][0]["public_profile"]
+    assert preview["education"] == "Formação sintética"
+    assert preview["experience"] == "Experiência sintética"
+    assert preview["topics"] == ["linguagem"]
+    assert preview["audiences"] == ["crianca"]
+    assert preview["modes"] == ["online"]
+    assert preview["accepting"] is True
+    assert preview["public_contact_consent"] is True
+
+
+def test_admin_professionals_distinguishes_approval_from_publication(api):
+    engine, client, root = api
+    _, hidden_id, _, _, _ = seed_professional(engine, root, scan_status="clean", published=True)
+    _, visible_id, _, _, _ = seed_professional(engine, root, scan_status="clean", published=True, eligible=True)
+    path = "/api/v1/admin/professionals"
+    response = client.get(path, headers=admin_headers("GET", path))
+    assert response.status_code == 200
+    rows = {row["professional_id"]: row for row in response.json()["items"]}
+    assert rows[str(hidden_id)]["professional_status"] == "approved"
+    assert rows[str(hidden_id)]["publicly_visible"] is False
+    assert rows[str(hidden_id)]["commercial_eligible"] is False
+    assert rows[str(visible_id)]["publicly_visible"] is True
+    assert rows[str(visible_id)]["commercial_eligible"] is True
+    assert client.get(f"/api/v1/public/professionals/{hidden_id}").status_code == 404
+    assert client.get(f"/api/v1/public/professionals/{visible_id}").status_code == 200
+
+
+def test_discovery_fields_are_validated_saved_privately_and_shown_in_catalog(api):
+    engine, client, _ = api
+    with Session(engine) as db, db.begin():
+        account = Account(id=uuid.uuid4(), email_normalized="draft@example.test", status="active")
+        db.add(account)
+        db.add(ProfessionalRequirement(profession_code="fono", version=1, label="Fonoaudiologia",
+                                      classification="regulated_profession", requirements={},
+                                      source_urls=[], active=True, created_by="synthetic"))
+        db.flush()
+        cookie, csrf, _ = create_session(db, account.id)
+    client.cookies.set("conecta_session", cookie)
+    client.cookies.set("conecta_csrf", csrf)
+    payload = {
+        "profession_code": "fono", "display_name": "Perfil sintético",
+        "headline": "Atendimento em cenário sintético", "city": "Curitiba", "state": "PR",
+        "about": "Texto sintético para avaliação de preenchimento do perfil.",
+        "modes": ["online", "online"], "audiences": ["crianca"], "topics": ["linguagem"], "accepting": True,
+    }
+    headers = {**WRITE_HEADERS, "X-CSRF-Token": csrf}
+    created = client.put("/api/v1/professionals/draft", json=payload, headers=headers)
+    assert created.status_code == 200
+    assert created.json()["content"]["modes"] == ["online"]
+    assert created.json()["content"]["topics"] == ["linguagem"]
+    assert client.get(f"/api/v1/public/professionals/{created.json()['professional_id']}").status_code == 404
+    catalog = client.get("/api/v1/public/catalog").json()
+    assert catalog["topics"]["linguagem"] == "Linguagem infantil"
+    for field, bad in (("modes", ["inventado"]), ("audiences", ["inventado"]), ("topics", ["inventado"])):
+        rejected = client.put("/api/v1/professionals/draft", json={**payload, field: bad}, headers=headers)
+        assert rejected.status_code == 422
+
+
+def test_integration_indicators_do_not_mix_student_with_latest_payment_event(api, monkeypatch):
+    from app.db.models import ProviderEvent
+
+    engine, client, _ = api
+    for key in ("APPMAX_SANDBOX_CLIENT_ID", "APPMAX_SANDBOX_CLIENT_SECRET",
+                "APPMAX_SANDBOX_SITE_ID", "APPMAX_SANDBOX_APP_ID",
+                "CONECTA_APPMAX_BENEFIT_SYNC_ENABLED"):
+        monkeypatch.delenv(key, raising=False)
+    now = datetime.now(timezone.utc)
+    with Session(engine) as db, db.begin():
+        db.add(ProviderEvent(
+            provider="vivaion_student", provider_event_id=str(uuid.uuid4()), payload_sha256="a" * 64,
+            normalized_data={"event_type": "student.conecta.course_completed"},
+            processing_status="processed", received_at=now - timedelta(days=1), processed_at=now - timedelta(days=1),
+        ))
+        db.add(ProviderEvent(
+            provider="appmax", provider_event_id="b" * 64, payload_sha256="c" * 64,
+            normalized_data={"event": "subscription_charge_failed"},
+            processing_status="received", received_at=now,
+        ))
+    path = "/api/v1/admin/events"
+    response = client.get(path, headers=admin_headers("GET", path, permission="conecta:admin:read"))
+    assert response.status_code == 200
+    body = response.json()
+    assert body["integration"]["last_event_type"] == "student.conecta.course_completed"
+    assert body["integration"]["consent_backfill_status"] == "requires_student_source"
+    assert body["billing_integration"]["status"] == "awaiting_provider_configuration"
+    assert body["billing_integration"]["entitlements_automated"] is False
+    assert body["billing_integration"]["benefit_sync_enabled"] is False
+    assert body["billing_integration"]["unlinked_events"] == 1

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { apiErrorMessage } from '../../../lib/api-error.js';
   import { onMount } from 'svelte';
   let token = $state(''); let password = $state(''); let confirmation = $state('');
   let busy = $state(false); let done = $state(false); let error = $state('');
@@ -14,7 +15,7 @@
     try {
       const response = await fetch('/api/v1/auth/reset-password', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-Conecta-Request': 'product' }, body: JSON.stringify({ token, password }) });
       const result = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(result.detail ?? 'Não foi possível redefinir a senha.');
+      if (!response.ok) throw new Error(apiErrorMessage(result, 'Não foi possível redefinir a senha.'));
       done = true; password = ''; confirmation = '';
     } catch (cause) { error = cause instanceof Error ? cause.message : 'Serviço indisponível. Tente novamente.'; }
     finally { busy = false; }

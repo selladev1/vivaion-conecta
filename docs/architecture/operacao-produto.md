@@ -1,5 +1,7 @@
 # Operação do produto Conecta
 
+> Registro de uma etapa anterior. As referências a releases, contadores e HML abaixo não foram revalidadas em 20/11/2026. Para continuar, use [o roteiro atual](../HOMOLOGACAO_E_MIGRACAO_CONECTA.md) e o relatório do workspace.
+
 ## Ambientes e dados
 
 A plataforma de produção e o Conecta HML são separados. Produto HML está na release `fa6cbbb`, banco `vivaion_conecta_hml`, migration `0021_subscription_ops`. A role de runtime permanece sem acesso a `unyomdb`. Administração HML está na release `37af418` em `/admin-dashboard/`, com BFF separado e fila administrativa de sincronização de assinaturas. O processo `plataformaVivaion` foi conferido online, com zero reinícios.

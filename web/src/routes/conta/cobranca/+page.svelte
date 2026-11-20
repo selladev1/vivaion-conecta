@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { apiErrorMessage } from '../../../lib/api-error.js';
   import { onMount } from 'svelte';
 
   type BillingIdentity = { configured: boolean; full_name: string; phone: string; cpf_configured: boolean };
@@ -24,7 +25,7 @@
       const response = await fetch('/api/v1/account/billing-identity', { credentials: 'same-origin', cache: 'no-store' });
       if (response.status === 401) { window.location.replace('/conta?next=/conta/cobranca'); return; }
       const result = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(result.detail ?? 'Não foi possível carregar os dados.');
+      if (!response.ok) throw new Error(apiErrorMessage(result, 'Não foi possível carregar os dados.'));
       identity = result;
       fullName = result.full_name ?? '';
       phone = result.phone ?? '+55 ';
@@ -45,7 +46,7 @@
         body: JSON.stringify({ full_name: fullName, phone, cpf, consent })
       });
       const result = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(result.detail ?? 'Não foi possível salvar agora.');
+      if (!response.ok) throw new Error(apiErrorMessage(result, 'Não foi possível salvar agora.'));
       cpf = '';
       identity = { ...identity, configured: true, cpf_configured: true, full_name: fullName.trim(), phone };
       message = result.message ?? 'Dados privados de cobrança salvos.';

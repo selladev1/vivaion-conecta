@@ -11,7 +11,7 @@ from app.db.models import CommercialSubscription, CommercialSubscriptionOperatio
 from app.db.session import create_product_engine, create_session_factory
 from app.services.appmax_api import AppmaxConfigurationError, set_subscription_benefit_pause
 from app.services.student_benefits import refresh_student_benefit_entitlement
-from app.services.subscription_sync import appmax_sync_enabled
+from app.services.subscription_sync import appmax_sync_enabled, _utc
 
 LIMIT = 20
 MAX_ATTEMPTS = 8
@@ -33,20 +33,31 @@ def reconcile(session_factory) -> int:
 def process_one(session_factory, operation_id) -> str:
     now = datetime.now(timezone.utc)
     with session_factory() as db:
+        # Match the queue's subscription -> operation lock order to avoid an
+        # inversion while a Student event is replacing pending work.
+        target_id = db.scalar(select(CommercialSubscriptionOperation.subscription_id).where(
+            CommercialSubscriptionOperation.id == operation_id,
+        ))
+        subscription = db.scalar(select(CommercialSubscription).where(
+            CommercialSubscription.id == target_id,
+        ).with_for_update()) if target_id else None
         operation = db.scalar(select(CommercialSubscriptionOperation).where(
             CommercialSubscriptionOperation.id == operation_id,
         ).with_for_update(skip_locked=True))
-        if operation is None or operation.status not in {"queued", "retry"} or operation.next_attempt_at > now:
+        if operation is None or operation.status not in {"queued", "retry"} or _utc(operation.next_attempt_at) > now:
             return "skipped"
-        subscription = db.scalar(select(CommercialSubscription).where(
-            CommercialSubscription.id == operation.subscription_id,
-        ).with_for_update())
         if subscription is None or subscription.provider != "appmax":
             operation.status = "review"
             operation.last_error_code = "invalid_subscription_target"
             operation.updated_at = now
             db.commit()
             return "review"
+        if subscription.status not in {"active", "paused"}:
+            operation.status = "superseded"
+            operation.last_error_code = "subscription_not_eligible"
+            operation.updated_at = now
+            db.commit()
+            return "superseded"
         if operation.action == "pause" and subscription.status == "paused" and not subscription.benefit_pause_active:
             operation.status = "review"
             operation.last_error_code = "provider_paused_without_benefit_ownership"
@@ -67,16 +78,17 @@ def process_one(session_factory, operation_id) -> str:
         desired_until = operation.desired_until
         db.commit()
 
+    provider_result_recorded = False
     try:
         until_date = desired_until.date().isoformat() if action == "pause" and desired_until else None
         confirmed = asyncio.run(set_subscription_benefit_pause(provider_id, pause_until=until_date))
         with session_factory() as db:
+            subscription = db.scalar(select(CommercialSubscription).where(
+                CommercialSubscription.id == target_id,
+            ).with_for_update())
             operation = db.scalar(select(CommercialSubscriptionOperation).where(
                 CommercialSubscriptionOperation.id == operation_id,
             ).with_for_update())
-            subscription = db.scalar(select(CommercialSubscription).where(
-                CommercialSubscription.id == operation.subscription_id,
-            ).with_for_update()) if operation else None
             if operation is None or subscription is None:
                 return "lost_after_provider_confirmation"
             now = datetime.now(timezone.utc)
@@ -88,6 +100,17 @@ def process_one(session_factory, operation_id) -> str:
                 return "review"
             subscription.provider_status = confirmed
             subscription.last_verified_at = now
+            if subscription.status not in {"active", "paused"} or (
+                subscription.status == "paused" and not subscription.benefit_pause_active
+            ):
+                # A manual pause/cancellation made during the provider call keeps
+                # ownership. Record the remote discrepancy for human review.
+                operation.status = "review"
+                operation.last_error_code = "subscription_changed_during_provider_call"
+                operation.updated_at = now
+                db.commit()
+                return "review"
+            account_id = subscription.account_id
             stale_operation = operation.status != "processing"
             if action == "pause":
                 subscription.status = "paused"
@@ -109,12 +132,21 @@ def process_one(session_factory, operation_id) -> str:
                 operation.last_error_code = "provider_confirmed_after_supersede"
             operation.updated_at = now
             db.commit()
-            return "superseded_provider_state_applied" if stale_operation else "completed"
+            provider_result_recorded = True
+        # Reconcile outside the operation transaction, following the usual
+        # account -> subscription -> operation lock order. A response to work
+        # superseded in flight must immediately queue the current desired state.
+        with session_factory() as db:
+            refresh_student_benefit_entitlement(db, account_id)
+            db.commit()
+        return "superseded_provider_state_applied" if stale_operation else "completed"
     except AppmaxConfigurationError:
         with session_factory() as db:
             operation = db.scalar(select(CommercialSubscriptionOperation).where(
                 CommercialSubscriptionOperation.id == operation_id,
             ).with_for_update())
+            if operation and operation.status != "processing":
+                return "superseded"
             if operation:
                 operation.status = "queued"
                 operation.attempts = max(0, operation.attempts - 1)
@@ -123,10 +155,17 @@ def process_one(session_factory, operation_id) -> str:
                 db.commit()
         return "waiting_configuration"
     except Exception as exc:
+        if provider_result_recorded:
+            # The provider mutation was already verified and committed. A local
+            # reconciliation failure must not resubmit that mutation; the next
+            # worker cycle will reconcile the account again.
+            return "reconciliation_pending"
         with session_factory() as db:
             operation = db.scalar(select(CommercialSubscriptionOperation).where(
                 CommercialSubscriptionOperation.id == operation_id,
             ).with_for_update())
+            if operation and operation.status != "processing":
+                return "superseded"
             if operation:
                 now = datetime.now(timezone.utc)
                 operation.status = "review" if operation.attempts >= MAX_ATTEMPTS else "retry"

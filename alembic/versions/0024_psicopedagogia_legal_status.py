@@ -65,22 +65,44 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    # Preserve the classification on historical versions. The old application
+    # only consumes active requirements; inactive post-0023 evidence remains
+    # available for audit instead of being deleted or relabeled.
     table = sa.table(
         "professional_requirements",
         sa.column("profession_code", sa.String(32)),
         sa.column("version", sa.Integer()),
+        sa.column("classification", sa.String(24)),
         sa.column("active", sa.Boolean()),
+        sa.column("created_by", sa.String(160)),
     )
     bind = op.get_bind()
-    bind.execute(table.update().where(
-        table.c.profession_code == "psicopedagogia", table.c.version > 1
-    ).values(active=False))
-    bind.execute(table.update().where(
-        table.c.profession_code == "psicopedagogia", table.c.version == 1
-    ).values(active=True))
+    created = bind.execute(sa.select(table.c.version).where(
+        table.c.profession_code == "psicopedagogia", table.c.active.is_(True),
+        table.c.created_by == "migration:0024",
+    )).scalar_one_or_none()
+    if created is not None:
+        bind.execute(table.update().where(
+            table.c.profession_code == "psicopedagogia", table.c.version == created
+        ).values(active=False))
+        previous = bind.execute(sa.select(sa.func.max(table.c.version)).where(
+            table.c.profession_code == "psicopedagogia", table.c.version < created,
+            table.c.created_by != "migration:0024",
+        )).scalar_one_or_none()
+        if previous is not None:
+            bind.execute(table.update().where(
+                table.c.profession_code == "psicopedagogia", table.c.version == previous
+            ).values(active=True))
+    if bind.execute(sa.select(table.c.version).where(
+        table.c.classification == "regulated_activity", table.c.active.is_(True)
+    ).limit(1)).first() is not None:
+        raise RuntimeError(
+            "Cannot downgrade 0024 while custom regulated_activity rules are active; "
+            "review them explicitly before retrying. Historical evidence is preserved."
+        )
     op.drop_constraint("ck_professional_requirement_classification", "professional_requirements", type_="check")
     op.create_check_constraint(
-        "ck_professional_requirement_classification",
-        "professional_requirements",
-        "classification IN ('regulated_profession','regulated_specialty','unregulated_activity')",
+        "ck_professional_requirement_classification", "professional_requirements",
+        "classification IN ('regulated_profession','regulated_specialty','unregulated_activity') "
+        "OR (classification = 'regulated_activity' AND active = false)",
     )

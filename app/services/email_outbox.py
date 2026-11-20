@@ -16,6 +16,7 @@ from app.db.models import (
     Account, AccountCredential, AccountNotification, EmailOutbox, PasswordSetupToken, StudentAffiliation,
 )
 from app.services.student_benefits import calculate_student_benefit_period
+from app.services.benefit_notifications import BUSINESS_TZ, REMINDER_DAYS
 
 TOKEN_TTL = timedelta(hours=24)
 LOCK_TTL = timedelta(minutes=10)
@@ -47,6 +48,11 @@ def _utc(value: datetime) -> datetime:
 
 
 @dataclass(frozen=True)
+class DiscardedEmail:
+    outbox_id: uuid.UUID
+
+
+@dataclass(frozen=True)
 class ClaimedEmail:
     outbox_id: uuid.UUID
     account_id: uuid.UUID
@@ -57,7 +63,7 @@ class ClaimedEmail:
     payload: dict[str, Any]
 
 
-def _claim(session_factory, *, secret: bytes, now: datetime, event_id: str | None) -> ClaimedEmail | None:
+def _claim(session_factory, *, secret: bytes, now: datetime, event_id: str | None) -> ClaimedEmail | DiscardedEmail | None:
     reclaim_before = now - LOCK_TTL
     with session_factory() as db, db.begin():
         query = select(EmailOutbox).where(
@@ -82,7 +88,13 @@ def _claim(session_factory, *, secret: bytes, now: datetime, event_id: str | Non
                 row.status = "dead"
                 row.locked_at = None
                 row.last_error_code = "account_not_pending_setup"
-                return None
+                return DiscardedEmail(row.id)
+            derived_token = derive_password_setup_token(row.provider_event_id, secret)
+            if not hmac.compare_digest(token_row.token_hash, hashlib.sha256(derived_token.encode()).hexdigest()):
+                row.status = "dead"
+                row.locked_at = None
+                row.last_error_code = "password_setup_superseded"
+                return DiscardedEmail(row.id)
             row.status = "processing"
             row.attempt_count += 1
             row.locked_at = now
@@ -106,14 +118,24 @@ def _claim(session_factory, *, secret: bytes, now: datetime, event_id: str | Non
                 row.status = "dead"
                 row.locked_at = None
                 row.last_error_code = "benefit_notification_invalid"
-                return None
+                return DiscardedEmail(row.id)
             _starts_at, current_expiry, _rule_version = calculate_student_benefit_period(db, account.id)
             if current_expiry is None or _utc(current_expiry) != _utc(notification.benefit_expires_at):
                 row.status = "dead"
                 row.locked_at = None
                 row.last_error_code = "benefit_period_changed"
                 notification.read_at = notification.read_at or now
-                return None
+                return DiscardedEmail(row.id)
+            days_remaining = (_utc(current_expiry).astimezone(BUSINESS_TZ).date()
+                              - now.astimezone(BUSINESS_TZ).date()).days
+            if (days_remaining not in REMINDER_DAYS
+                    or days_remaining != notification.payload_json.get("days_remaining")
+                    or _utc(current_expiry) <= now):
+                row.status = "dead"
+                row.locked_at = None
+                row.last_error_code = "benefit_reminder_window_elapsed"
+                notification.read_at = notification.read_at or now
+                return DiscardedEmail(row.id)
             row.status = "processing"
             row.attempt_count += 1
             row.locked_at = now
@@ -129,7 +151,7 @@ def _claim(session_factory, *, secret: bytes, now: datetime, event_id: str | Non
         row.status = "dead"
         row.locked_at = None
         row.last_error_code = "email_template_unsupported"
-        return None
+        return DiscardedEmail(row.id)
 
 
 def process_email_outbox(session_factory, mailer, *, secret: bytes,
@@ -144,6 +166,11 @@ def process_email_outbox(session_factory, mailer, *, secret: bytes,
         claim = _claim(session_factory, secret=secret, now=now, event_id=event_id)
         if claim is None:
             break
+        if isinstance(claim, DiscardedEmail):
+            result["dead"] += 1
+            if event_id is not None:
+                break
+            continue
         try:
             if claim.template == "password_setup" and claim.token is not None:
                 mailer.send_password_setup(claim.recipient, claim.token)

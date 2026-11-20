@@ -23,7 +23,7 @@ def process_benefit_expiry_notifications(session_factory, *, now: datetime | Non
         accounts = db.scalars(
             select(Account).join(StudentAffiliation, StudentAffiliation.account_id == Account.id)
             .where(Account.status == "active", StudentAffiliation.status == "active")
-            .order_by(Account.id)
+            .order_by(Account.id).with_for_update(of=Account, skip_locked=True)
         ).all()
         for account in accounts:
             result["scanned"] += 1

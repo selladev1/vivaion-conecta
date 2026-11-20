@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { apiErrorMessage } from '../../../lib/api-error.js';
   import { onMount, tick } from 'svelte';
 
   type CheckoutConfig = {
@@ -31,6 +32,45 @@
   let busy = $state(false);
   let error = $state('');
   let message = $state('');
+  let checkoutRequestId = '';
+  const hasPendingAttempt = $derived(Boolean(attemptId) && ['initiating', 'payment_pending', 'processing', 'authorized', 'review'].includes(status));
+
+  function rememberAttempt(value: string | null) {
+    try {
+      if (value) localStorage.setItem('conecta-checkout-attempt', value);
+      else localStorage.removeItem('conecta-checkout-attempt');
+    } catch { /* Payment state remains authoritative on the server. */ }
+  }
+
+  function savedAttemptId() {
+    try { return localStorage.getItem('conecta-checkout-attempt'); }
+    catch { return null; }
+  }
+
+  async function readAttempt(id: string) {
+    const response = await fetch(`/api/v1/account/subscription/checkout/${encodeURIComponent(id)}`, {
+      credentials: 'same-origin', cache: 'no-store'
+    });
+    if (response.status === 401) { window.location.replace('/conta?next=/conta/assinar'); return; }
+    if (response.status === 404) { rememberAttempt(null); attemptId = ''; status = ''; return; }
+    const result = await responseJson(response);
+    attemptId = result.attempt_id;
+    status = result.status;
+    if (status === 'active') {
+      if (config) config = { ...config, enabled: false, reason: 'subscription_already_exists' };
+      rememberAttempt(null);
+      message = 'Assinatura ativa. Seu acesso comercial foi atualizado.';
+    }
+  }
+
+  async function refreshAttempt() {
+    if (!attemptId || busy) return;
+    busy = true;
+    error = '';
+    try { await readAttempt(attemptId); }
+    catch (cause) { error = cause instanceof Error ? cause.message : 'Não foi possível atualizar o pagamento.'; }
+    finally { busy = false; }
+  }
 
   function csrfToken() {
     const value = document.cookie.split('; ').find((part) => part.startsWith('conecta_csrf='))?.split('=').slice(1).join('=');
@@ -39,7 +79,7 @@
 
   async function responseJson(response: Response) {
     const value = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(value.detail ?? 'Não foi possível concluir esta etapa.');
+    if (!response.ok) throw new Error(apiErrorMessage(value, 'Não foi possível concluir esta etapa.'));
     return value;
   }
 
@@ -49,8 +89,12 @@
         const script = document.createElement('script');
         script.src = url;
         script.async = true;
-        script.onload = () => resolve();
-        script.onerror = () => reject(new Error('Não foi possível carregar o checkout seguro da Appmax.'));
+        const timeout = window.setTimeout(() => {
+          script.remove();
+          reject(new Error('O checkout seguro demorou para responder. Recarregue a página e tente novamente.'));
+        }, 15000);
+        script.onload = () => { window.clearTimeout(timeout); resolve(); };
+        script.onerror = () => { window.clearTimeout(timeout); script.remove(); reject(new Error('Não foi possível carregar o checkout seguro da Appmax.')); };
         document.head.appendChild(script);
       });
     }
@@ -71,24 +115,15 @@
       const response = await fetch('/api/v1/account/subscription/checkout-config', {
         credentials: 'same-origin', cache: 'no-store'
       });
+      if (response.status === 401) { window.location.replace('/conta?next=/conta/assinar'); return; }
       const result = await responseJson(response);
       config = result;
+      const saved = savedAttemptId();
+      if (saved) await readAttempt(saved);
+      loading = false;
       await tick();
-      if (result.enabled && result.script_url && result.external_id) {
+      if (config?.enabled && result.script_url && result.external_id) {
         await loadSdk(result.script_url, result.external_id);
-        const savedAttemptId = localStorage.getItem('conecta-checkout-attempt');
-        if (savedAttemptId) {
-          const attemptResponse = await fetch(`/api/v1/account/subscription/checkout/${encodeURIComponent(savedAttemptId)}`, {
-            credentials: 'same-origin', cache: 'no-store'
-          });
-          if (attemptResponse.ok) {
-            const savedAttempt = await attemptResponse.json();
-            attemptId = savedAttempt.attempt_id;
-            status = savedAttempt.status;
-          } else if (attemptResponse.status === 404 || attemptResponse.status === 401) {
-            localStorage.removeItem('conecta-checkout-attempt');
-          }
-        }
       }
     } catch (cause) {
       if (cause instanceof Error && /Autenticação necessária/.test(cause.message)) {
@@ -103,17 +138,20 @@
     event.preventDefault();
     error = '';
     message = '';
+    if (busy || hasPendingAttempt) return;
     if (!ip) { error = 'A coleta de IP segura ainda está sendo concluída. Aguarde alguns segundos.'; return; }
     busy = true;
+    checkoutRequestId ||= crypto.randomUUID();
     try {
       const response = await fetch('/api/v1/account/subscription/checkout', {
         method: 'POST', credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json', 'X-Conecta-Request': 'product', 'X-CSRF-Token': csrfToken() },
-        body: JSON.stringify({ idempotency_key: crypto.randomUUID(), ip, cpf })
+        body: JSON.stringify({ idempotency_key: checkoutRequestId, ip, cpf })
       });
       const result = await responseJson(response);
       attemptId = result.attempt_id;
-      localStorage.setItem('conecta-checkout-attempt', result.attempt_id);
+      rememberAttempt(result.attempt_id);
+      checkoutRequestId = '';
       status = result.status;
       message = 'Pedido preparado. Agora preencha os dados do cartão para iniciar a cobrança.';
     } catch (cause) {
@@ -140,7 +178,7 @@
       message = result.message ?? (result.status === 'active'
         ? 'Assinatura ativa. Seu acesso comercial foi atualizado.'
         : 'Pagamento em análise. O Conecta só ativará o acesso quando a Appmax confirmar.');
-      if (result.status === 'active') { localStorage.removeItem('conecta-checkout-attempt'); window.location.assign('/conta'); }
+      if (result.status === 'active') { rememberAttempt(null); window.location.assign('/conta/painel'); }
     } catch (cause) {
       error = cause instanceof Error ? cause.message : 'Não foi possível confirmar o pagamento.';
     } finally { busy = false; }
@@ -164,7 +202,7 @@
       message = result.message ?? (status === 'active'
         ? 'Assinatura ativa. Seu acesso comercial foi atualizado.'
         : 'A Appmax ainda está processando o pagamento. Você pode consultar novamente em instantes.');
-      if (status === 'active') { localStorage.removeItem('conecta-checkout-attempt'); window.location.assign('/conta'); }
+      if (status === 'active') { rememberAttempt(null); window.location.assign('/conta/painel'); }
     } catch (cause) {
       error = cause instanceof Error ? cause.message : 'Não foi possível consultar o pagamento.';
     } finally { busy = false; }
@@ -204,9 +242,9 @@
       <div class="price"><span>Mensalidade</span><strong>R$ {((config.price_cents ?? 0) / 100).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}</strong><small>por mês · cartão de crédito</small></div>
       <form class="buyer-form" onsubmit={startCheckout}>
         <label>CPF do titular (precisa corresponder ao vínculo da conta)<input bind:value={cpf} inputmode="numeric" autocomplete="off" maxlength="20" placeholder="000.000.000-00" required /></label>
-        <button disabled={busy || !sdkReady || !ip}>{busy ? 'Preparando…' : !ip ? 'Aguardando validação segura…' : 'Preparar cobrança →'}</button>
+        <button disabled={busy || !sdkReady || !ip || hasPendingAttempt}>{hasPendingAttempt ? 'Pedido já preparado' : busy ? 'Preparando…' : !ip ? 'Aguardando validação segura…' : 'Preparar cobrança →'}</button>
       </form>
-      <form data-appmax-checkout class:waiting={!attemptId || status !== 'payment_pending'} class:visible={status === 'payment_pending'} class="card-form" onsubmit={preventNativeSubmit} aria-hidden={!attemptId}>
+      <form data-appmax-checkout class:waiting={!attemptId || status !== 'payment_pending'} class:visible={status === 'payment_pending'} class="card-form" onsubmit={preventNativeSubmit} aria-hidden={status !== 'payment_pending'}>
         {#if status === 'payment_pending'}<h2>Pagamento protegido pela Appmax</h2>{/if}
         <label>Número do cartão<input type="text" name="card-number" autocomplete="cc-number" inputmode="numeric" required tabindex={status === 'payment_pending' ? 0 : -1} /></label>
         <label>Nome impresso no cartão<input type="text" name="card-holder-name" autocomplete="cc-name" required tabindex={status === 'payment_pending' ? 0 : -1} /></label>
@@ -214,10 +252,13 @@
         {#if status === 'payment_pending'}<button disabled={busy || !sdkReady}>{busy ? 'Processando com segurança…' : 'Pagar mensalidade →'}</button>{/if}
       </form>
       {#if status === 'processing' || status === 'review'}<p class="notice" role="status">Este pedido está em conciliação segura. Nenhuma nova cobrança será enviada enquanto a confirmação estiver pendente.</p>{/if}
+      {#if status === 'payment_pending'}<p class="notice">Informe novamente o CPF do titular se retomou esta página. O pedido já está preparado; prossiga nos campos do cartão.</p>{/if}
       {#if status === 'failed'}<p class="notice" role="status">A Appmax não aprovou o pagamento. Você pode iniciar uma nova solicitação.</p>{/if}
       {#if status === 'authorized'}<button class="secondary" type="button" onclick={reconcilePayment} disabled={busy}>{busy ? 'Consultando…' : 'Consultar confirmação do pagamento'}</button>{/if}
       <p class="privacy">Os dados do cartão são tokenizados no navegador pela Appmax e não são enviados nem armazenados pelo Vivaion Conecta. O CPF é usado nesta solicitação para conferir a identidade protegida da conta e não é armazenado em texto puro.</p>
     {/if}
+    {#if hasPendingAttempt}<button class="secondary" type="button" onclick={refreshAttempt} disabled={busy}>{busy ? 'Consultando…' : 'Atualizar situação do pedido'}</button><p class="privacy">Esta consulta apenas atualiza o estado do pedido e não envia uma nova cobrança.</p>{/if}
+    {#if status === 'active'}<p><a href="/conta/painel">Acompanhar minha conta →</a></p>{/if}
     {#if error}<p class="alert" role="alert">{error}</p>{/if}
     {#if message}<p class="success" role="status">{message}</p>{/if}
   </section>

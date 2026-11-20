@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
   import { page } from '$app/state';
 
   type Badge = { title: string; description: string; category: string; icon: string; kind: string };
@@ -31,18 +30,29 @@
   const initials = $derived(profile?.name.split(' ').slice(0, 2).map((part) => part[0]).join('').toUpperCase() ?? '');
   const whatsappUrl = $derived(profile?.public_contact_whatsapp ? `https://wa.me/${profile.public_contact_whatsapp.replace(/\D/g, '')}` : '');
 
-  onMount(async () => {
+  $effect(() => {
+    const professionalId = page.params.id ?? '';
+    const controller = new AbortController();
+    void loadProfile(professionalId, controller.signal);
+    return () => controller.abort();
+  });
+
+  async function loadProfile(professionalId: string, signal: AbortSignal) {
+    profile = null;
+    error = '';
+    loading = true;
     try {
-      const response = await fetch(`/api/v1/public/professionals/${encodeURIComponent(page.params.id ?? "")}`, { cache: 'no-store' });
+      const response = await fetch(`/api/v1/public/professionals/${encodeURIComponent(professionalId)}`, { cache: 'no-store', signal });
       if (response.status === 404) throw new Error('Este perfil não está disponível para exibição.');
       if (!response.ok) throw new Error('Não foi possível carregar o perfil agora. Tente novamente em instantes.');
-      profile = await response.json();
+      const result: Profile = await response.json();
+      if (!signal.aborted) profile = result;
     } catch (cause) {
-      error = cause instanceof Error ? cause.message : 'Serviço indisponível. Tente novamente.';
+      if (!signal.aborted) error = cause instanceof Error ? cause.message : 'Serviço indisponível. Tente novamente.';
     } finally {
-      loading = false;
+      if (!signal.aborted) loading = false;
     }
-  });
+  }
 </script>
 
 <svelte:head>

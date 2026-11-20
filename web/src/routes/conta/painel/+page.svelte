@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { apiErrorMessage } from '../../../lib/api-error.js';
   import { onMount } from 'svelte';
   type Overview = {
     account: { email: string; status: string };
@@ -12,6 +13,7 @@
   let busy = $state(true);
   let error = $state('');
   let message = $state('');
+  let loggingOut = $state(false);
   function csrfToken() { const token = document.cookie.split('; ').find((part) => part.startsWith('conecta_csrf='))?.split('=').slice(1).join('='); return token ? decodeURIComponent(token) : ''; }
   function nature(value: string) { return ({ pos_graduacao: 'Pós-graduação', formacao: 'Formação', curso_livre: 'Curso livre', mentoria: 'Mentoria', evento: 'Evento', imersao: 'Imersão', seminario: 'Seminário', outro: 'Outro produto' } as Record<string, string>)[value] ?? 'Produto Vivaion'; }
   function date(value: string | null) { return value ? new Date(value).toLocaleDateString('pt-BR') : '—'; }
@@ -20,7 +22,7 @@
       const response = await fetch('/api/v1/account/overview', { credentials: 'same-origin' });
       if (response.status === 401) { window.location.replace('/conta?next=/conta/painel'); return; }
       const result = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(result.detail ?? 'Não foi possível carregar sua conta.');
+      if (!response.ok) throw new Error(apiErrorMessage(result, 'Não foi possível carregar sua conta.'));
       data = result;
       const referral = await fetch('/api/v1/referrals/code', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-Conecta-Request': 'product', 'X-CSRF-Token': csrfToken() }, body: JSON.stringify({}) });
       if (referral.ok) referralUrl = (await referral.json()).referral_url ?? '';
@@ -29,12 +31,21 @@
   });
   async function copyReferral() { try { await navigator.clipboard.writeText(referralUrl); message = 'Link de indicação copiado.'; } catch { message = 'Copie o link exibido e compartilhe.'; } }
   async function logout() {
-    const response = await fetch('/api/v1/auth/logout', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-Conecta-Request': 'product', 'X-CSRF-Token': csrfToken() }, body: JSON.stringify({}) });
-    if (response.ok) window.location.assign('/'); else error = 'Não foi possível encerrar a sessão. Tente novamente.';
+    if (loggingOut) return;
+    loggingOut = true;
+    error = '';
+    try {
+      const response = await fetch('/api/v1/auth/logout', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-Conecta-Request': 'product', 'X-CSRF-Token': csrfToken() }, body: JSON.stringify({}) });
+      if (!response.ok) throw new Error('Não foi possível encerrar a sessão. Tente novamente.');
+      window.location.assign('/');
+    } catch (cause) {
+      error = cause instanceof Error ? cause.message : 'Não foi possível encerrar a sessão. Tente novamente.';
+    } finally { loggingOut = false; }
   }
+
 </script>
 <svelte:head><title>Minha conta — Vivaion Conecta</title><meta name="description" content="Benefícios Vivaion, selos e pontos da sua conta Conecta." /></svelte:head>
-<div class="top-line"></div><header><a class="brand" href="/" aria-label="Vivaion Conecta início"><img src="/vivaion-mark.svg" alt="" width="40" height="40"/><span><small>VIVAION</small><strong>conecta<span>.</span></strong></span></a><nav><a href="/profissional/rascunho">Perfil profissional</a><a href="/conta/avisos">Avisos</a><a href="/conta/cobranca">Cobrança</a><button class="logout" onclick={logout}>Sair</button></nav></header>
+<div class="top-line"></div><header><a class="brand" href="/" aria-label="Vivaion Conecta início"><img src="/vivaion-mark.svg" alt="" width="40" height="40"/><span><small>VIVAION</small><strong>conecta<span>.</span></strong></span></a><nav><a href="/profissional/rascunho">Perfil profissional</a><a href="/conta/avisos">Avisos</a><a href="/conta/cobranca">Cobrança</a><button class="logout" onclick={logout} disabled={loggingOut}>{loggingOut ? 'Saindo…' : 'Sair'}</button></nav></header>
 <main><p class="eyebrow">SUA CONTA CONECTA</p><h1>Seu espaço.</h1>{#if busy}<p>Carregando sua conta…</p>{:else if error}<p class="alert" role="alert">{error}</p>{:else if data}
   <p class="lead">{data.account.email}</p>
   <section class="cards"><article class="card feature"><span>BENEFÍCIO VIVAION</span><h2>{data.student.benefit_days_remaining !== null ? `${data.student.benefit_days_remaining} dias` : data.student.linked ? 'Sem período ativo' : 'Conta não vinculada'}</h2>{#if data.student.benefit_expires_at}<p>Seu período gratuito vai até <strong>{date(data.student.benefit_expires_at)}</strong>. Acesso e conclusão acadêmica são exibidos separadamente.</p>{:else}<p>{data.student.linked ? 'Não há benefício de produto ativo neste momento.' : 'Vincule sua conta Vivaion pelo cadastro profissional para sincronizar produtos e benefícios.'}</p>{/if}<a href="/profissional/rascunho">Ver vínculo Vivaion e perfil</a></article>

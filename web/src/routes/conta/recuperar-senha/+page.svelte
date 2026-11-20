@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { apiErrorMessage } from '../../../lib/api-error.js';
   let email = $state('');
   let busy = $state(false);
   let sent = $state(false);
@@ -13,7 +14,7 @@
         body: JSON.stringify({ email })
       });
       const result = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(result.detail ?? 'Não foi possível concluir agora. Tente novamente.');
+      if (!response.ok) throw new Error(apiErrorMessage(result, 'Não foi possível concluir agora. Tente novamente.'));
       sent = true;
     } catch (cause) {
       error = cause instanceof Error ? cause.message : 'Serviço indisponível. Tente novamente.';

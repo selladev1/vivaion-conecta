@@ -18,7 +18,7 @@ from urllib.parse import urlparse
 
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import JSONResponse
 from pathlib import Path
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from sqlalchemy import select, and_, or_, func, text
@@ -37,6 +37,7 @@ from app.db.models import (
 from app.taxonomy import PROFESSIONS, AUDIENCES, TOPICS, normalize, phrase, privacy_violation
 from app.search import search_catalog
 from app.services.profile_drafts import get_profile_draft, save_profile_draft
+from app.services.readiness import database_schema_ready, expected_product_revisions
 from app.services.student_benefits import apply_student_product_event, calculate_student_benefit_period, refresh_student_benefit_entitlement
 from app.services.gamification import award_points_for_event, compensate_points, evaluate_badges_for_event, reconcile_historical_course_completion_badge, reconcile_historical_course_completion_points, revoke_access_badges
 from app.services.email_outbox import derive_password_setup_token, password_setup_secret, process_email_outbox
@@ -186,6 +187,10 @@ class ProfessionalDraftInput(StrictModel):
     about: str = Field(min_length=20, max_length=1200)
     education: str = Field(default="", max_length=800)
     experience: str = Field(default="", max_length=800)
+    modes: list[str] = Field(default_factory=list, max_length=3)
+    audiences: list[str] = Field(default_factory=list, max_length=4)
+    topics: list[str] = Field(default_factory=list, max_length=30)
+    accepting: bool = False
     public_contact_whatsapp: str = Field(default="", max_length=24)
     public_contact_consent: bool = False
     public_photo_consent: bool = False
@@ -217,6 +222,19 @@ class ProfessionalDraftInput(StrictModel):
         if not re.fullmatch(r"[A-Z]{2}", value):
             raise ValueError("Use the two-letter state code")
         return value
+
+    @field_validator("modes", "audiences", "topics")
+    @classmethod
+    def validated_discovery_tags(cls, values: list[str], info) -> list[str]:
+        allowed = {
+            "modes": {"online", "presencial", "hibrido"},
+            "audiences": set(AUDIENCES),
+            "topics": set(TOPICS),
+        }[info.field_name]
+        normalized = [value.strip().lower() for value in values]
+        if any(value not in allowed for value in normalized):
+            raise ValueError("Escolha apenas as opções disponíveis no catálogo")
+        return list(dict.fromkeys(normalized))
 
     @field_validator("education", "experience")
     @classmethod
@@ -404,6 +422,10 @@ class AppmaxEventResolutionInput(StrictModel):
         if len(value) < 12:
             raise ValueError("Registre um motivo de conciliação com pelo menos 12 caracteres")
         return value
+
+
+class AppmaxSubscriptionEventResolutionInput(AppmaxEventResolutionInput):
+    decision: str = Field(pattern=r"^(record_verified_payment_without_access|acknowledge_no_financial_change)$")
 
 
 class SubscriptionPolicyInput(StrictModel):
@@ -662,6 +684,9 @@ class ProductRequestGuard(BaseHTTPMiddleware):
                     return JSONResponse({"detail": "Corpo muito grande"}, 413)
                 chunks.append(chunk)
             request._body = b"".join(chunks)
+            # BaseHTTPMiddleware creates another Request downstream. Scope state
+            # keeps the digest of the exact received bytes for body-less handlers too.
+            request.state.conecta_body_sha256 = hashlib.sha256(request._body).hexdigest()
 
         if request.url.path.startswith("/api/v1/"):
             client = request.client.host if request.client else "unknown"
@@ -755,6 +780,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
         raise RuntimeError("Staging requires a configured email delivery adapter")
     product_engine = engine or create_product_engine()
     session_factory = create_session_factory(product_engine)
+    expected_revisions = expected_product_revisions()
 
     app = FastAPI(title="Vivaion Conecta Product API", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.engine = product_engine
@@ -785,10 +811,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             raise HTTPException(401, "Credencial administrativa inválida") from None
         if abs(int(time.time()) - timestamp_int) > 60 or granted_permission != permission:
             raise HTTPException(401, "Credencial administrativa expirada ou sem escopo")
-        body = getattr(request, "_body", b"")
-        if not isinstance(body, bytes):
-            body = bytes(body)
-        body_digest = hashlib.sha256(body).hexdigest()
+        body_digest = getattr(request.state, "conecta_body_sha256", hashlib.sha256(b"").hexdigest())
         signed_path = request.url.path + (f"?{request.url.query}" if request.url.query else "")
         canonical = "\n".join((timestamp, request_id, request.method.upper(), signed_path, body_digest, actor_id, permission))
         expected = hmac.new(secret.encode(), canonical.encode(), hashlib.sha256).hexdigest()
@@ -895,6 +918,14 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
         except Exception:
             return JSONResponse({"status": "unavailable"}, status_code=503, headers={"Cache-Control": "no-store"})
         return {"status": "ok"}
+
+    @app.get("/api/v1/readyz", include_in_schema=False)
+    def readyz():
+        ready = database_schema_ready(product_engine, expected_revisions)
+        return JSONResponse(
+            {"status": "ready" if ready else "unavailable", "schema_current": ready},
+            status_code=200 if ready else 503, headers={"Cache-Control": "no-store"},
+        )
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(_request, _exc):
@@ -1312,6 +1343,8 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
     async def dashboard_admin_resolve_appmax_event(data: AppmaxEventResolutionInput, request: Request):
         permission = "conecta:subscriptions:write"
         identity = verify_dashboard_admin_request(request, permission)
+        if identity is None:
+            raise HTTPException(403, "Acesso administrativo assinado pelo Dashboard necessário")
         with session_factory() as db:
             pending_event = db.scalar(select(ProviderEvent).where(
                 ProviderEvent.provider == "appmax",
@@ -1341,6 +1374,15 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             actor, request_id = require_admin_actor(db, request, identity)
             if request_id:
                 record_dashboard_admin_request(db, (actor, request_id), permission)
+            if db.bind is not None and db.bind.dialect.name == "postgresql":
+                provider_subscription_id = db.scalar(
+                    select(CommercialSubscription.provider_subscription_id)
+                    .join(CommercialPayment, CommercialPayment.subscription_id == CommercialSubscription.id)
+                    .where(CommercialPayment.provider == "appmax",
+                           CommercialPayment.provider_order_id == pending_order_id)
+                )
+                if provider_subscription_id:
+                    db.execute(select(func.pg_advisory_xact_lock(func.hashtext(f"appmax:subscription:{provider_subscription_id}"))))
             event_row = db.scalar(select(ProviderEvent).where(
                 ProviderEvent.provider == "appmax",
                 ProviderEvent.provider_event_id == data.event_id,
@@ -1464,10 +1506,148 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             ))
             return {"event_id": data.event_id, "status": "processed", "outcome": outcome}
 
+    @app.post("/api/v1/admin/subscriptions/appmax-subscription-events/resolve")
+    async def dashboard_admin_resolve_subscription_event(data: AppmaxSubscriptionEventResolutionInput, request: Request):
+        permission = "conecta:subscriptions:write"
+        identity = verify_dashboard_admin_request(request, permission)
+        if identity is None:
+            raise HTTPException(403, "Acesso administrativo assinado pelo Dashboard necessário")
+        with session_factory() as db:
+            pending = db.scalar(select(ProviderEvent).where(
+                ProviderEvent.provider == "appmax", ProviderEvent.provider_event_id == data.event_id,
+                ProviderEvent.processing_status == "received",
+            ))
+            if pending is None:
+                raise HTTPException(409, "Evento inexistente ou já conciliado")
+            source = dict(pending.normalized_data or {})
+            subscription_id = str(source.get("subscription_id", ""))
+            order_id = str(source.get("order_id", ""))
+            event_name = source.get("event")
+            if (source.get("upstream_verified") is not True
+                    or event_name not in {"subscription_charge_success", "subscription_charge_failed"}
+                    or not subscription_id.isdigit() or not order_id.isdigit()):
+                raise HTTPException(409, "Evento de cobrança verificado necessário")
+            if data.decision == "record_verified_payment_without_access" and event_name != "subscription_charge_success":
+                raise HTTPException(409, "Somente cobrança aprovada pode registrar pagamento")
+        from app.services.appmax_api import (
+            AppmaxConfigurationError, AppmaxVerificationError, verify_appmax_event, verify_appmax_order_event,
+        )
+        envelope = {
+            "site_id": os.getenv("APPMAX_SANDBOX_SITE_ID", "").strip(),
+            "app_id": os.getenv("APPMAX_SANDBOX_APP_ID", "").strip(),
+            "event": event_name,
+        }
+        try:
+            verified = (
+                await verify_appmax_event(envelope, subscription_id, order_id)
+                if data.decision == "record_verified_payment_without_access"
+                else await verify_appmax_order_event(envelope, order_id)
+            )
+        except AppmaxConfigurationError:
+            raise HTTPException(503, "Integração Appmax HML não configurada") from None
+        except AppmaxVerificationError:
+            raise HTTPException(503, "Não foi possível confirmar novamente a cobrança na Appmax") from None
+        with session_factory() as db, db.begin():
+            if db.bind is not None and db.bind.dialect.name == "postgresql":
+                db.execute(select(func.pg_advisory_xact_lock(func.hashtext(f"appmax:subscription:{subscription_id}"))))
+            row = db.scalar(select(ProviderEvent).where(
+                ProviderEvent.provider == "appmax", ProviderEvent.provider_event_id == data.event_id,
+                ProviderEvent.processing_status == "received",
+            ).with_for_update())
+            if row is None:
+                raise HTTPException(409, "Evento inexistente ou já conciliado")
+            current = dict(row.normalized_data or {})
+            if any(current.get(key) != source.get(key) for key in ("subscription_id", "order_id", "event")):
+                raise HTTPException(409, "O vínculo da cobrança mudou durante a conciliação")
+            actor = record_dashboard_admin_request(db, identity, permission)
+            subscription = db.scalar(select(CommercialSubscription).where(
+                CommercialSubscription.provider == "appmax",
+                CommercialSubscription.provider_subscription_id == subscription_id,
+            ).with_for_update())
+            if subscription is None:
+                raise HTTPException(409, "Assinatura ainda não vinculada a uma conta do Conecta")
+            payment = db.scalar(select(CommercialPayment).where(
+                CommercialPayment.provider == "appmax", CommercialPayment.provider_order_id == order_id,
+            ).with_for_update())
+            if payment is not None and payment.subscription_id != subscription.id:
+                raise HTTPException(409, "Pedido já associado a outra assinatura")
+            amount = verified.get("order_amount_cents")
+            order_status = str(verified.get("order_status", "")).lower()
+            now = datetime.now(timezone.utc)
+            if data.decision == "record_verified_payment_without_access":
+                if type(amount) is not int or amount != subscription.monthly_price_cents or order_status not in {"aprovado", "integrado"}:
+                    raise HTTPException(409, "Valor ou estado da cobrança não corresponde à política vinculada")
+                if payment is not None and (payment.paid_at is not None or payment.status not in {"pending", "failed"} or payment.refunded_amount_cents):
+                    if payment.status != "paid" or payment.amount_cents != amount or payment.refunded_amount_cents:
+                        raise HTTPException(409, "O pagamento consolidado exige conciliação própria de estorno ou contestação")
+                    outcome = "payment_already_recorded_without_access_change"
+                else:
+                    if payment is None:
+                        payment = CommercialPayment(
+                            id=uuid.uuid4(), subscription_id=subscription.id, provider="appmax",
+                            provider_order_id=order_id, amount_cents=amount,
+                            refunded_amount_cents=0, currency="BRL", status="paid",
+                        )
+                        db.add(payment)
+                    payment.amount_cents = amount
+                    payment.status = "paid"
+                    # These timestamps record confirmation, not an invented provider
+                    # cycle. A paused/canceled subscription receives no new access.
+                    payment.paid_at = now
+                    payment.settled_at = now
+                    payment.period_starts_at = None
+                    payment.period_ends_at = None
+                    outcome = "payment_recorded_without_access"
+            else:
+                if payment is None or type(amount) is not int:
+                    raise HTTPException(409, "O ledger precisa de um pagamento e valor líquido verificados")
+                matches = (
+                    payment.status in {"paid", "partially_refunded"}
+                    and order_status in {"aprovado", "integrado"}
+                    and amount == payment.amount_cents - payment.refunded_amount_cents
+                ) or (
+                    payment.status == "refunded" and order_status == "estornado"
+                    and payment.refunded_amount_cents == payment.amount_cents and amount == 0
+                ) or (
+                    payment.status in {"chargeback_pending", "chargeback_won"}
+                    and "chargeback" in order_status
+                )
+                if not matches:
+                    raise HTTPException(409, "O estado verificado ainda diverge do ledger; mantenha a revisão")
+                outcome = "reviewed_no_financial_change"
+            db.flush()
+            current.update({
+                "reason": "admin_reconciled", "reverified_at": now.isoformat(),
+                "verified_order_status": order_status, "verified_amount_cents": amount,
+                "resolution": {
+                    "decision": data.decision, "outcome": outcome, "reason": data.reason,
+                    "dashboard_actor_id": actor, "payment_id": str(payment.id), "resolved_at": now.isoformat(),
+                    "access_changed": False, "subscription_state_changed": False,
+                    "period_verified": payment.period_starts_at is not None and payment.period_ends_at is not None,
+                },
+            })
+            row.normalized_data = current
+            row.processing_status = "processed"
+            row.processed_at = now
+            db.add(AuditEvent(
+                action="appmax.subscription_event_reconciled", target_type="provider_event",
+                target_id=data.event_id, details={
+                    "dashboard_actor_id": actor, "request_id": identity[1],
+                    "decision": data.decision, "outcome": outcome, "reason": data.reason,
+                    "payment_id": str(payment.id), "access_changed": False,
+                },
+            ))
+            return {
+                "event_id": data.event_id, "status": "processed", "outcome": outcome,
+                "payment_id": str(payment.id), "access_changed": False, "subscription_state_changed": False,
+            }
+
     @app.post("/api/v1/admin/subscriptions/policy", status_code=201)
     def dashboard_admin_create_subscription_policy(data: SubscriptionPolicyInput, request: Request):
         permission = "conecta:subscriptions:write"
         identity = verify_dashboard_admin_request(request, permission)
+        if identity is None:
+            raise HTTPException(403, "Acesso administrativo assinado pelo Dashboard necessário")
         with session_factory() as db:
             actor, request_id = require_admin_actor(db, request, identity)
             if request_id:
@@ -1596,7 +1776,18 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 else "opt_in_event_seen" if processed_opt_ins > 0
                 else "awaiting_student_opt_in"
             )
-            latest = rows[0] if rows else None
+            latest = db.scalar(select(ProviderEvent).where(
+                ProviderEvent.provider == "vivaion_student",
+            ).order_by(ProviderEvent.received_at.desc(), ProviderEvent.id.desc()).limit(1))
+            billing_status = (
+                "awaiting_provider_configuration" if not appmax_receiver_configured
+                else "awaiting_checkout_configuration" if not appmax_checkout_ready
+                else "awaiting_sandbox_checkout" if not appmax_checkout_homologated
+                else "awaiting_verified_webhook" if not appmax_webhook_homologated
+                else "reconciliation_pending" if unlinked_appmax_count
+                else "sandbox_evidence_recorded"
+            )
+            from app.services.subscription_sync import appmax_sync_enabled
             return {
                 "totals": {str(status): int(count) for status, count in counts},
                 "student_event_counts": [{"event_type": str(kind or "unknown"), "status": str(status), "count": int(count)} for kind, status, count in student_event_counts],
@@ -1611,9 +1802,11 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     "checkout_ready": appmax_checkout_ready,
                     "checkout_homologated": appmax_checkout_homologated,
                     "webhook_homologated": appmax_webhook_homologated,
-                    "entitlements_automated": False,
+                    "entitlements_automated": bool(appmax_receiver_configured and appmax_checkout_homologated and appmax_webhook_homologated),
+                    "benefit_sync_enabled": appmax_sync_enabled(),
+                    "readiness_scope": "configuration_and_database_evidence",
                     "unlinked_events": unlinked_appmax_count,
-                    "status": "awaiting_provider_configuration" if not appmax_receiver_configured else "checkout_and_account_link_pending",
+                    "status": billing_status,
                 },
                 "integration": {
                     "provider": "vivaion_student",
@@ -1621,6 +1814,8 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     "receiver_configured": receiver_configured,
                     "active_student_links": active_student_links,
                     "processed_opt_ins": processed_opt_ins,
+                    "consent_backfill_source": "student",
+                    "consent_backfill_status": "requires_student_source",
                     "last_event_at": latest.received_at.isoformat() if latest else None,
                     "last_event_status": latest.processing_status if latest else None,
                     "last_event_type": (latest.normalized_data or {}).get("event_type") if latest else None,
@@ -2005,7 +2200,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             for row in rows if isinstance(row, dict) and row.get("city") and row.get("state")
         })
         professions = {item.profession_code: item.label for item in active_rules}
-        return {"professions": professions, "profession_requirements": [{"code": item.profession_code, "label": item.label, "classification": item.classification, "council_name": item.requirements.get("council_name", ""), "requires_registration": bool(item.requirements.get("requires_registration")), "registry_name_required": bool(item.requirements.get("registry_name_required", True)), "registry_number_required": bool(item.requirements.get("registry_number_required", True)), "registry_state_required": bool(item.requirements.get("registry_state_required", True)), "required_document_types": item.requirements.get("required_document_types", []), "specialty_document_required": bool(item.requirements.get("specialty_document_required")), "guidance": item.requirements.get("guidance", "")} for item in active_rules], "audiences": AUDIENCES, "cities": cities, "has_public_professionals": bool(rows)}
+        return {"professions": professions, "profession_requirements": [{"code": item.profession_code, "label": item.label, "classification": item.classification, "council_name": item.requirements.get("council_name", ""), "requires_registration": bool(item.requirements.get("requires_registration")), "registry_name_required": bool(item.requirements.get("registry_name_required", True)), "registry_number_required": bool(item.requirements.get("registry_number_required", True)), "registry_state_required": bool(item.requirements.get("registry_state_required", True)), "required_document_types": item.requirements.get("required_document_types", []), "specialty_document_required": bool(item.requirements.get("specialty_document_required")), "guidance": item.requirements.get("guidance", "")} for item in active_rules],  "audiences": AUDIENCES, "topics": {key: value["label"] for key, value in TOPICS.items()}, "cities": cities, "has_public_professionals": bool(rows)}
 
     @app.get("/api/v1/public/professionals/{professional_id}")
     def public_professional_profile(professional_id: str):
@@ -2380,7 +2575,11 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             raise HTTPException(422, "Identificador de assinatura inválido") from None
         raw_body = await request.body()
         digest = hashlib.sha256(raw_body).hexdigest()
-        idempotency_material = f"{event_name}:{subscription_id}:{order_id}:{digest}"
+        # Charge identity is stable even when Appmax changes envelope metadata
+        # between deliveries. State-change callbacks can legitimately repeat.
+        idempotency_material = f"{event_name}:{subscription_id}:{order_id}"
+        if event_name not in {"subscription_charge_success", "subscription_charge_failed"}:
+            idempotency_material += ":" + digest
         event_id = hashlib.sha256(idempotency_material.encode("utf-8")).hexdigest()
         try:
             verification = await verify_appmax_event(event, subscription_id, order_id)
@@ -2413,6 +2612,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             ).with_for_update())
             normalized = {
                 "event": event_name,
+                "event_type": "subscription",
                 "subscription_id": subscription_id,
                 "order_id": order_id or None,
                 "verified_status": verification.get("subscription_status"),
@@ -2433,6 +2633,40 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
 
             now = datetime.now(timezone.utc)
             upstream_status = verification.get("subscription_status")
+            if event_name in {"subscription_charge_success", "subscription_charge_failed"}:
+                if not order_id:
+                    raise HTTPException(503, "Cobrança confirmada sem pedido válido")
+                previous_payment = db.scalar(select(CommercialPayment).where(
+                    CommercialPayment.provider == "appmax",
+                    CommercialPayment.provider_order_id == order_id,
+                ).with_for_update())
+                if previous_payment is not None and previous_payment.subscription_id != subscription.id:
+                    raise HTTPException(409, "Pedido já associado a outra assinatura")
+                if previous_payment is not None and (
+                    previous_payment.paid_at is not None
+                    or previous_payment.status not in {"pending", "failed"}
+                    or previous_payment.refunded_amount_cents > 0
+                ):
+                    same_paid_fact = (
+                        event_name == "subscription_charge_success"
+                        and previous_payment.status == "paid"
+                        and previous_payment.refunded_amount_cents == 0
+                        and verification.get("order_amount_cents") == previous_payment.amount_cents
+                    )
+                    provider_event.processing_status = "ignored" if same_paid_fact else "received"
+                    provider_event.processed_at = now if same_paid_fact else None
+                    provider_event.normalized_data = {
+                        **normalized,
+                        "reason": "paid_order_already_recorded" if same_paid_fact else "settled_payment_requires_reconciliation",
+                    }
+                    return {"accepted": True, "outcome": "payment_preserved" if same_paid_fact else "recorded_payment_review_required"}
+            if event_name == "subscription_charge_success" and str(upstream_status).lower() not in {"active"}:
+                # A paid callback is not authorization to resume a paused or
+                # canceled subscription. Resolve this fact through reconciliation.
+                provider_event.processing_status = "received"
+                provider_event.processed_at = None
+                provider_event.normalized_data = {**normalized, "reason": "paid_subscription_state_requires_reconciliation"}
+                return {"accepted": True, "outcome": "recorded_subscription_review_required"}
             subscription.provider_status = str(upstream_status)[:32] if upstream_status else None
             subscription.last_verified_at = now
             if event_name in {"subscription_created", "subscription_resumed"}:
@@ -2447,7 +2681,13 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 subscription.canceled_at = now
                 subscription.benefit_pause_active = False
                 subscription.benefit_pause_until = None
-                db.execute(text("UPDATE commercial_subscription_operations SET status='superseded', updated_at=now() WHERE subscription_id=:sid AND status IN ('queued','retry')"), {"sid": subscription.id})
+                db.query(CommercialSubscriptionOperation).filter(
+                    CommercialSubscriptionOperation.subscription_id == subscription.id,
+                    CommercialSubscriptionOperation.status.in_(("queued", "retry")),
+                ).update({
+                    CommercialSubscriptionOperation.status: "superseded",
+                    CommercialSubscriptionOperation.updated_at: now,
+                }, synchronize_session=False)
             elif event_name == "subscription_charge_failed":
                 subscription.status = "past_due"
                 # Keep one auditable payment attempt per provider order, even when
@@ -2485,8 +2725,8 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                         overdue_entitlement.status = "payment_pending"
             elif event_name == "subscription_charge_success":
                 amount_cents = verification.get("order_amount_cents")
-                if not isinstance(amount_cents, int) or amount_cents <= 0 or not order_id:
-                    raise HTTPException(503, "Cobrança confirmada sem valor válido")
+                if type(amount_cents) is not int or amount_cents != subscription.monthly_price_cents or not order_id:
+                    raise HTTPException(503, "Cobrança confirmada com valor divergente da política vinculada")
                 next_charge_raw = verification.get("next_charge_at")
                 try:
                     next_charge = datetime.fromisoformat(str(next_charge_raw)) if next_charge_raw else None
@@ -2494,7 +2734,8 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     next_charge = None
                 if next_charge is not None and next_charge.tzinfo is None:
                     next_charge = next_charge.replace(tzinfo=timezone.utc)
-                next_charge = next_charge or (now + timedelta(days=31))
+                if next_charge is None or next_charge <= now:
+                    raise HTTPException(503, "Cobrança confirmada sem período futuro verificável")
                 if str(upstream_status).lower() in {"cancelled", "canceled"}:
                     subscription.status = "canceled"
                     subscription.canceled_at = subscription.canceled_at or now
@@ -2766,6 +3007,10 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
         email_secret = None
         outcome = "accepted"
         with session_factory() as db, db.begin():
+            # Serialize a Student identity even before its first affiliation exists.
+            # A revocation delivered first must remain effective against stale opt-ins.
+            if db.bind is not None and db.bind.dialect.name == "postgresql":
+                db.execute(select(func.pg_advisory_xact_lock(func.hashtext("conecta-student:" + issuer + ":" + subject))))
             stored = db.scalar(select(ProviderEvent).where(
                 ProviderEvent.provider == "vivaion_student",
                 ProviderEvent.provider_event_id == event_id,
@@ -2781,8 +3026,12 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 stored = ProviderEvent(
                     id=uuid.uuid4(), provider="vivaion_student", provider_event_id=event_id,
                     payload_sha256=digest,
-                    normalized_data={"event_type": event_type, "issuer": issuer, "subject": subject,
-                                 "cpf_fingerprint_present": bool(event.get("cpf_fingerprint"))},
+                    normalized_data={
+                        "event_type": event_type, "issuer": issuer, "subject": subject,
+                        "source_changed_at": source_changed_at.isoformat(),
+                        "cpf_fingerprint_present": bool(event.get("cpf_fingerprint")),
+                        **({"consent_version": event["consent_version"]} if event_type == "student.conecta.opted_in" else {}),
+                    },
                     processing_status="received",
                 )
                 db.add(stored)
@@ -2792,6 +3041,30 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 ExternalIdentity.issuer == issuer,
                 ExternalIdentity.subject == subject,
             ).with_for_update())
+            if event_type == "student.conecta.opted_in" and identity is None:
+                revocation_filter = (
+                    ProviderEvent.provider == "vivaion_student",
+                    ProviderEvent.processing_status == "processed",
+                    ProviderEvent.normalized_data["issuer"].as_string() == issuer,
+                    ProviderEvent.normalized_data["subject"].as_string() == subject,
+                    ProviderEvent.normalized_data["event_type"].as_string() == "student.conecta.revoked",
+                )
+                latest_revocation = db.scalar(select(func.max(
+                    ProviderEvent.normalized_data["source_changed_at"].as_string()
+                )).where(*revocation_filter))
+                unknown_revocation = db.scalar(select(ProviderEvent.id).where(
+                    *revocation_filter,
+                    ProviderEvent.normalized_data["source_changed_at"].as_string().is_(None),
+                ).limit(1))
+                revoked_at = datetime.fromisoformat(latest_revocation) if latest_revocation else None
+                if unknown_revocation is not None or (revoked_at is not None and source_changed_at <= revoked_at):
+                    stored.processing_status = "ignored"
+                    stored.normalized_data = {
+                        **stored.normalized_data,
+                        "reason": "prior_revocation_requires_review" if unknown_revocation is not None else "opt_in_superseded_by_revocation",
+                    }
+                    stored.processed_at = datetime.now(timezone.utc)
+                    return {"accepted": True, "outcome": "ignored_revoked_student_opt_in"}
             if event_type == "student.conecta.revoked":
                 if identity is not None:
                     affiliation = db.get(StudentAffiliation, identity.account_id)
@@ -2822,6 +3095,10 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                                 product_type=benefit.product_type,
                                 access_released_at=benefit.access_released_at,
                                 changed_at=source_changed_at, active=False,
+                            )
+                            revoke_access_badges(
+                                db, account_id=identity.account_id, product_reference=benefit.product_type,
+                                source_reference=benefit.source_reference, event_reference=reversal_id,
                             )
                         refresh_student_benefit_entitlement(db, identity.account_id)
                         db.query(CommercialEntitlement).filter(
@@ -2891,6 +3168,11 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     previous_change = completion.source_changed_at if completion is not None else None
                     if previous_change is not None and previous_change.tzinfo is None:
                         previous_change = previous_change.replace(tzinfo=timezone.utc)
+                    if previous_change is not None and source_changed_at < previous_change:
+                        stored.processing_status = "ignored"
+                        stored.normalized_data = {**stored.normalized_data, "reason": "stale_completion_event"}
+                        stored.processed_at = datetime.now(timezone.utc)
+                        return {"accepted": True, "outcome": "ignored_stale_completion_event"}
                     if completion is None:
                         db.add(StudentCourseCompletion(
                             id=uuid.uuid4(), account_id=account.id, provider="vivaion_student",
@@ -2946,10 +3228,10 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 if account is None and identity is None:
                     email_account = db.scalar(select(Account).where(Account.email_normalized == email).with_for_update())
                     if email_account is not None:
-                        if incoming_cpf_fingerprint and email_account.cpf_fingerprint is None:
-                            email_account.cpf_fingerprint = incoming_cpf_fingerprint
-                            account = email_account
-                        elif incoming_cpf_fingerprint and hmac.compare_digest(email_account.cpf_fingerprint or "", incoming_cpf_fingerprint):
+                        # An email match does not prove ownership of an existing
+                        # Conecta account. Its owner must establish the fingerprint
+                        # through the authenticated linking flow first.
+                        if incoming_cpf_fingerprint and hmac.compare_digest(email_account.cpf_fingerprint or "", incoming_cpf_fingerprint):
                             account = email_account
                         else:
                             stored.processing_status = "ignored"
@@ -3008,7 +3290,9 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                         previous_change = affiliation.source_changed_at
                         if previous_change.tzinfo is None:
                             previous_change = previous_change.replace(tzinfo=timezone.utc)
-                        if source_changed_at >= previous_change:
+                        # Revocation wins a timestamp tie; only a later consent
+                        # may reactivate an existing affiliation.
+                        if source_changed_at > previous_change:
                             affiliation.status = "active"
                             affiliation.last_event_id = event_id
                             affiliation.source_changed_at = source_changed_at
@@ -4406,7 +4690,9 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     "requirements_snapshot": version.requirements_snapshot or {},
                     "submitted_at": version.submitted_at.isoformat() if version.submitted_at else None,
                     "public_profile": {key: content.get(key) for key in (
-                        "display_name", "headline", "city", "state", "about",
+                        "display_name", "headline", "city", "state", "about", "education", "experience",
+                        "modes", "audiences", "topics", "accepting",
+                        "public_contact_whatsapp", "public_contact_consent", "public_photo_consent",
                         "registry_name", "registry_number", "registry_state", "specialty_registration",
                     ) if key in content},
                     "documents": {
@@ -4428,8 +4714,13 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             require_admin_actor(db, request, identity)
             eligible = ProfessionalProfile.professional_status.in_(["approved", "suspended"])
             total = db.scalar(select(func.count()).select_from(ProfessionalProfile).where(eligible)) or 0
+            commercially_eligible = select(CommercialEntitlement.id).where(
+                CommercialEntitlement.professional_id == ProfessionalProfile.id,
+                commercial_entitlement_accessible(datetime.now(timezone.utc)),
+            ).exists()
             rows = db.execute(
-                select(ProfessionalProfile, Account.email_normalized, ProfileVersion.content)
+                select(ProfessionalProfile, Account.email_normalized, ProfileVersion.content,
+                       Account.status, ProfileVersion.status, commercially_eligible)
                 .join(Account, Account.id == ProfessionalProfile.account_id)
                 .outerjoin(ProfileVersion, and_(
                     ProfileVersion.id == ProfessionalProfile.approved_version_id,
@@ -4448,8 +4739,13 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 "email_masked": (email[:1] + "***@" + email.split("@", 1)[1]) if "@" in email else "***",
                 "professional_status": profile.professional_status,
                 "suspended": bool(profile.suspended),
+                "commercial_eligible": bool(commercial_ok),
+                "publicly_visible": bool(
+                    profile.professional_status == "approved" and not profile.suspended
+                    and account_status == "active" and version_status == "approved" and commercial_ok
+                ),
                 "updated_at": profile.updated_at.isoformat() if profile.updated_at else None,
-            } for profile, email, content in rows], "page": page, "page_size": page_size, "total": total, "pages": max(1, (total + page_size - 1) // page_size)}
+            } for profile, email, content, account_status, version_status, commercial_ok in rows], "page": page, "page_size": page_size, "total": total, "pages": max(1, (total + page_size - 1) // page_size)}
 
     @app.post("/api/v1/admin/professionals/suspension")
     def set_professional_suspension(data: ProfessionalSuspensionInput, request: Request):
@@ -4627,7 +4923,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     award_points_for_event(db, account_id=review.reviewer_account_id, event_key="review.submitted", source_reference=str(review.id), at=datetime.now(timezone.utc))
                     evaluate_badges_for_event(db, account_id=review.reviewer_account_id, event_key="review.submitted", source_reference=str(review.id), at=datetime.now(timezone.utc))
                     award_points_for_event(db, account_id=target.account_id, event_key="review.received", source_reference=str(review.id), multiplier=review.stars, context={"professional_id": str(target.id), "stars": review.stars}, at=datetime.now(timezone.utc))
-                    evaluate_badges_for_event(db, account_id=target.account_id, event_key="review.received", source_reference=str(review.id), context={"professional_id": str(target.id), "stars": review.stars}, at=datetime.now(timezone.utc))
+                    evaluate_badges_for_event(db, account_id=target.account_id, event_key="review.received", source_reference=str(review.id), at=datetime.now(timezone.utc))
                 except LookupError:
                     raise HTTPException(409, "Publique regras de pontos para avaliações antes de aprovar") from None
                 except ValueError:
@@ -4678,6 +4974,8 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 "CONECTA_DOCUMENT_STORAGE", "/var/lib/vivaion-conecta/private-documents"
             ))
             try:
+                if root.is_symlink():
+                    raise OSError("unsafe storage root")
                 resolved_root = root.resolve(strict=True)
                 candidate = resolved_root / document.object_key
                 if candidate.is_symlink():
@@ -4687,17 +4985,31 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 raise HTTPException(404, "Documento não encontrado") from None
             if path != candidate or path.parent != resolved_root or not path.is_file():
                 raise HTTPException(404, "Documento não encontrado")
+            try:
+                if path.stat().st_size != document.size_bytes or not 0 < document.size_bytes <= MAX_DOCUMENT_BYTES:
+                    raise HTTPException(409, "O arquivo não corresponde ao documento verificado")
+                with path.open("rb") as source:
+                    verified_bytes = source.read(MAX_DOCUMENT_BYTES + 1)
+            except OSError:
+                raise HTTPException(404, "Documento não encontrado") from None
+            if len(verified_bytes) != document.size_bytes or hashlib.sha256(verified_bytes).hexdigest() != document.sha256:
+                raise HTTPException(409, "O arquivo não corresponde ao documento verificado")
             db.add(AuditEvent(
                 id=uuid.uuid4(), actor_account_id=reviewer_id,
                 action="professional.document_downloaded", target_type="professional_document",
                 target_id=str(document.id), details={"dashboard_actor_id": dashboard_actor_id},
             ))
             media_type = document.media_type
-        return FileResponse(path, media_type=media_type, filename=f"documento-{parsed_document_id}.bin")
+        # Send the verified bytes, not a path that could change after the hash check.
+        return Response(verified_bytes, media_type=media_type, headers={
+            "Content-Disposition": f'attachment; filename="documento-{parsed_document_id}.bin"',
+            "Cache-Control": "no-store",
+        })
 
     @app.post("/api/v1/admin/documents/{document_id}/rescan")
     def rescan_review_document(document_id: str, request: Request):
-        identity = verify_dashboard_admin_request(request, "conecta:reviews:write")
+        permission = "conecta:reviews:write"
+        identity = verify_dashboard_admin_request(request, permission)
         raw_session = request.cookies.get("conecta_session", "")
         try:
             parsed_document_id = uuid.UUID(document_id)
@@ -4710,7 +5022,9 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 result = get_session(db, raw_session) if raw_session else None
                 if result is None:
                     raise HTTPException(401, "Autenticação necessária")
-                _session_row, reviewer = result
+                session_row, reviewer = result
+                if not check_csrf(session_row, request.cookies.get("conecta_csrf", ""), request.headers.get("x-csrf-token", "")):
+                    raise HTTPException(403, "Token CSRF inválido")
                 membership = db.scalar(select(StaffMembership).where(
                     StaffMembership.account_id == reviewer.id, StaffMembership.active.is_(True)
                 ))
@@ -4718,7 +5032,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     raise HTTPException(403, "Acesso de avaliador necessário")
                 reviewer_id = reviewer.id
             else:
-                dashboard_actor_id = identity[0]
+                dashboard_actor_id = record_dashboard_admin_request(db, identity, permission)
 
             document = db.scalar(select(ProfessionalDocument).where(
                 ProfessionalDocument.id == parsed_document_id
@@ -4769,6 +5083,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 action="professional.document_rescanned", target_type="professional_document",
                 target_id=str(document.id), details={
                     "dashboard_actor_id": dashboard_actor_id,
+                    "dashboard_request_id": identity[1] if identity else None,
                     "result": scan_status,
                     "outcome": outcome,
                     "integrity_verified": outcome != "integrity_mismatch",

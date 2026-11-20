@@ -1,5 +1,7 @@
 # Conclusões acadêmicas anteriores ao Conecta
 
+> Registro de uma etapa anterior. As referências a releases, contadores e HML abaixo não foram revalidadas em 20/11/2026. Para continuar, use [o roteiro atual](../HOMOLOGACAO_E_MIGRACAO_CONECTA.md) e o relatório do workspace.
+
 ## Regra de negócio
 
 Conclusões válidas no Student continuam contando mesmo quando ocorreram antes da criação da conta Conecta ou antes da existência do Conecta. A conclusão acadêmica é independente da data do vínculo com o Conecta.
