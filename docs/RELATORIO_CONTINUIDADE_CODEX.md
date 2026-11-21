@@ -371,3 +371,14 @@ O mapa de identidade não foi configurado: os UUIDs de operadores e as contas Co
 ### Confirmação adicional — BFF HML ativo
 
 Leitura somente do manifesto e artefato ativos mostrou que o BFF HML está na release 6db41d, source commit 6db41d18e366d7fe8bdb25e5f6f42c7bf2f7583e. O bundle ativo não contém o cabeçalho nem a linha HMAC reviewer_conecta_account. Portanto, publicar agora o receptor da branch Conecta 6b6e7fe sem atualizar também o BFF e configurar associações verificadas quebraria as duas decisões administrativas, que passariam a falhar fechadas. A correção BFF 5f287d9da continua apenas no checkout isolado; não foi publicada nem configurada. Essa dependência bloqueia o deploy combinado no HML até haver os UUIDs verificados dos operadores e teste integrado.
+
+### Dashboard financeiro e assinatura de consultas — 21/11/2026
+
+Em continuidade ao trabalho da área financeira, foi implementado no mesmo checkout isolado do Dashboard:
+- Commit 5ebcd1e48 — feat(dashboard): expose audited Conecta billing ledger.
+- O BFF agora encaminha o endpoint paginado de eventos do saldo pago.
+- Consultas GET são assinadas com path + query string exatamente como encaminhadas. Antes, o BFF assinava só o path, o que invalidava HMAC em consultas paginadas/filtradas.
+- A aba Assinaturas agora apresenta, em leitura, assinaturas, pagamentos do ledger, checkouts pendentes/em revisão, saldo pago FIFO, histórico append-only, operações e eventos Appmax não vinculados. Há paginação para assinaturas, pagamentos e eventos do saldo.
+- A interface deixa claro que o prazo de proteção local não é a próxima cobrança Appmax e que operações financeiras exigem conciliação humana/MFA. Não foram adicionados controles para reembolso, resolução ou retomada.
+- Validação após as mudanças: cinco testes unitários do BFF passaram; TypeScript do backend e frontend passou; build Vite passou (avisos existentes de chunks/dynamic imports grandes); diff check passou. O branch Dashboard terminou limpo.
+- Ainda não houve deploy. O BFF HML ativo continua na release 6db41d sem essa correção. Configuração de identidade verificada dos operadores é necessária antes de ativar decisões humanas no receptor novo.
