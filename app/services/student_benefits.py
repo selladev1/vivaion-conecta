@@ -293,3 +293,70 @@ def apply_student_product_event(session: Session, *, account_id: uuid.UUID,
     session.flush()
     refresh_student_benefit_entitlement(session, account_id, now=recorded_at)
     return "benefit_updated"
+
+
+def revoke_student_products_on_consent_withdrawal(
+    session: Session, *, account_id: uuid.UUID, event_id: str,
+    revoked_at: datetime,
+) -> list[tuple[str, str, str]]:
+    """Deactivate every Student grant even if affiliation is already revoked.
+
+    Only call from a validated, signed consent-withdrawal event. This is not an
+    ordinary product refund: source timestamps may predate a later product
+    amendment, but withdrawal must block future free access until a new valid
+    purchase/renewal event is received after a new consent.
+    """
+    revoked_at = _utc(revoked_at)
+    recorded_at = datetime.now(timezone.utc)
+    rows = session.scalars(select(StudentProductBenefit).where(
+        StudentProductBenefit.account_id == account_id,
+        StudentProductBenefit.provider == "vivaion_student",
+        StudentProductBenefit.status == "active",
+    ).order_by(
+        StudentProductBenefit.access_released_at,
+        StudentProductBenefit.benefit_months.desc(),
+        StudentProductBenefit.source_reference,
+    ).with_for_update()).all()
+    if not rows:
+        return []
+    prior_segments = {row["source_reference"]: row for row in _student_benefit_segments(session, account_id)}
+    reversed_products: list[tuple[str, str, str]] = []
+    for row in rows:
+        event_reference = "student-revoke:" + uuid.uuid5(
+            uuid.NAMESPACE_URL, f"{event_id}:{row.source_reference}"
+        ).hex
+        # The provider ledger's unique event reference is a second dedupe layer.
+        prior_ledger = session.scalar(select(StudentBenefitLedgerEntry.id).where(
+            StudentBenefitLedgerEntry.provider_event_id == event_reference
+        ).limit(1))
+        if prior_ledger is not None:
+            continue
+        previous = prior_segments.get(row.source_reference)
+        previous_seconds = previous["effective_seconds"] if previous else 0
+        used = min(previous_seconds, max(0, int(
+            (recorded_at - previous["start"]).total_seconds()
+        ))) if previous else 0
+        previous_fraction = Decimal(str(row.benefit_fraction))
+        changed_at = max(revoked_at, _utc(row.source_changed_at))
+        row.status = "revoked"
+        row.source_changed_at = changed_at
+        row.last_event_id = event_reference
+        session.add(StudentBenefitLedgerEntry(
+            id=uuid.uuid4(), account_id=account_id,
+            source_reference=row.source_reference, provider_event_id=event_reference,
+            action="revocation", source_changed_at=changed_at,
+            recorded_at=recorded_at, product_type=row.product_type,
+            benefit_months=row.benefit_months, rule_version=row.rule_version,
+            previous_fraction=previous_fraction, new_fraction=Decimal("0"),
+            consumed_seconds=used,
+            duration_delta_seconds=used - previous_seconds,
+            effective_duration_seconds=used,
+            details={
+                "status": "revoked", "cause": "student_consent_withdrawn",
+                "revoked_at": revoked_at.isoformat(),
+                "access_released_at": _utc(row.access_released_at).isoformat(),
+            },
+        ))
+        reversed_products.append((row.product_type, row.source_reference, event_reference))
+    session.flush()
+    return reversed_products

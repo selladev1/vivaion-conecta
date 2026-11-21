@@ -25,11 +25,14 @@ ADMIN_TEST_KEY = "synthetic-admin-integrity-test-key-not-a-credential"
 WRITE_HEADERS = {"Origin": ORIGIN, "X-Conecta-Request": "product"}
 
 
-def admin_headers(method, path, body=b"", permission="conecta:reviews:read", request_id=None):
+def admin_headers(method, path, body=b"", permission="conecta:reviews:read", request_id=None,
+                  reviewer_conecta_account=None, actor_id=None):
     request_id = request_id or str(uuid.uuid4())
-    actor = str(uuid.UUID(int=101))
+    actor = actor_id or str(uuid.UUID(int=101))
     timestamp = str(int(time.time()))
     canonical = "\n".join((timestamp, request_id, method, path, hashlib.sha256(body).hexdigest(), actor, permission))
+    if path == "/api/v1/admin/reviews/decision" and reviewer_conecta_account is not None:
+        canonical += "\nreviewer_conecta_account=" + reviewer_conecta_account
     return {
         "Content-Type": "application/json",
         "X-Conecta-Dashboard-Timestamp": timestamp,
@@ -37,6 +40,8 @@ def admin_headers(method, path, body=b"", permission="conecta:reviews:read", req
         "X-Conecta-Dashboard-Actor": actor,
         "X-Conecta-Dashboard-Permission": permission,
         "X-Conecta-Dashboard-Signature": hmac.new(ADMIN_TEST_KEY.encode(), canonical.encode(), hashlib.sha256).hexdigest(),
+        **({"X-Conecta-Dashboard-Reviewer-Conecta-Account": reviewer_conecta_account}
+           if reviewer_conecta_account is not None else {}),
     }
 
 
@@ -286,3 +291,89 @@ def test_paid_balance_ledger_events_require_signed_subscription_read_permission(
     assert payload["items"][0]["remaining_seconds"] == 20 * 86400
     assert "cpf" not in str(payload).lower()
     assert "email" not in str(payload).lower()
+
+
+def test_signed_dashboard_cannot_approve_own_professional_account_and_requires_verified_mapping(api):
+    engine, client, root = api
+    owner, professional_id, version_id, _document_id, _ = seed_professional(engine, root, scan_status="clean")
+    path = "/api/v1/admin/reviews/decision"
+    body = json.dumps({"professional_id": str(professional_id), "version_id": str(version_id),
+                       "decision": "approved", "reason": "Verificação documental humana sintética"},
+                      separators=(",", ":")).encode()
+    base = dict(permission="conecta:reviews:write", actor_id=str(owner))
+    missing_attestation = client.post(path, content=body, headers=admin_headers("POST", path, body, **base))
+    assert missing_attestation.status_code == 403
+    signed_self = client.post(path, content=body, headers=admin_headers(
+        "POST", path, body, reviewer_conecta_account=str(owner), **base))
+    assert signed_self.status_code == 403
+    # Even a BFF attestation of 'unlinked' cannot mask identical actor and owner IDs.
+    same_actor = client.post(path, content=body, headers=admin_headers(
+        "POST", path, body, reviewer_conecta_account="unlinked", **base))
+    assert same_actor.status_code == 403
+    with Session(engine) as db:
+        assert db.get(ProfileVersion, version_id).status == "pending_review"
+        assert db.get(ProfessionalProfile, professional_id).approved_version_id is None
+    different_actor = client.post(path, content=body, headers=admin_headers(
+        "POST", path, body, reviewer_conecta_account="unlinked", permission="conecta:reviews:write"))
+    assert different_actor.status_code == 200
+    with Session(engine) as db:
+        assert db.get(ProfileVersion, version_id).status == "approved"
+        assert db.get(ProfessionalProfile, professional_id).approved_version_id == version_id
+
+
+def test_admin_professional_filters_are_server_side_and_pagination_matches_total(api):
+    engine, client, root = api
+    first = seed_professional(engine, root, scan_status="clean", published=True, eligible=True)
+    second = seed_professional(engine, root, scan_status="clean", published=True, eligible=False)
+    third = seed_professional(engine, root, scan_status="clean", published=True, eligible=True)
+    with Session(engine) as db, db.begin():
+        db.get(ProfessionalProfile, second[1]).profession_code = "psi"
+        suspended = db.get(ProfessionalProfile, third[1])
+        suspended.professional_status = "suspended"
+        suspended.suspended = True
+    base = "/api/v1/admin/professionals"
+
+    def get(query):
+        path = base + query
+        return client.get(path, headers=admin_headers("GET", path, permission="conecta:reviews:read"))
+
+    published = get("?publication=visible&page=1&page_size=1")
+    assert published.status_code == 200, published.text
+    assert published.json()["total"] == 1
+    assert len(published.json()["items"]) == 1
+    assert published.json()["items"][0]["professional_id"] == str(first[1])
+    assert published.json()["items"][0]["publicly_visible"] is True
+
+    hidden = get("?publication=hidden&page=1&page_size=1")
+    assert hidden.status_code == 200
+    assert hidden.json()["total"] == 2 and hidden.json()["pages"] == 2
+    assert len(hidden.json()["items"]) == 1
+
+    restricted = get("?profession=psi&status=approved&publication=hidden")
+    assert restricted.status_code == 200
+    assert restricted.json()["total"] == 1
+    assert restricted.json()["items"][0]["professional_id"] == str(second[1])
+    assert restricted.json()["items"][0]["publicly_visible"] is False
+
+    for query in ("?page_size=0", "?page_size=101", "?publication=unexpected",
+                  "?profession=not_a_profession", "?status=pending"):
+        assert get(query).status_code == 422
+
+
+def test_admin_review_queue_filters_pending_versions_without_sending_private_identity(api):
+    engine, client, root = api
+    first = seed_professional(engine, root, scan_status="clean", published=False)
+    second = seed_professional(engine, root, scan_status="clean", published=False)
+    with Session(engine) as db, db.begin():
+        db.get(ProfessionalProfile, second[1]).profession_code = "psi"
+    base = "/api/v1/admin/reviews"
+    path = base + "?profession=psi&page=1&page_size=1"
+    response = client.get(path, headers=admin_headers("GET", path, permission="conecta:reviews:read"))
+    assert response.status_code == 200, response.text
+    assert response.json()["total"] == 1
+    assert response.json()["items"][0]["professional_id"] == str(second[1])
+    assert "cpf" not in str(response.json()).lower()
+    bad_path = base + "?profession=invalid&page_size=200"
+    assert client.get(bad_path, headers=admin_headers(
+        "GET", bad_path, permission="conecta:reviews:read",
+    )).status_code == 422

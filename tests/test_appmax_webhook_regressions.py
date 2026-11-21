@@ -219,3 +219,41 @@ def test_unexpected_provider_resume_while_credit_protected_queues_repause_withou
         event = db.scalar(select(ProviderEvent).where(ProviderEvent.provider == "appmax"))
         assert event.processing_status == "received"
         assert event.normalized_data["reason"] == "unexpected_provider_resume_during_protection"
+
+
+def test_ambiguous_overlapping_paid_orders_are_saved_for_review_not_applied(billing_api):
+    from app.db.models import ProviderEvent, PaidCycleCredit
+    from app.services.paid_balance import capture_paid_cycle_credit
+    engine, client, sub_id, now, verified = billing_api
+    seed_payment(engine, sub_id, now)
+    with Session(engine) as db, db.begin():
+        sub = db.get(CommercialSubscription, sub_id)
+        sub.status = "paused"
+        sub.benefit_pause_active = True
+        original = capture_paid_cycle_credit(db, sub, now+timedelta(days=40), now=now)
+        assert original is not None
+        duplicate_payment = CommercialPayment(
+            subscription_id=sub_id, provider="appmax", provider_order_id="987655",
+            amount_cents=990, refunded_amount_cents=0, status="paid", currency="BRL",
+            paid_at=now, settled_at=now,
+            period_starts_at=now-timedelta(days=10), period_ends_at=now+timedelta(days=20),
+        )
+        db.add(duplicate_payment)
+        db.flush()
+        db.add(PaidCycleCredit(
+            subscription_id=sub_id, payment_id=duplicate_payment.id,
+            source_period_starts_at=duplicate_payment.period_starts_at,
+            source_period_ends_at=duplicate_payment.period_ends_at,
+            captured_at=now, original_seconds=20*86400, remaining_seconds=20*86400,
+            consumed_seconds=0, release_at=now+timedelta(days=40), state="held",
+        ))
+    verified.update({"subscription_status":"active","next_charge_at":(now+timedelta(days=60)).isoformat()})
+    response = callback(client)
+    assert response.status_code == 202, response.text
+    assert response.json()["outcome"] == "paid_balance_requires_financial_review"
+    with Session(engine) as db:
+        event = db.scalar(select(ProviderEvent).where(ProviderEvent.provider=="appmax"))
+        assert event.processing_status == "received"
+        assert event.normalized_data["reason"] == "paid_credit_sources_require_review"
+        assert db.get(CommercialSubscription, sub_id).status == "paused"
+        assert db.query(CommercialPayment).count() == 2

@@ -288,3 +288,111 @@ def test_lost_provider_response_requires_human_reconciliation_not_repeated_pause
     with factory() as db:
         assert db.get(CommercialSubscriptionOperation, operation_id).last_error_code == "provider_pause_ownership_ambiguous"
         assert db.query(PaidCycleCredit).count() == 0
+
+
+def seed_second_credit(db, sub_id, *, overlap=False, state="held", released_at=NOW + timedelta(days=30)):
+    """Two verified synthetic payment records; no remote gateway is consulted."""
+    start = NOW - timedelta(days=10) if overlap else NOW + timedelta(days=20)
+    end = start + timedelta(days=30)
+    payment = CommercialPayment(
+        id=uuid.uuid4(), subscription_id=sub_id, provider="appmax",
+        provider_order_id="synthetic-future-cycle-2", amount_cents=990,
+        refunded_amount_cents=0, currency="BRL", status="paid",
+        paid_at=NOW, settled_at=NOW, period_starts_at=start, period_ends_at=end,
+    )
+    db.add(payment)
+    db.flush()
+    credit = PaidCycleCredit(
+        id=uuid.uuid4(), subscription_id=sub_id, payment_id=payment.id,
+        source_period_starts_at=start, source_period_ends_at=end,
+        captured_at=NOW + timedelta(seconds=1), original_seconds=30 * 86400,
+        remaining_seconds=30 * 86400, consumed_seconds=0,
+        release_at=released_at, state=state,
+    )
+    db.add(credit)
+    db.flush()
+    db.add(PaidCycleCreditEvent(
+        id=uuid.uuid4(), credit_id=credit.id,
+        event_key=f"synthetic-second-credit:{credit.id}", action="captured",
+        occurred_at=NOW, previous_seconds=0, remaining_seconds=30 * 86400,
+        old_release_at=None, new_release_at=released_at, reason="provider_pause_verified",
+    ))
+    return credit.id, payment.id
+
+
+def test_two_distinct_paid_cycles_are_consumed_serially_without_lost_days(paid_cycle):
+    factory, sub_id = paid_cycle
+    first_id = capture(factory, sub_id)
+    with factory() as db:
+        second_id, _ = seed_second_credit(db, sub_id)
+        sub = db.get(CommercialSubscription, sub_id)
+        protected_end = reconcile_paid_credits(db, sub, NOW + timedelta(days=30), now=NOW)
+        assert protected_end == NOW + timedelta(days=80)
+        assert utc(db.get(PaidCycleCredit, first_id).release_at) == NOW + timedelta(days=30)
+        assert utc(db.get(PaidCycleCredit, second_id).release_at) == NOW + timedelta(days=50)
+        assert reconcile_paid_credits(db, sub, NOW + timedelta(days=30), now=NOW) == protected_end
+        db.commit()
+
+
+def test_successive_paid_cycles_pause_resume_and_new_free_period_preserve_remaining_only(paid_cycle):
+    factory, sub_id = paid_cycle
+    capture(factory, sub_id)
+    with factory() as db:
+        second_id, _ = seed_second_credit(db, sub_id)
+        sub = db.get(CommercialSubscription, sub_id)
+        assert reconcile_paid_credits(db, sub, NOW + timedelta(days=30), now=NOW) == NOW + timedelta(days=80)
+        # After 25 days of paid service, the first 20 are spent and the second
+        # has only consumed 5 of its 30: freeze the remaining 25 for a new grant.
+        assert reconcile_paid_credits(db, sub, None, now=NOW + timedelta(days=30)) == NOW + timedelta(days=80)
+        assert reconcile_paid_credits(db, sub, NOW + timedelta(days=100), now=NOW + timedelta(days=55)) == NOW + timedelta(days=125)
+        second = db.get(PaidCycleCredit, second_id)
+        assert second.consumed_seconds == 5 * 86400
+        assert second.remaining_seconds == 25 * 86400
+        assert utc(second.release_at) == NOW + timedelta(days=100)
+        assert reconcile_paid_credits(db, sub, None, now=NOW + timedelta(days=60)) == NOW + timedelta(days=85)
+        db.commit()
+
+
+def test_partial_refund_second_cycle_does_not_reduce_first_cycle(paid_cycle):
+    factory, sub_id = paid_cycle
+    first_id = capture(factory, sub_id)
+    with factory() as db:
+        second_id, payment_id = seed_second_credit(db, sub_id)
+        sub = db.get(CommercialSubscription, sub_id)
+        assert reconcile_paid_credits(db, sub, NOW + timedelta(days=30), now=NOW) == NOW + timedelta(days=80)
+        payment = db.get(CommercialPayment, payment_id)
+        payment.status = "partially_refunded"
+        payment.refunded_amount_cents = 495
+        assert reconcile_paid_credits(db, sub, NOW + timedelta(days=30), now=NOW + timedelta(days=5)) == NOW + timedelta(days=65)
+        assert db.get(PaidCycleCredit, first_id).remaining_seconds == 20 * 86400
+        assert db.get(PaidCycleCredit, second_id).remaining_seconds == 15 * 86400
+        db.commit()
+
+
+def test_overlapping_paid_order_periods_are_not_counted_twice(paid_cycle):
+    factory, sub_id = paid_cycle
+    first_id = capture(factory, sub_id)
+    with factory() as db:
+        second_id, _ = seed_second_credit(db, sub_id, overlap=True)
+        sub = db.get(CommercialSubscription, sub_id)
+        events_before = db.query(PaidCycleCreditEvent).count()
+        with pytest.raises(PaidBalanceReviewRequired, match="(?i)overlap|sobrepos|conflit|same period"):
+            reconcile_paid_credits(db, sub, NOW + timedelta(days=30), now=NOW)
+        assert db.get(PaidCycleCredit, first_id).remaining_seconds == 20 * 86400
+        assert db.get(PaidCycleCredit, second_id).remaining_seconds == 30 * 86400
+        assert db.query(PaidCycleCreditEvent).count() == events_before
+
+
+def test_ambiguous_paid_credit_sources_quarantine_sync_without_losing_student_event(paid_cycle):
+    factory, sub_id = paid_cycle
+    capture(factory, sub_id)
+    with factory() as db:
+        seed_second_credit(db, sub_id, overlap=True)
+        account_id = db.get(CommercialSubscription, sub_id).account_id
+        assert queue_benefit_subscription_sync(db, account_id, NOW + timedelta(days=30), now=NOW) == 0
+        operations = db.scalars(select(CommercialSubscriptionOperation)).all()
+        assert len(operations) == 1
+        assert operations[0].status == "review"
+        assert operations[0].last_error_code == "paid_credit_sources_require_review"
+        assert queue_benefit_subscription_sync(db, account_id, NOW + timedelta(days=30), now=NOW) == 0
+        assert db.query(CommercialSubscriptionOperation).count() == 1

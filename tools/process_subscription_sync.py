@@ -184,7 +184,10 @@ def process_one(session_factory, operation_id) -> str:
             ).with_for_update())
             if operation is not None and operation.status == "processing":
                 operation.status = "review"
-                operation.last_error_code = "provider_pause_ownership_ambiguous"
+                operation.last_error_code = (
+                    "provider_activation_ambiguous" if action == "activate"
+                    else "provider_pause_ownership_ambiguous"
+                )
                 operation.updated_at = datetime.now(timezone.utc)
                 db.commit()
         return "review"

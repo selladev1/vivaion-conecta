@@ -18,10 +18,12 @@ ORIGIN = "http://testserver"
 SECRET = "unit-test-dashboard-hmac-secret-32-bytes-minimum"
 
 
-def sign(method, path, body, permission, actor, request_id):
+def sign(method, path, body, permission, actor, request_id, *, reviewer_conecta_account=None):
     timestamp = str(int(time.time()))
     digest = hashlib.sha256(body).hexdigest()
     canonical = "\n".join((timestamp, request_id, method, path, digest, actor, permission))
+    if path in {"/api/v1/admin/reviews/decision", "/api/v1/admin/service-reviews/decision"} and reviewer_conecta_account is not None:
+        canonical += "\nreviewer_conecta_account=" + reviewer_conecta_account
     signature = hmac.new(SECRET.encode(), canonical.encode(), hashlib.sha256).hexdigest()
     return {
         "Content-Type": "application/json",
@@ -30,6 +32,8 @@ def sign(method, path, body, permission, actor, request_id):
         "X-Conecta-Dashboard-Actor": actor,
         "X-Conecta-Dashboard-Permission": permission,
         "X-Conecta-Dashboard-Signature": signature,
+        **({"X-Conecta-Dashboard-Reviewer-Conecta-Account": reviewer_conecta_account}
+           if reviewer_conecta_account is not None else {}),
     }
 
 

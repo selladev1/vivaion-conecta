@@ -150,3 +150,15 @@ def test_review_cannot_cross_professional_accounts(db):
             db, professional_id=second_profile.id, version_id=first_version.id,
             reviewer_account_id=staff.id, decision="approved", reason="Não pertence",
         )
+
+
+def test_professional_with_reviewer_role_cannot_approve_own_profile(db):
+    account, profile = create_professional(db)
+    db.add(StaffMembership(account_id=account.id, role="reviewer", active=True))
+    db.flush()
+    version = submit_profile_version(db, profile.id, {"headline": "Perfil próprio"})
+    with pytest.raises(PermissionError, match="self|própri|own"):
+        decide_profile_version(db, professional_id=profile.id, version_id=version.id,
+            reviewer_account_id=account.id, decision="approved", reason="Conferência indevida")
+    assert version.status == "pending_review"
+    assert profile.approved_version_id is None

@@ -170,3 +170,16 @@ a segurança depende de reconsulta da API autenticada e análise de divergência
 
 O checkout não inventa mais 31 dias quando a API não comprova período futuro
 com fuso; a operação segue para conciliação, sem segunda cobrança automática.
+
+## Gates adicionais desta revisão local
+
+- Credenciais Appmax não concedem automaticamente liberação da recorrência; verifique também FIFO de múltiplos créditos e `paid_credit_sources_require_review` em Dashboard.
+- HMAC institucional para decisões de perfil profissional e moderação de avaliações agora inclui a identidade Conecta verificada do operador na linha `reviewer_conecta_account=...`. Leia o contrato atualizado; coordene a atualização do BFF **antes** da implantação do receptor. Sem o novo cabeçalho, decisões assinadas serão recusadas.
+- Consentimento Student retirado deve revogar cada produto e criar seu ledger antes de revogar o vínculo, sem apagar conclusões acadêmicas. Um novo aceite não reativa créditos antigos.
+- No PostgreSQL local e isolado, exercite `tests/test_paid_balance_postgres_concurrency.py` com URL explicitamente sintética; não transportar a variável do teste para HML.
+
+### Evidências locais adicionais desta etapa (20/11/2026)
+
+Em PostgreSQL 16.15 **estritamente local**, dois workers concorrentes capturaram um único snapshot por pedido e dois reconciliadores concorrentes não duplicaram o evento de agenda serial: `2 passed`. O ciclo Alembic em DB vazio `base → head 0033 → 0032 → 0033` passou; o downgrade para 0032 num banco sintético com créditos foi **recusado** pela proteção de histórico e a revisão permaneceu `0033`. Isso não demonstra instalação em HML.
+
+No receptor Student, uma retirada de autorização assinada revoga produtos **antes** da associação ser inativada. Um opt-in futuro não reativa meses antigos sem novos eventos oficiais. A rotina trata explicitamente compras cuja mudança de origem seja posterior ao timestamp de revogação, preservando o histórico e recusando inferência de acesso. O teste usa dados fictícios; autorização e backfill v4/v7 dependem do emissor Student real e do titular.

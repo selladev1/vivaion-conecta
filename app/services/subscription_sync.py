@@ -9,7 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.db.models import CommercialSubscription, CommercialSubscriptionOperation, CommercialSubscriptionPolicy, PaidCycleCredit
-from app.services.paid_balance import reconcile_paid_credits
+from app.services.paid_balance import PaidBalanceReviewRequired, reconcile_paid_credits
 
 _ACTIVE_OPERATION_STATES = ("queued", "retry", "processing")
 
@@ -52,7 +52,34 @@ def queue_benefit_subscription_sync(session: Session, account_id: uuid.UUID,
             CommercialSubscriptionOperation.status.in_(_ACTIVE_OPERATION_STATES),
         ).with_for_update()).all()
 
-        credit_until = reconcile_paid_credits(session, subscription, expires_at, now=now)
+        try:
+            credit_until = reconcile_paid_credits(session, subscription, expires_at, now=now)
+        except PaidBalanceReviewRequired:
+            # A Student event must still be persistable: quarantine the *billing
+            # automation* for human financial review, not the signed Student event.
+            for row in pending:
+                row.status = "superseded"
+                row.last_error_code = "paid_credit_sources_require_review"
+                row.updated_at = now
+                changed = True
+            key = f"{subscription.id}:paid-credit-sources:review"
+            existing = session.scalar(select(CommercialSubscriptionOperation).where(
+                CommercialSubscriptionOperation.operation_key == key,
+            ).limit(1))
+            if existing is None:
+                session.add(CommercialSubscriptionOperation(
+                    id=uuid.uuid4(), subscription_id=subscription.id,
+                    operation_key=key, action="pause", status="review",
+                    attempts=0, next_attempt_at=now,
+                    last_error_code="paid_credit_sources_require_review",
+                ))
+                changed = True
+            elif existing.status != "review":
+                existing.status = "review"
+                existing.last_error_code = "paid_credit_sources_require_review"
+                existing.updated_at = now
+                changed = True
+            continue
         desired_until = max((value for value in (expires_at, credit_until) if value and value > now), default=None)
         action = None
         desired = None

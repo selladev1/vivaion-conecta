@@ -257,11 +257,13 @@ def test_moderated_review_awards_both_sides_once_and_stays_private(setup_api, mo
     body = json.dumps({"review_id": str(review_id), "decision": "approved",
                        "reason": "Synthetic moderation approved"}, separators=(",", ":")).encode()
     response = client.post(path, content=body, headers=sign(
-        "POST", path, body, "conecta:reviews:write", actor, str(uuid.uuid4())))
+        "POST", path, body, "conecta:reviews:write", actor, str(uuid.uuid4()),
+        reviewer_conecta_account="unlinked"))
     assert response.status_code == 200, response.text
     assert response.json()["public"] is False
     repeated = client.post(path, content=body, headers=sign(
-        "POST", path, body, "conecta:reviews:write", actor, str(uuid.uuid4())))
+        "POST", path, body, "conecta:reviews:write", actor, str(uuid.uuid4()),
+        reviewer_conecta_account="unlinked"))
     assert repeated.status_code == 404
     with Session(engine) as db:
         assert db.get(ServiceReview, review_id).status == "approved"
@@ -434,3 +436,179 @@ def test_access_badge_threshold_uses_all_active_products_and_reverses_remaining_
                                source_reference=benefits[1].source_reference, event_reference="synthetic-refund-again") == []
     assert db.scalar(select(func.sum(GamificationPointEntry.points_delta))) == 0
     assert point.points_delta == 10
+
+
+@pytest.mark.parametrize("product_change_day", [-20, 2])
+def test_student_revocation_disables_purchases_before_affiliation_is_closed(setup_api, monkeypatch, product_change_day):
+    """An opted-out Student must not regain old free months on a new consent."""
+    from decimal import Decimal
+    from app.db.models import StudentBenefitLedgerEntry, CommercialEntitlement
+    engine, _mailer, client = setup_api
+    test_key = "local-only-student-v4-callback-test-key-123456"
+    monkeypatch.setenv("VIVAION_WEBHOOK_SECRET", test_key)
+    now = datetime.now(timezone.utc)
+    previous = now - timedelta(days=20)
+    account_id, subject = uuid.uuid4(), str(uuid.uuid4())
+    reference = hashlib.sha256(b"synthetic-historic-paid-course-v1").hexdigest()
+    with Session(engine) as db, db.begin():
+        db.add(Account(id=account_id, email_normalized="synthetic-consent-revoke@example.test", status="active"))
+        db.add(ExternalIdentity(account_id=account_id, issuer="https://student.vivaion.com.br",
+                                subject=subject, provider="vivaion_student"))
+        db.add(StudentAffiliation(account_id=account_id, issuer="https://student.vivaion.com.br",
+                                  subject=subject, status="active", last_event_id="linked-v4",
+                                  source_changed_at=previous))
+        db.add(StudentProductBenefit(account_id=account_id, provider="vivaion_student",
+                                      source_reference=reference, product_type="curso_livre",
+                                      status="active", purchased_at=previous,
+                                      access_released_at=previous, benefit_fraction=Decimal("1"),
+                                      source_changed_at=now + timedelta(days=product_change_day), last_event_id="old-grant",
+                                      benefit_months=3, rule_version=1))
+    revoke = {"event_id": str(uuid.uuid4()), "event_type": "student.conecta.revoked",
+              "issuer": "https://student.vivaion.com.br", "subject": subject,
+              "revoked_at": now.isoformat()}
+    response = signed_student_event(client, revoke, secret=test_key)
+    assert response.status_code == 202, response.text
+    with Session(engine) as db:
+        assert db.get(StudentAffiliation, account_id).status == "revoked"
+        assert db.scalar(select(StudentProductBenefit).where(
+            StudentProductBenefit.source_reference == reference)).status == "revoked"
+        ledger = db.scalars(select(StudentBenefitLedgerEntry).where(
+            StudentBenefitLedgerEntry.source_reference == reference)).all()
+        assert len(ledger) == 1 and ledger[0].action == "revocation"
+    consent = {"event_id": str(uuid.uuid4()), "event_type": "student.conecta.opted_in",
+               "issuer": "https://student.vivaion.com.br", "subject": subject,
+               "email": "synthetic-consent-revoke@example.test", "email_verified": True,
+               "consent_version": "synthetic-v4", "consented_at": (now + timedelta(seconds=1)).isoformat()}
+    response = signed_student_event(client, consent, secret=test_key)
+    assert response.status_code == 202, response.text
+    with Session(engine) as db:
+        assert db.get(StudentAffiliation, account_id).status == "active"
+        assert db.scalar(select(StudentProductBenefit).where(
+            StudentProductBenefit.source_reference == reference)).status == "revoked"
+
+
+def test_new_consent_repairs_legacy_active_benefits_left_from_old_revocation_receiver(setup_api, monkeypatch):
+    from decimal import Decimal
+    from app.db.models import StudentBenefitLedgerEntry
+    engine, _mailer, client = setup_api
+    test_key = "local-only-v4-revocation-repair-key-123456789"
+    monkeypatch.setenv("VIVAION_WEBHOOK_SECRET", test_key)
+    now = datetime.now(timezone.utc)
+    previously_revoked = now - timedelta(days=1)
+    account_id, subject = uuid.uuid4(), str(uuid.uuid4())
+    purchase = hashlib.sha256(b"synthetic-legacy-revoked-purchase").hexdigest()
+    with Session(engine) as db, db.begin():
+        db.add(Account(id=account_id, email_normalized="synthetic-legacy-repair@example.test", status="active"))
+        db.add(ExternalIdentity(account_id=account_id, issuer="https://student.vivaion.com.br",
+                                subject=subject, provider="vivaion_student"))
+        db.add(StudentAffiliation(account_id=account_id, issuer="https://student.vivaion.com.br",
+                                  subject=subject, status="revoked", last_event_id="old-revocation",
+                                  source_changed_at=previously_revoked))
+        db.add(StudentProductBenefit(account_id=account_id, provider="vivaion_student",
+                                     source_reference=purchase, product_type="formacao",
+                                     status="active", purchased_at=now - timedelta(days=70),
+                                     access_released_at=now - timedelta(days=70),
+                                     benefit_fraction=Decimal("1"), source_changed_at=now-timedelta(days=5),
+                                     last_event_id="old-grant", benefit_months=6, rule_version=1))
+    consent = {"event_id": str(uuid.uuid4()), "event_type": "student.conecta.opted_in",
+               "issuer": "https://student.vivaion.com.br", "subject": subject,
+               "email": "synthetic-legacy-repair@example.test", "email_verified": True,
+               "consent_version": "synthetic-v4", "consented_at": now.isoformat()}
+    response = signed_student_event(client, consent, secret=test_key)
+    assert response.status_code == 202, response.text
+    repeated = signed_student_event(client, consent, secret=test_key)
+    assert repeated.status_code == 202 and repeated.json()["outcome"] == "duplicate"
+    with Session(engine) as db:
+        assert db.get(StudentAffiliation, account_id).status == "active"
+        row = db.scalar(select(StudentProductBenefit).where(StudentProductBenefit.source_reference == purchase))
+        assert row.status == "revoked"
+        entries = db.scalars(select(StudentBenefitLedgerEntry).where(
+            StudentBenefitLedgerEntry.source_reference == purchase)).all()
+        assert len(entries) == 1 and entries[0].details["cause"] == "student_consent_withdrawn"
+
+
+@pytest.mark.parametrize("reviewer_identity", ["owner", "evaluator", "missing", "actor_owner"])
+def test_signed_moderator_cannot_approve_own_or_unattested_service_rating(setup_api, monkeypatch, reviewer_identity):
+    """A signed HMAC must bind the reviewer account and deny self-moderation."""
+    from app.db.models import ServiceReview, ServiceReviewInvitation
+    engine, _mailer, client = setup_api
+    monkeypatch.setenv("CONECTA_ADMIN_HMAC_SECRET", SECRET)
+    now = datetime.now(timezone.utc)
+    owner_id, evaluator_id, profile_id, invitation_id, review_id = [uuid.uuid4() for _ in range(5)]
+    with Session(engine) as db, db.begin():
+        db.add_all([
+            Account(id=owner_id, email_normalized="synthetic-self-review-owner@example.test", status="active"),
+            Account(id=evaluator_id, email_normalized="synthetic-self-review-evaluator@example.test", status="active"),
+        ])
+        db.add(ProfessionalProfile(id=profile_id, account_id=owner_id, profession_code="fono",
+                                   professional_status="approved", suspended=False))
+        db.add(ServiceReviewInvitation(
+            id=invitation_id, professional_id=profile_id, issuer_account_id=owner_id,
+            token_hash=hashlib.sha256(b"synthetic-self-review-invitation").hexdigest(),
+            service_completed_at=now, status="used", expires_at=now + timedelta(days=1),
+            claimed_account_id=evaluator_id, claimed_at=now, used_at=now,
+        ))
+        db.add(ServiceReview(
+            id=review_id, invitation_id=invitation_id, professional_id=profile_id,
+            reviewer_account_id=evaluator_id, stars=3, status="pending_review",
+            email_verified_at=now, submitted_at=now,
+        ))
+        point_rule(db, "review.submitted", points=2)
+        point_rule(db, "review.received", points=1)
+    path = "/api/v1/admin/service-reviews/decision"
+    actor = str(owner_id) if reviewer_identity == "actor_owner" else str(uuid.uuid4())
+    attested = {
+        "owner": str(owner_id), "evaluator": str(evaluator_id),
+        "missing": None, "actor_owner": "unlinked",
+    }[reviewer_identity]
+    raw = json.dumps({"review_id": str(review_id), "decision": "approved",
+                      "reason": "Moderação sintética com prova de conflito"}, separators=(",", ":")).encode()
+    response = client.post(path, content=raw, headers=sign(
+        "POST", path, raw, "conecta:reviews:write", actor, str(uuid.uuid4()),
+        reviewer_conecta_account=attested,
+    ))
+    assert response.status_code in {401, 403}, response.text
+    with Session(engine) as db:
+        assert db.get(ServiceReview, review_id).status == "pending_review"
+        assert db.scalar(select(GamificationPointEntry)) is None
+
+
+@pytest.mark.parametrize("local_actor", ["provider", "evaluator"])
+def test_local_staff_cannot_approve_own_service_rating(setup_api, local_actor):
+    from app.db.models import StaffMembership, ServiceReview, ServiceReviewInvitation
+    from app.services.auth import create_session
+    engine, _mailer, client = setup_api
+    now = datetime.now(timezone.utc)
+    owner_id, evaluator_id, profile_id, invitation_id, review_id = [uuid.uuid4() for _ in range(5)]
+    moderator_id = owner_id if local_actor == "provider" else evaluator_id
+    with Session(engine) as db, db.begin():
+        db.add_all([
+            Account(id=owner_id, email_normalized="synthetic-local-review-owner@example.test", status="active"),
+            Account(id=evaluator_id, email_normalized="synthetic-local-reviewer@example.test", status="active"),
+        ])
+        db.add(StaffMembership(account_id=moderator_id, role="reviewer", active=True))
+        db.add(ProfessionalProfile(id=profile_id, account_id=owner_id, profession_code="fono",
+                                   professional_status="approved", suspended=False))
+        db.add(ServiceReviewInvitation(
+            id=invitation_id, professional_id=profile_id, issuer_account_id=owner_id,
+            token_hash=hashlib.sha256(b"synthetic-local-moderator-invite").hexdigest(),
+            service_completed_at=now, status="used", expires_at=now + timedelta(days=1),
+            claimed_account_id=evaluator_id, claimed_at=now, used_at=now,
+        ))
+        db.add(ServiceReview(
+            id=review_id, invitation_id=invitation_id, professional_id=profile_id,
+            reviewer_account_id=evaluator_id, stars=4, status="pending_review",
+            email_verified_at=now, submitted_at=now,
+        ))
+        session_cookie, csrf_cookie, _session = create_session(db, moderator_id)
+    client.cookies.set("conecta_session", session_cookie)
+    client.cookies.set("conecta_csrf", csrf_cookie)
+    response = client.post("/api/v1/admin/service-reviews/decision", json={
+        "review_id": str(review_id), "decision": "approved",
+        "reason": "Moderação simulada em conflito de interesses",
+    }, headers={"Origin": "http://testserver", "X-Conecta-Request": "product",
+               "X-CSRF-Token": csrf_cookie})
+    assert response.status_code == 403, response.text
+    with Session(engine) as db:
+        assert db.get(ServiceReview, review_id).status == "pending_review"
+        assert db.scalar(select(GamificationPointEntry)) is None

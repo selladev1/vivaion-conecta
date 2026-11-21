@@ -60,6 +60,7 @@ def decide_profile_version(session: Session, *, professional_id: uuid.UUID,
                            version_id: uuid.UUID, reviewer_account_id: uuid.UUID | None = None,
                            reviewer_dashboard_actor_id: str | None = None,
                            reviewer_role_override: str | None = None,
+                           reviewer_dashboard_conecta_account: uuid.UUID | str | None = None,
                            decision: str, reason: str) -> ProfileVersion:
     """Record a decision from an active Conecta reviewer or signed Dashboard operator."""
     membership = None
@@ -107,6 +108,17 @@ def decide_profile_version(session: Session, *, professional_id: uuid.UUID,
         raise LookupError("Profile version not found")
     if version.status != "pending_review":
         raise ValueError("Only a pending version can be reviewed")
+    if reviewer_account_id == profile.account_id:
+        raise PermissionError("Cannot review or approve own professional profile")
+    if reviewer_dashboard_actor_id:
+        # The BFF must attest the principal's Conecta account (or explicit
+        # 'unlinked') in the same HMAC-signed request; absence fails closed.
+        if reviewer_dashboard_conecta_account is None:
+            raise PermissionError("Signed Dashboard reviewer identity assertion is required")
+        if str(reviewer_dashboard_conecta_account) == str(profile.account_id) or (
+            reviewer_dashboard_actor_id == str(profile.account_id)
+        ):
+            raise PermissionError("Cannot review or approve own professional profile")
 
     version.status = decision
     session.add(ReviewDecision(

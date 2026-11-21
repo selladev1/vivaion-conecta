@@ -146,3 +146,28 @@ def test_local_reconciliation_failure_does_not_retry_a_confirmed_provider_mutati
         operation = db.get(CommercialSubscriptionOperation, operation_id)
         assert operation.status == "completed"
         assert operation.attempts == 1
+
+
+def test_remote_activation_state_ambiguous_requires_review_without_second_patch(worker_state, monkeypatch):
+    from app.services.appmax_api import AppmaxAmbiguousSubscriptionState
+    factory, subscription_id, operation_id = worker_state
+    with factory() as db:
+        subscription = db.get(CommercialSubscription, subscription_id)
+        subscription.status = "paused"
+        subscription.benefit_pause_active = True
+        operation = db.get(CommercialSubscriptionOperation, operation_id)
+        operation.action = "activate"
+        operation.desired_until = None
+        db.commit()
+
+    async def simulated_already_active(*args, **kwargs):
+        raise AppmaxAmbiguousSubscriptionState("synthetic provider activation may have completed")
+
+    monkeypatch.setattr(worker, "set_subscription_benefit_pause", simulated_already_active)
+    assert worker.process_one(factory, operation_id) == "review"
+    with factory() as db:
+        operation = db.get(CommercialSubscriptionOperation, operation_id)
+        subscription = db.get(CommercialSubscription, subscription_id)
+        assert operation.last_error_code == "provider_activation_ambiguous"
+        assert operation.status == "review"
+        assert subscription.status == "paused" and subscription.benefit_pause_active

@@ -43,3 +43,11 @@ Não se deve inventar nomes ou quantidades padrão de pontos: esses valores perm
 ## Homologação observada
 
 A conta sintética Student usada na HML possui quatro cursos anteriores à criação da conta Conecta. O Student marcou o backfill como concluído; os quatro eventos foram aceitos e processados no banco isolado do Conecta HML. No momento da auditoria, não havia regra publicada de pontos por conclusão nem selo de conclusão na HML, portanto os cursos estavam preservados como histórico, mas ainda não tinham recebido pontuação ou selo. A publicação da regra configurada pela equipe fará a reconciliação dos pontos sem alterar os valores anteriormente concedidos.
+
+## Adendo de segurança — retirada do consentimento (20/11/2026, testes locais)
+
+Foi corrigido um problema do receptor: antes, o vínculo era marcado `revoked` e só depois a rotina de benefícios tentava revogar produtos, mas essa rotina recusava executar porque o vínculo já estava inativo. Com isso, linhas de produtos podiam continuar marcadas `active` e serem consideradas por um opt-in posterior. **Esse comportamento foi reproduzido em teste antes da correção.**
+
+Agora a retirada de consentimento assinada e não obsoleta registra uma revogação auditável de cada produto ainda ativo **antes** de inativar a afiliação. Uma conclusão histórica continua preservada como registro acadêmico, mas não dá direito comercial. Um novo consentimento legítimo não reativa automaticamente acessos antigos; precisa de novos eventos oficiais de aquisição/regularização do Student conforme sua política. Quando um vínculo já revogado possui produtos ativos por efeito da versão anterior, o novo opt-in faz a reconciliação segura das linhas legadas antes de reativar o vínculo. Não reescrever a referência do curso, CPF ou data original de conclusão.
+
+Os testes locais cobrem revogação após um grant, grant com `source_changed_at` posterior ao instante de revogação, novo opt-in e repetição de evento, inclusive o reparo legado. **Não valida a autorização real v4 nem o backfill v7 no emissor institucional**; esses itens continuam dependentes de consentimento do titular e da esteira Student apropriada.

@@ -448,7 +448,11 @@ async def set_subscription_benefit_pause(subscription_id: str, *, pause_until: s
                 if str(data.get("paused_until", ""))[:10] == pause_until:
                     return "paused"
             if action == "activate" and current_status == "active":
-                return "active"
+                # Could be a lost result of an earlier activation or a manual
+                # gateway change; do not silently claim the next-billing state.
+                raise AppmaxAmbiguousSubscriptionState(
+                    "Active provider state has no verified Conecta activation result"
+                )
             endpoint = f"{url}/{'pause' if action == 'pause' else 'activate'}"
             payload = (
                 {"reason": "vivaion_conecta_student_benefit", **({"paused_until": pause_until} if pause_until else {})}

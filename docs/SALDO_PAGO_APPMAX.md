@@ -68,3 +68,29 @@ A reativação da **cobrança remota** depois desse período depende do gate sep
 O downgrade de `0033` é permitido apenas **com tabelas vazias**. Com qualquer snapshot, recusa operação para evitar apagar tempo pago e sua auditoria. Em HML com dados, prefira reverter só o código se for compatível, mantendo as tabelas e desativando os workers. Em migrações anteriores, um `downgrade base` pode remover outros ledgers; nunca executar em base real sem cópia verificada e plano de recuperação.
 
 O único Postgres envolvido no ensaio é o cluster efêmero do container, com socket em `/tmp/conecta-pg-socket`. A verificação de dados, migracão e rollback fica registrada no relatório final desta etapa, sem qualquer publicação em HML/produção.
+
+## Adendo da revisão local — múltiplos créditos, concorrência e pendências de aceite (20/11/2026)
+
+A versão anterior calculava individualmente cada `release_at + remaining_seconds` e escolhia a maior data. Com dois pedidos válidos de 20 e 30 dias preservados, liberados após uma gratuidade de 30 dias, esse cálculo acabava em 60 dias após a captura, em vez de 80. **Defeito reproduzido antes da correção.**
+
+### Regra implementada e comprovada apenas em ambiente sintético
+
+1. **Não sobrepor direitos de pagamentos distintos.** As fontes pagas têm `source_period_starts_at` e `source_period_ends_at`. Para a mesma assinatura, períodos originais de dois pedidos que se sobrepõem indicam possível duplicidade de cobrança/ajuste. O Conecta não soma nem apaga esses pagamentos: exige revisão financeira explícita (`paid_credit_sources_require_review`) e não executa nova mutação remota por esse motivo.
+2. **Créditos de origem legítima e não sobreposta são consumidos em série**: ordenar por início/fim do ciclo original, captura e ID; programar o próximo saldo após o consumo do anterior. Exemplo puramente sintético: 30 dias gratuitos + 20 dias do primeiro pagamento + 30 dias do segundo = 80 dias desde o início. A ordem usa o período de origem verificável, nunca preferência de exibição ou tempo de chegada do webhook.
+3. Extensões de gratuidade empurram os saldos que ainda não começaram; revogações antecipadas liberam o primeiro saldo e mantêm a fila FIFO. Ao conceder gratuidade enquanto parte do segundo saldo já foi utilizada, preservam-se apenas os segundos restantes. Estorno parcial/integral afeta apenas o pedido correspondente; não pode reduzir dias verificados de outro pagamento independente.
+4. **Não corrigir retroativamente períodos de consumo já sobrepostos.** Se há janelas locais sobrepostas que já começaram a ser usadas, a contabilidade é ambígua: colocar em revisão financeira, documentar evidências e reconciliar manualmente. Não inventar preferência ou debitar retroativamente do usuário.
+5. A função de reconciliação segura bloqueia a assinatura antes de ler/modificar créditos; os snapshots são únicos por pagamento, com índice exclusivo. A fila registra apenas uma operação de revisão estável por assinatura quando há anomalia de fontes. Se a falha for encontrada num webhook, o evento verificado fica `received` para conciliação, sem renovar período ou mudar acesso. O ledger append-only registra antes/depois de movimentos reais.
+6. **A garantia de não cobrança Appmax continua pendente de sandbox oficial.** A automação de retomada após saldo preservado permanece desativada por padrão; nem o cálculo FIFO nem um teste PostgreSQL demonstram o comportamento comercial remoto.
+
+### Evidências técnicas (testes locais sintéticos)
+
+- `tests/test_paid_balance_ledger.py`: primeiro e segundo pagamentos, FIFO 20+30, idempotência, consumo de parte do segundo, nova gratuidade, estornos parciais e integrais, períodos originais sobrepostos, recusa e quarentena sem reverter o evento Student.
+- `tests/test_paid_balance_postgres_concurrency.py`: PostgreSQL 16.15 local, duas transações simultâneas não criam snapshots duplicados para o mesmo pagamento, nem repetem lançamentos de reagendamento serial. O teste exige `CONECTA_TEST_LOCAL_PG_URL`, nome de banco sintético `conecta_workspace_...` e o socket privado `/tmp/conecta-pg-socket`; sem essas condições, fica `skipped`.
+- `tests/test_appmax_webhook_regressions.py`: evento financeiro de origem ambígua persiste para revisão, sem mudar acesso; testes existentes de replay e estorno permanecem.
+- `tests/test_subscription_worker_regressions.py`: resultado remoto de ativação já ativa/ambígua não implica repetição de PATCH nem controle automático sobre recorrência.
+
+Uma falha de conciliador local, interrupção de processo ou duas instâncias não dá direito a alterar cobrança remota sem prova. O processo de reconciliação e aceitação do operador precisa distinguir crédito já consumido, crédito remanescente e pedido suspeito. Se múltiplos pagamentos originais comprovadamente pertencem ao mesmo ciclo, a resolução do provedor — estorno/crédito/ajuste — deve ser registrada fora de inferência automática do Conecta.
+
+### Limite do caminho de origem para segundo pagamento
+
+O reconciliador local está preparado para **vários créditos válidos e independentes já registrados**, porém a captura automática de um novo crédito continua exigindo status ativo e um ciclo único confirmado pela Appmax na pausa. Um segundo pagamento recebido enquanto a assinatura está pausada **não deve** ser tratado automaticamente como uma extensão legítima: pode ser cobrança indevida do gateway. Ele deve ser conciliado por operador com a evidência da API autenticada e a política do provedor. Os testes de múltiplos créditos injetam pedidos **sintéticos** para validar a aritmética e o bloqueio, não um segundo débito real. A criação segura de créditos múltiplos a partir de reconciliação externa continua bloqueada por aceite financeiro.

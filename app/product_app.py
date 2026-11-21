@@ -38,8 +38,8 @@ from app.taxonomy import PROFESSIONS, AUDIENCES, TOPICS, normalize, phrase, priv
 from app.search import search_catalog
 from app.services.profile_drafts import get_profile_draft, save_profile_draft
 from app.services.readiness import database_schema_ready, expected_product_revisions
-from app.services.paid_balance import balance_snapshot, reconcile_paid_credits
-from app.services.student_benefits import apply_student_product_event, calculate_student_benefit_period, refresh_student_benefit_entitlement
+from app.services.paid_balance import PaidBalanceReviewRequired, balance_snapshot, reconcile_paid_credits
+from app.services.student_benefits import apply_student_product_event, calculate_student_benefit_period, refresh_student_benefit_entitlement, revoke_student_products_on_consent_withdrawal
 from app.services.gamification import award_points_for_event, compensate_points, evaluate_badges_for_event, reconcile_historical_course_completion_badge, reconcile_historical_course_completion_points, revoke_access_badges
 from app.services.email_outbox import derive_password_setup_token, password_setup_secret, process_email_outbox
 from app.services.documents import MAX_DOCUMENT_BYTES, detect_media_type, remove_private_document, scan_private_file, store_private_document
@@ -815,6 +815,16 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
         body_digest = getattr(request.state, "conecta_body_sha256", hashlib.sha256(b"").hexdigest())
         signed_path = request.url.path + (f"?{request.url.query}" if request.url.query else "")
         canonical = "\n".join((timestamp, request_id, request.method.upper(), signed_path, body_digest, actor_id, permission))
+        if request.method == "POST" and request.url.path in {
+            "/api/v1/admin/reviews/decision", "/api/v1/admin/service-reviews/decision",
+        }:
+            linked_account = request.headers.get("x-conecta-dashboard-reviewer-conecta-account", "").strip()
+            if linked_account != "unlinked":
+                try:
+                    linked_account = str(uuid.UUID(linked_account))
+                except (TypeError, ValueError):
+                    raise HTTPException(403, "Vínculo verificado do avaliador necessário") from None
+            canonical += "\nreviewer_conecta_account=" + linked_account
         expected = hmac.new(secret.encode(), canonical.encode(), hashlib.sha256).hexdigest()
         if not hmac.compare_digest(expected, signature):
             raise HTTPException(401, "Assinatura administrativa inválida")
@@ -2686,7 +2696,17 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             now = datetime.now(timezone.utc)
             if event_name in {"subscription_charge_success", "subscription_charge_failed", "subscription_resumed"}:
                 _benefit_start, benefit_until, _rule_version = calculate_student_benefit_period(db, subscription.account_id)
-                credit_until = reconcile_paid_credits(db, subscription, benefit_until, now=now)
+                try:
+                    credit_until = reconcile_paid_credits(db, subscription, benefit_until, now=now)
+                except PaidBalanceReviewRequired:
+                    # Preserve a verified but ambiguous gateway event for human
+                    # reconciliation. Never re-bill, auto-extend or erase grants.
+                    provider_event.processing_status = "received"
+                    provider_event.processed_at = None
+                    normalized["reason"] = "paid_credit_sources_require_review"
+                    normalized["entitlement_applied"] = False
+                    provider_event.normalized_data = normalized
+                    return {"accepted": True, "outcome": "paid_balance_requires_financial_review"}
                 if ((benefit_until is not None and benefit_until > now)
                         or (credit_until is not None and credit_until > now)):
                     # An unexpected remote resume or charge is a financial fact
@@ -3147,38 +3167,28 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     if previous_change is not None and previous_change.tzinfo is None:
                         previous_change = previous_change.replace(tzinfo=timezone.utc)
                     if affiliation is not None and (previous_change is None or source_changed_at >= previous_change):
+                        # Consent withdrawal is authoritative even if it arrives
+                        # after a product update carrying a later source timestamp.
+                        reversed_products = revoke_student_products_on_consent_withdrawal(
+                            db, account_id=identity.account_id, event_id=event_id,
+                            revoked_at=source_changed_at,
+                        )
                         affiliation.status = "revoked"
                         affiliation.last_event_id = event_id
                         affiliation.source_changed_at = source_changed_at
-                    if affiliation is not None and affiliation.status == "revoked":
-                        active_benefits = db.scalars(select(StudentProductBenefit).where(
-                            StudentProductBenefit.account_id == identity.account_id,
-                            StudentProductBenefit.provider == "vivaion_student",
-                            StudentProductBenefit.status == "active",
-                        ).order_by(
-                            StudentProductBenefit.access_released_at,
-                            StudentProductBenefit.benefit_months.desc(),
-                            StudentProductBenefit.source_reference,
-                        ).with_for_update()).all()
-                        for benefit in active_benefits:
-                            reversal_id = (
-                                f"student-revoke:{event_id[:60]}:{hashlib.sha256(benefit.source_reference.encode()).hexdigest()[:32]}"
-                            )
-                            apply_student_product_event(
-                                db, account_id=identity.account_id, event_id=reversal_id,
-                                source_reference=benefit.source_reference,
-                                product_type=benefit.product_type,
-                                access_released_at=benefit.access_released_at,
-                                changed_at=source_changed_at, active=False,
-                            )
+                        for product_type, source_reference, reversal_id in reversed_products:
                             revoke_access_badges(
-                                db, account_id=identity.account_id, product_reference=benefit.product_type,
-                                source_reference=benefit.source_reference, event_reference=reversal_id,
+                                db, account_id=identity.account_id,
+                                product_reference=product_type,
+                                source_reference=source_reference,
+                                event_reference=reversal_id,
                             )
                         refresh_student_benefit_entitlement(db, identity.account_id)
                         db.query(CommercialEntitlement).filter(
                             CommercialEntitlement.professional_id.in_(
-                                select(ProfessionalProfile.id).where(ProfessionalProfile.account_id == identity.account_id)
+                                select(ProfessionalProfile.id).where(
+                                    ProfessionalProfile.account_id == identity.account_id
+                                )
                             ),
                             CommercialEntitlement.source == "student_link",
                             CommercialEntitlement.status == "exemption_active",
@@ -3368,9 +3378,27 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                         # Revocation wins a timestamp tie; only a later consent
                         # may reactivate an existing affiliation.
                         if source_changed_at > previous_change:
+                            repaired: list[tuple[str, str, str]] = []
+                            if affiliation.status == "revoked":
+                                # A previous receiver version may have revoked the
+                                # affiliation but retained active purchase rows.
+                                # A new consent alone must never restore them.
+                                repaired = revoke_student_products_on_consent_withdrawal(
+                                    db, account_id=account.id,
+                                    event_id=f"consent-repair:{event_id}", revoked_at=previous_change,
+                                )
+                                for product_type, source_reference, reversal_id in repaired:
+                                    revoke_access_badges(
+                                        db, account_id=account.id,
+                                        product_reference=product_type,
+                                        source_reference=source_reference,
+                                        event_reference=reversal_id,
+                                    )
                             affiliation.status = "active"
                             affiliation.last_event_id = event_id
                             affiliation.source_changed_at = source_changed_at
+                            if repaired:
+                                refresh_student_benefit_entitlement(db, account.id)
                     stored.processing_status = "processed"
                     stored.processed_at = datetime.now(timezone.utc)
                     credential = db.get(AccountCredential, account.id)
@@ -4733,12 +4761,14 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             return {"version_id": str(version.id), "version_number": version.version_number, "status": version.status}
 
     @app.get("/api/v1/admin/reviews")
-    def list_pending_reviews(request: Request, page: int = 1):
+    def list_pending_reviews(request: Request, page: int = 1, page_size: int = 50,
+                             profession: str | None = None):
         identity = verify_dashboard_admin_request(request, "conecta:reviews:read")
-        if page < 1 or page > 10000:
-            raise HTTPException(422, "Página inválida")
+        if page < 1 or page > 10000 or page_size < 1 or page_size > 100:
+            raise HTTPException(422, "Página ou tamanho inválido")
+        if profession is not None and profession not in PROFESSIONS:
+            raise HTTPException(422, "Profissão de filtro inválida")
         raw_session = request.cookies.get("conecta_session", "")
-        page_size = 50
         with session_factory() as db:
             if identity is None:
                 result = get_session(db, raw_session) if raw_session else None
@@ -4755,6 +4785,8 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 .join(ProfileVersion, ProfileVersion.professional_id == ProfessionalProfile.id)
                 .where(ProfileVersion.status == "pending_review")
             )
+            if profession is not None:
+                query = query.where(ProfessionalProfile.profession_code == profession)
             total = db.scalar(select(func.count()).select_from(query.subquery())) or 0
             rows = db.execute(
                 query.order_by(ProfileVersion.submitted_at, ProfileVersion.id)
@@ -4790,20 +4822,42 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             return {"items": results, "page": page, "page_size": page_size, "total": total, "pages": max(1, (total + page_size - 1) // page_size)}
 
     @app.get("/api/v1/admin/professionals")
-    def list_published_professionals_for_admin(request: Request, page: int = 1):
+    def list_published_professionals_for_admin(
+        request: Request, page: int = 1, page_size: int = 50,
+        profession: str | None = None, status: str | None = None,
+        publication: str | None = None,
+    ):
         identity = verify_dashboard_admin_request(request, "conecta:reviews:read")
-        if page < 1 or page > 10000:
-            raise HTTPException(422, "Página inválida")
-        page_size = 50
+        if page < 1 or page > 10000 or page_size < 1 or page_size > 100:
+            raise HTTPException(422, "Página ou tamanho inválido")
+        if profession is not None and profession not in PROFESSIONS:
+            raise HTTPException(422, "Profissão de filtro inválida")
+        if status is not None and status not in {"approved", "suspended"}:
+            raise HTTPException(422, "Situação profissional inválida")
+        if publication is not None and publication not in {"visible", "hidden"}:
+            raise HTTPException(422, "Visibilidade inválida")
         with session_factory() as db:
             require_admin_actor(db, request, identity)
             eligible = ProfessionalProfile.professional_status.in_(["approved", "suspended"])
-            total = db.scalar(select(func.count()).select_from(ProfessionalProfile).where(eligible)) or 0
             commercially_eligible = select(CommercialEntitlement.id).where(
                 CommercialEntitlement.professional_id == ProfessionalProfile.id,
                 commercial_entitlement_accessible(datetime.now(timezone.utc)),
             ).exists()
-            rows = db.execute(
+            if profession is not None:
+                eligible = and_(eligible, ProfessionalProfile.profession_code == profession)
+            if status is not None:
+                eligible = and_(eligible, ProfessionalProfile.professional_status == status)
+            public_gate = and_(
+                ProfessionalProfile.professional_status == "approved",
+                ProfessionalProfile.suspended.is_(False),
+                Account.status == "active", ProfileVersion.status == "approved",
+                commercially_eligible,
+            )
+            if publication == "visible":
+                eligible = and_(eligible, public_gate)
+            elif publication == "hidden":
+                eligible = and_(eligible, ~public_gate)
+            query = (
                 select(ProfessionalProfile, Account.email_normalized, ProfileVersion.content,
                        Account.status, ProfileVersion.status, commercially_eligible)
                 .join(Account, Account.id == ProfessionalProfile.account_id)
@@ -4812,7 +4866,10 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     ProfileVersion.professional_id == ProfessionalProfile.id,
                 ))
                 .where(eligible)
-                .order_by(ProfessionalProfile.updated_at.desc(), ProfessionalProfile.id)
+            )
+            total = db.scalar(select(func.count()).select_from(query.subquery())) or 0
+            rows = db.execute(
+                query.order_by(ProfessionalProfile.updated_at.desc(), ProfessionalProfile.id)
                 .offset((page - 1) * page_size).limit(page_size)
             ).all()
             return {"items": [{
@@ -4898,10 +4955,14 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 reviewer_account_id = reviewer.id
                 reviewer_dashboard_actor_id = None
                 reviewer_role_override = None
+                reviewer_dashboard_conecta_account = None
             else:
                 reviewer_dashboard_actor_id = record_dashboard_admin_request(db, identity, "conecta:reviews:write")
                 reviewer_account_id = None
                 reviewer_role_override = "dashboard_reviewer"
+                reviewer_dashboard_conecta_account = request.headers.get(
+                    "x-conecta-dashboard-reviewer-conecta-account", ""
+                ).strip()
             docs = db.scalars(select(ProfessionalDocument.scan_status).where(
                 ProfessionalDocument.profile_version_id == version_id
             )).all()
@@ -4915,6 +4976,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     reviewer_account_id=reviewer_account_id,
                     reviewer_dashboard_actor_id=reviewer_dashboard_actor_id,
                     reviewer_role_override=reviewer_role_override,
+                    reviewer_dashboard_conecta_account=reviewer_dashboard_conecta_account,
                     decision=data.decision, reason=data.reason,
                 )
             except PermissionError:
@@ -5003,6 +5065,14 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             target = db.get(ProfessionalProfile, review.professional_id)
             if target is None or target.account_id == review.reviewer_account_id:
                 raise HTTPException(409, "Avaliação não pode ser aprovada")
+            if identity is not None:
+                attested = request.headers.get("x-conecta-dashboard-reviewer-conecta-account", "").strip()
+                actor_id = identity[0]
+                if (attested in {str(target.account_id), str(review.reviewer_account_id)}
+                        or actor_id in {str(target.account_id), str(review.reviewer_account_id)}):
+                    raise HTTPException(403, "Conflito de interesse na moderação")
+            elif reviewer_id in {target.account_id, review.reviewer_account_id}:
+                raise HTTPException(403, "Conflito de interesse na moderação")
             if data.decision == "approved":
                 try:
                     award_points_for_event(db, account_id=review.reviewer_account_id, event_key="review.submitted", source_reference=str(review.id), at=datetime.now(timezone.utc))
