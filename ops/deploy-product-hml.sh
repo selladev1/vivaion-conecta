@@ -35,9 +35,14 @@ if [[ ! -x "$PREVIOUS/venv/bin/python" ]]; then
   exit 2
 fi
 NODE_DEPS="/srv/vivaion-dev/repositories/vivaion-conecta-product/web/node_modules"
+MATCHING_LOCK="/srv/vivaion-dev/repositories/vivaion-conecta-product/web/package-lock.json"
+if [[ ! -d "$NODE_DEPS" ]] || ! cmp -s "$SOURCE_DIR/web/package-lock.json" "$MATCHING_LOCK"; then
+  NODE_DEPS="/srv/vivaion-dev/worktrees/v2/conecta-release-chat-20261121/web/node_modules"
+  MATCHING_LOCK="/srv/vivaion-dev/worktrees/v2/conecta-release-chat-20261121/web/package-lock.json"
+fi
 LINKED_DEPS=0
 if [[ ! -e "$SOURCE_DIR/web/node_modules" ]]; then
-  if [[ ! -d "$NODE_DEPS" ]] || ! cmp -s "$SOURCE_DIR/web/package-lock.json" /srv/vivaion-dev/repositories/vivaion-conecta-product/web/package-lock.json; then
+  if [[ ! -d "$NODE_DEPS" ]] || ! cmp -s "$SOURCE_DIR/web/package-lock.json" "$MATCHING_LOCK"; then
     echo "No matching offline frontend dependencies are available." >&2
     exit 2
   fi
