@@ -30,7 +30,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from app.db.session import create_product_engine, create_session_factory
 from app.commercial_access import commercial_entitlement_accessible
 from app.db.models import (
-    Account, AccountBillingProfile, AccountContact, AccountCredential, AccountSession, AccountNotification, AccountReferralCode, AuditEvent, BenefitRule, CommercialCheckoutAttempt, CommercialEntitlement, CommercialPayment, CommercialSubscription, CommercialSubscriptionOperation, CommercialSubscriptionPolicy, DashboardAdminRequest, EmailOutbox, EmailVerificationToken, ExternalIdentity, GamificationBadgeEvent, GamificationConfig, GamificationPointEntry, PasswordSetupToken, PasswordResetToken, ReferralAttribution, ServiceReview, ServiceReviewInvitation,
+    Account, AccountBillingProfile, AccountContact, AccountCredential, AccountSession, AccountNotification, AccountReferralCode, AuditEvent, BenefitRule, CommercialCheckoutAttempt, CommercialEntitlement, CommercialPayment, CommercialSubscription, CommercialSubscriptionOperation, CommercialSubscriptionPolicy, DashboardAdminRequest, DashboardReviewerLink, EmailOutbox, EmailVerificationToken, ExternalIdentity, GamificationBadgeEvent, GamificationConfig, GamificationPointEntry, PasswordSetupToken, PasswordResetToken, ReferralAttribution, ServiceReview, ServiceReviewInvitation,
     ProfessionalDocument, ProfessionalProfile, ProfessionalRequirement, ProfileVersion, ProviderEvent, StaffMembership,
     StudentAffiliation, StudentCourseCompletion, StudentProductBenefit, StudentBenefitLedgerEntry, PaidCycleCredit, PaidCycleCreditEvent,
 )
@@ -483,6 +483,14 @@ class SubscriptionCheckoutPaymentInput(StrictModel):
         if value and len(value) < 2:
             raise ValueError("Nome do titular inválido")
         return value
+
+
+class DashboardReviewerLinkInput(StrictModel):
+    conecta_account_id: uuid.UUID
+
+
+class EmptyAdminInput(StrictModel):
+    pass
 
 
 class GamificationConfigInput(StrictModel):
@@ -1057,6 +1065,128 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 } for row in email_outbox_recent],
                 "provider_events": {str(status): int(count) for status, count in provider_events},
             }
+
+    @app.get("/api/v1/admin/dashboard-reviewer-links/current")
+    def dashboard_reviewer_link_current(request: Request):
+        identity = verify_dashboard_admin_request(request, "conecta:reviews:read")
+        if identity is None:
+            raise HTTPException(401, "Sessão administrativa necessária")
+        actor = uuid.UUID(identity[0])
+        with session_factory() as db:
+            link = db.execute(
+                select(DashboardReviewerLink, Account.email_normalized, StaffMembership.role)
+                .join(Account, Account.id == DashboardReviewerLink.conecta_account_id)
+                .join(StaffMembership, StaffMembership.account_id == Account.id)
+                .where(
+                    DashboardReviewerLink.dashboard_actor_id == actor,
+                    StaffMembership.active.is_(True), Account.status == "active",
+                )
+            ).first()
+            if link is None:
+                return {"available": True, "mapped": False, "account": None}
+            row, email, role = link
+            return {"available": True, "mapped": True, "account": {
+                "id": str(row.conecta_account_id),
+                "email_masked": (email[:1] + "***@" + email.split("@", 1)[1]) if "@" in email else "***",
+                "role": role,
+            }}
+
+    @app.get("/api/v1/admin/dashboard-reviewer-links/accounts")
+    def dashboard_reviewer_link_accounts(request: Request):
+        identity = verify_dashboard_admin_request(request, "conecta:admin:read")
+        with session_factory() as db:
+            require_admin_actor(db, request, identity)
+            rows = db.execute(
+                select(Account.id, Account.email_normalized, StaffMembership.role)
+                .join(StaffMembership, StaffMembership.account_id == Account.id)
+                .where(StaffMembership.active.is_(True), Account.status == "active")
+                .order_by(StaffMembership.role, Account.email_normalized, Account.id)
+                .limit(200)
+            ).all()
+            return {"items": [{
+                "id": str(account_id),
+                "email_masked": (email[:1] + "***@" + email.split("@", 1)[1]) if "@" in email else "***",
+                "role": role,
+            } for account_id, email, role in rows], "limit": 200}
+
+    @app.post("/api/v1/admin/dashboard-reviewer-links/current", status_code=200)
+    def dashboard_reviewer_link_set_current(data: DashboardReviewerLinkInput, request: Request):
+        permission = "conecta:admin:write"
+        identity = verify_dashboard_admin_request(request, permission)
+        if identity is None:
+            raise HTTPException(401, "Sessão administrativa necessária")
+        actor_id, request_id = identity
+        actor = uuid.UUID(actor_id)
+        with session_factory() as db, db.begin():
+            record_dashboard_admin_request(db, (actor_id, request_id), permission)
+            target = db.execute(
+                select(Account.id, Account.email_normalized, StaffMembership.role)
+                .join(StaffMembership, StaffMembership.account_id == Account.id)
+                .where(
+                    Account.id == data.conecta_account_id,
+                    Account.status == "active", StaffMembership.active.is_(True),
+                ).with_for_update()
+            ).first()
+            if target is None:
+                raise HTTPException(422, "Escolha uma conta Conecta ativa com vínculo de avaliador")
+            conflict = db.scalar(select(DashboardReviewerLink.dashboard_actor_id).where(
+                DashboardReviewerLink.conecta_account_id == data.conecta_account_id,
+                DashboardReviewerLink.dashboard_actor_id != actor,
+            ))
+            if conflict is not None:
+                raise HTTPException(409, "Esta conta Conecta já está vinculada a outro operador")
+            link = db.get(DashboardReviewerLink, actor)
+            previous = str(link.conecta_account_id) if link else None
+            unchanged = previous == str(data.conecta_account_id)
+            if not unchanged:
+                if link is None:
+                    link = DashboardReviewerLink(
+                        dashboard_actor_id=actor, conecta_account_id=data.conecta_account_id,
+                        linked_by_dashboard_actor_id=actor,
+                    )
+                    db.add(link)
+                else:
+                    link.conecta_account_id = data.conecta_account_id
+                    link.linked_by_dashboard_actor_id = actor
+                    link.updated_at = datetime.now(timezone.utc)
+                db.add(AuditEvent(
+                    id=uuid.uuid4(), actor_account_id=None,
+                    action="dashboard.reviewer_link.created" if previous is None else "dashboard.reviewer_link.changed",
+                    target_type="dashboard_actor", target_id=actor_id,
+                    details={"dashboard_actor_id": actor_id, "previous_conecta_account_id": previous,
+                             "conecta_account_id": str(data.conecta_account_id), "dashboard_request_id": request_id},
+                ))
+            email = target.email_normalized
+            role = target.role
+        return {"available": True, "mapped": True, "unchanged": unchanged, "account": {
+            "id": str(data.conecta_account_id),
+            "email_masked": (email[:1] + "***@" + email.split("@", 1)[1]) if "@" in email else "***",
+            "role": role,
+        }}
+
+    @app.post("/api/v1/admin/dashboard-reviewer-links/current/unlink", status_code=200)
+    def dashboard_reviewer_link_unset_current(_data: EmptyAdminInput, request: Request):
+        permission = "conecta:admin:write"
+        identity = verify_dashboard_admin_request(request, permission)
+        if identity is None:
+            raise HTTPException(401, "Sessão administrativa necessária")
+        actor_id, request_id = identity
+        actor = uuid.UUID(actor_id)
+        with session_factory() as db, db.begin():
+            record_dashboard_admin_request(db, (actor_id, request_id), permission)
+            link = db.scalar(select(DashboardReviewerLink).where(
+                DashboardReviewerLink.dashboard_actor_id == actor,
+            ).with_for_update())
+            previous = str(link.conecta_account_id) if link else None
+            if link is not None:
+                db.delete(link)
+                db.add(AuditEvent(
+                    id=uuid.uuid4(), actor_account_id=None, action="dashboard.reviewer_link.removed",
+                    target_type="dashboard_actor", target_id=actor_id,
+                    details={"dashboard_actor_id": actor_id, "previous_conecta_account_id": previous,
+                             "dashboard_request_id": request_id},
+                ))
+        return {"available": True, "mapped": False, "removed": previous is not None}
 
     @app.get("/api/v1/admin/benefits")
     def dashboard_admin_benefits(

@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, select
 from sqlalchemy.pool import StaticPool
 
-from app.db.models import Account, AuditEvent, Base, BenefitRule, DashboardAdminRequest, GamificationBadgeEvent, GamificationConfig, GamificationPointEntry, StudentAffiliation, StudentCourseCompletion, StudentProductBenefit
+from app.db.models import Account, AuditEvent, Base, BenefitRule, DashboardAdminRequest, DashboardReviewerLink, GamificationBadgeEvent, GamificationConfig, GamificationPointEntry, StudentAffiliation, StudentCourseCompletion, StaffMembership, StudentProductBenefit
 from app.services.gamification import award_points, compensate_points
 from app.services.student_benefits import apply_student_product_event
 from app.product_app import create_product_app
@@ -414,4 +414,65 @@ def test_published_course_completion_badge_reconciles_history_without_rewriting_
         assert {entry.points_delta for entry in course_entries} == {2}
         assert {entry.rule_version for entry in course_entries} == {1}
         assert all(entry.award_snapshot["context"]["historical_reconciliation"] for entry in course_entries)
+    engine.dispose()
+
+
+def test_dashboard_reviewer_link_is_self_service_scoped_active_unique_and_audited(monkeypatch):
+    from sqlalchemy.orm import Session
+    monkeypatch.setenv("CONECTA_ADMIN_HMAC_SECRET", SECRET)
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    app = create_product_app(engine=engine, allowed_origins={ORIGIN}, environment="test")
+    actor, other_actor = str(uuid.uuid4()), str(uuid.uuid4())
+    reviewer_id, inactive_id = uuid.uuid4(), uuid.uuid4()
+    with engine.begin() as connection:
+        connection.execute(Account.__table__.insert(), [
+            {"id": reviewer_id, "email_normalized": "reviewer@example.test", "status": "active"},
+            {"id": inactive_id, "email_normalized": "inactive@example.test", "status": "pending_verification"},
+        ])
+        connection.execute(StaffMembership.__table__.insert().values(account_id=reviewer_id, role="reviewer", active=True))
+        connection.execute(StaffMembership.__table__.insert().values(account_id=inactive_id, role="admin", active=True))
+
+    with TestClient(app, base_url=ORIGIN) as client:
+        path = "/api/v1/admin/dashboard-reviewer-links/current"
+        accounts_path = "/api/v1/admin/dashboard-reviewer-links/accounts"
+        current = client.get(path, headers=sign("GET", path, b"", "conecta:reviews:read", actor, str(uuid.uuid4())))
+        assert current.status_code == 200
+        assert current.json() == {"available": True, "mapped": False, "account": None}
+
+        accounts = client.get(accounts_path, headers=sign("GET", accounts_path, b"", "conecta:admin:read", actor, str(uuid.uuid4())))
+        assert accounts.status_code == 200
+        assert accounts.json()["items"] == [{"id": str(reviewer_id), "email_masked": "r***@example.test", "role": "reviewer"}]
+
+        body = json.dumps({"conecta_account_id": str(reviewer_id)}, separators=(",", ":")).encode()
+        request_id = str(uuid.uuid4())
+        linked = client.post(path, content=body, headers=sign("POST", path, body, "conecta:admin:write", actor, request_id))
+        assert linked.status_code == 200
+        assert linked.json()["mapped"] is True
+        assert linked.json()["account"]["id"] == str(reviewer_id)
+        assert linked.json()["account"]["email_masked"] == "r***@example.test"
+
+        current = client.get(path, headers=sign("GET", path, b"", "conecta:reviews:read", actor, str(uuid.uuid4())))
+        assert current.json()["mapped"] is True
+        assert current.json()["account"]["id"] == str(reviewer_id)
+
+        other_body = json.dumps({"conecta_account_id": str(reviewer_id)}, separators=(",", ":")).encode()
+        conflict = client.post(path, content=other_body, headers=sign("POST", path, other_body, "conecta:admin:write", other_actor, str(uuid.uuid4())))
+        assert conflict.status_code == 409
+
+        inactive_body = json.dumps({"conecta_account_id": str(inactive_id)}, separators=(",", ":")).encode()
+        inactive = client.post(path, content=inactive_body, headers=sign("POST", path, inactive_body, "conecta:admin:write", other_actor, str(uuid.uuid4())))
+        assert inactive.status_code == 422
+
+        unlink_path = path + "/unlink"
+        unlinked = client.post(unlink_path, content=b"{}", headers=sign("POST", unlink_path, b"{}", "conecta:admin:write", actor, str(uuid.uuid4())))
+        assert unlinked.status_code == 200, unlinked.text
+        assert unlinked.json() == {"available": True, "mapped": False, "removed": True}
+        current = client.get(path, headers=sign("GET", path, b"", "conecta:reviews:read", actor, str(uuid.uuid4())))
+        assert current.json()["mapped"] is False
+
+    with Session(engine) as db:
+        assert db.query(DashboardReviewerLink).count() == 0
+        audit_actions = {row.action for row in db.query(AuditEvent).all()}
+        assert audit_actions == {"dashboard.reviewer_link.created", "dashboard.reviewer_link.removed"}
     engine.dispose()

@@ -335,6 +335,22 @@ class DashboardAdminRequest(Base):
     __table_args__ = (Index("ix_dashboard_admin_requests_created_at", "created_at"),)
 
 
+class DashboardReviewerLink(Base):
+    """Explicit one-to-one link from a Dashboard operator to an active Conecta reviewer."""
+    __tablename__ = "dashboard_reviewer_links"
+
+    dashboard_actor_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    conecta_account_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("accounts.id", ondelete="RESTRICT"), nullable=False)
+    linked_by_dashboard_actor_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        UniqueConstraint("conecta_account_id", name="uq_dashboard_reviewer_conecta_account"),
+        Index("ix_dashboard_reviewer_links_updated", "updated_at"),
+    )
+
+
 class GamificationConfig(Base):
     """Versioned admin-authored rules; published payloads are immutable by API contract."""
     __tablename__ = "gamification_configs"
