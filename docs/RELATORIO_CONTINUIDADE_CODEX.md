@@ -367,3 +367,7 @@ O mapa de identidade não foi configurado: os UUIDs de operadores e as contas Co
 7. Somente depois dos gates anteriores, preparar a mudança para conecta.vivaion.com.br com DNS, TLS, callbacks, cookies, CORS e aceite operacional.
 
 **Estado após esta atualização: não homologado e não publicado.** O código e os testes locais avançaram; os gates externos e a migração do HML permanecem pendentes.
+
+### Confirmação adicional — BFF HML ativo
+
+Leitura somente do manifesto e artefato ativos mostrou que o BFF HML está na release 6db41d, source commit 6db41d18e366d7fe8bdb25e5f6f42c7bf2f7583e. O bundle ativo não contém o cabeçalho nem a linha HMAC reviewer_conecta_account. Portanto, publicar agora o receptor da branch Conecta 6b6e7fe sem atualizar também o BFF e configurar associações verificadas quebraria as duas decisões administrativas, que passariam a falhar fechadas. A correção BFF 5f287d9da continua apenas no checkout isolado; não foi publicada nem configurada. Essa dependência bloqueia o deploy combinado no HML até haver os UUIDs verificados dos operadores e teste integrado.
