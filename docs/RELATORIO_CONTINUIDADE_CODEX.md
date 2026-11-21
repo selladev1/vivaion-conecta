@@ -315,3 +315,55 @@ Antes de qualquer aplicação de migrations ou deploy em HML: validar primeiro n
 O relatório foi atualizado após o commit do código. A última operação da tarefa deve ser uma chamada **`workspace_git_status`**; o estado esperado é branch `chat-mcp/conecta-hml-0df1072`, HEAD `0aed0ca1fea37acb0cb3817bbc08d0b778462f98` e apenas `?? docs/RELATORIO_CONTINUIDADE_CODEX.md` pendente. **Registrar o resultado observado na resposta final, sem presumir workspace limpo.**
 
 **Não declarar o Conecta pronto:** integração Appmax real, manutenção da cobrança após crédito, integração oficial do Dashboard/Student, testes operacionais e aceites ético/jurídico permanecem dependências externas.
+
+---
+
+## Atualização Codex — 21/11/2026
+
+Esta atualização foi acrescentada pelo Codex após revisão independente do estado entregue pelo ChatGPT.
+
+### Validação independente do workspace Conecta
+
+- Branch chat-mcp/conecta-hml-0df1072; estado limpo antes desta atualização; código em 6b6e7fe83e3f3e3ae78ed181f227a214f1f27aed.
+- Suíte completa executada com PostgreSQL 16 sintético, usando somente socket Unix local e o banco conecta_workspace_codex_20261121: **243 passed, 1 warning**. O cluster temporário foi parado e removido ao final.
+- python -m compileall -q app tools alembic: passou.
+- npm --prefix web run check: 0 erros e 0 avisos.
+- npm --prefix web test: 4 passaram.
+- npm --prefix web run build: passou.
+- npm --prefix web run test:browser: 6 passaram com APIs sintéticas e requisições externas bloqueadas. O Playwright usou o Chrome 149 já instalado no host via caminho temporário de cache; esse cache temporário foi removido.
+- O primeiro ensaio dos testes PostgreSQL falhou apenas por permissões/role do cluster temporário; a configuração foi corrigida, os 2 testes concorrentes passaram e depois a suíte inteira passou. Nenhum banco HML foi acessado por esses testes.
+
+### BFF do Dashboard: correção local de contrato
+
+Foi encontrado um checkout isolado já existente, limpo no início, em /srv/vivaion-dev/worktrees/v2/conecta-dashboard-prod-compat-hml-20261114, branch codex/conecta-dashboard-prod-compat-hml-20261114. O código BFF anterior assinava somente sete linhas e não enviava a identidade Conecta do avaliador exigida pelo receptor atualizado.
+
+No checkout isolado do Dashboard foi implementado e commitado localmente:
+- Commit 5f287d9da — fix(dashboard): sign verified Conecta reviewer identity.
+- O BFF agora inclui reviewer_conecta_account=<UUID|unlinked> no HMAC e envia o cabeçalho correspondente somente nas duas decisões administrativas.
+- O mapeamento é explícito via CONECTA_ADMIN_REVIEWER_LINKS_JSON, lido apenas no servidor. Entrada ausente ou configuração inválida falha fechada com 503; o navegador nunca escolhe o vínculo.
+- Foram adicionados quatro testes unitários e docs/conecta-reviewer-identity.md.
+- Validação: 4 testes novos passaram, tsc --noEmit passou e git diff --check passou.
+- Checkout terminou limpo. Não houve push, atualização de ambiente, reinício ou deploy.
+
+O mapa de identidade não foi configurado: os UUIDs de operadores e as contas Conecta correspondentes precisam ser verificados e fornecidos pelos responsáveis institucionais. Não declarar unlinked sem essa conferência.
+
+### Estado HML observado em leitura somente
+
+- vivaion-conecta-product-hml-api.service, vivaion-conecta-product-hml-web.service e vivaion-conecta-admin-hml.service: ativos.
+- Timers de outbox de e-mail e sincronização de assinatura: ativos; clamav-daemon.service: ativo.
+- Release apontada por /srv/vivaion-conecta/product-hml/current: 0df1072; manifesto confirma source_commit=0df1072e1fad5df55b141ae2023ca83447c234a0.
+- Banco isolado vivaion_conecta_hml: Alembic 0032_public_profile_photo. O candidato contém a migração 0033_paid_cycle_credit; portanto, o banco HML ainda não a recebeu.
+- API local healthz: HTTP 200. O readyz retornou HTTP 404 na release atual. A tentativa do host de acessar o domínio público HML expirou em 5 segundos; isso não basta para concluir que o domínio esteja fora do ar.
+- Nenhuma release, banco, unidade, timer, DNS ou serviço foi alterado nesta revisão.
+
+### Próximas dependências para concluir homologação
+
+1. Configurar e validar o mapa dos avaliadores no BFF HML; sem isso, decisões humanas ficam corretamente bloqueadas.
+2. Atualizar e testar o BFF HML junto com o receptor Conecta, incluindo MFA, papéis, assinatura, autoaprovação e moderação de avaliação.
+3. Homologar Appmax sandbox: pausa, retomada, data real da próxima cobrança, pedidos múltiplos, reembolsos, timeouts e webhooks atrasados. A retomada automática continua bloqueada.
+4. Validar o emissor Student oficial com consentimento legítimo, contas sintéticas, backfill v7, identidades legadas, cancelamentos e eventos assinados.
+5. Fazer testes integrados de SMTP e ClamAV, restore de backup, migração 0033 em banco isolado HML, smoke tests do HML e rollback operacional.
+6. Investigar por que o endpoint local readyz não existe na release HML atual e por que o acesso público expirou, usando a rotina operacional antes de qualquer publicação.
+7. Somente depois dos gates anteriores, preparar a mudança para conecta.vivaion.com.br com DNS, TLS, callbacks, cookies, CORS e aceite operacional.
+
+**Estado após esta atualização: não homologado e não publicado.** O código e os testes locais avançaram; os gates externos e a migração do HML permanecem pendentes.
