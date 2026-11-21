@@ -97,3 +97,33 @@ ainda não demonstrado, conciliação pendente e evidências de sandbox
 registradas. `readiness_scope=configuration_and_database_evidence` explicita
 que o endpoint não faz um teste de saúde remoto. `benefit_sync_enabled` mostra
 a flag do worker, sem garantir a conclusão da homologação.
+
+
+## Saldo de tempo pago — extensão do contrato (20/11/2026)
+
+A API de assinaturas (`GET /api/v1/admin/subscriptions`) agora expõe
+`paid_balance.provider_release_homologated`, `credit_event_total` e `items`,
+com snapshot por pagamento (captura, saldo restante, liberação, status e prazo de
+proteção **local**). Não representar esse prazo como `next_charge_at` da Appmax.
+O histórico do saldo fica em `paid_cycle_credit_events` e não deve ser apagado.
+
+É obrigatório indicar separadamente `CONECTA_APPMAX_BENEFIT_SYNC_ENABLED` e
+`CONECTA_APPMAX_BALANCE_RELEASE_HOMOLOGATED`. Um saldo consumido sem liberação
+homologada significa **revisão financeira pendente**, não autorização implícita
+para retomar cobrança. Eventos `unexpected_charge_during_protected_balance`
+e `unexpected_provider_resume_during_protection` vão à conciliação.
+
+Consulte [`SALDO_PAGO_APPMAX.md`](SALDO_PAGO_APPMAX.md) para estados,
+exemplos, limites e homologação obrigatória.
+
+
+### Consulta auditável do tempo pago
+
+`GET /api/v1/admin/subscriptions/paid-balance/events` requer
+`conecta:subscriptions:read`, HMAC válido do Dashboard e permite `page`,
+`page_size` (1–100) e `subscription_id` opcional (UUID). A resposta retorna
+`total`, `pages`, `items`, com `action`, `reason`, `previous_seconds`,
+`remaining_seconds`, `old_release_at`, `new_release_at`, `occurred_at` e IDs
+técnicos. Não retorna CPF, e-mail, dados de cartão ou payload bruto do gateway.
+A consulta não recalcula nem confirma direitos: serve para auditoria do ledger
+append-only. A próxima ação operacional continua condicionada à conciliação.

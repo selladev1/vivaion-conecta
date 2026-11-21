@@ -8,7 +8,8 @@ import uuid
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.db.models import CommercialSubscription, CommercialSubscriptionOperation, CommercialSubscriptionPolicy
+from app.db.models import CommercialSubscription, CommercialSubscriptionOperation, CommercialSubscriptionPolicy, PaidCycleCredit
+from app.services.paid_balance import reconcile_paid_credits
 
 _ACTIVE_OPERATION_STATES = ("queued", "retry", "processing")
 
@@ -17,6 +18,11 @@ def _utc(value: datetime | None) -> datetime | None:
     if value is None:
         return None
     return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+
+
+def balance_release_homologated() -> bool:
+    # Explicit operational gate, separate from merely having sandbox credentials.
+    return os.getenv("CONECTA_APPMAX_BALANCE_RELEASE_HOMOLOGATED", "").strip().lower() in {"1", "true", "yes"}
 
 
 def appmax_sync_enabled() -> bool:
@@ -46,16 +52,25 @@ def queue_benefit_subscription_sync(session: Session, account_id: uuid.UUID,
             CommercialSubscriptionOperation.status.in_(_ACTIVE_OPERATION_STATES),
         ).with_for_update()).all()
 
+        credit_until = reconcile_paid_credits(session, subscription, expires_at, now=now)
+        desired_until = max((value for value in (expires_at, credit_until) if value and value > now), default=None)
         action = None
         desired = None
-        if should_pause:
+        if should_pause or (credit_until is not None and credit_until > now):
             if subscription.status == "active" or (
                 subscription.status == "paused" and subscription.benefit_pause_active
-                and _utc(subscription.benefit_pause_until) != expires_at
+                and (_utc(subscription.benefit_pause_until) != desired_until
+                     or subscription.provider_status == "active")
             ):
-                action, desired = "pause", expires_at
+                action, desired = "pause", desired_until
         elif subscription.benefit_pause_active and subscription.status == "paused":
-            action = "activate"
+            # Never hand the gateway control of a preserved paid balance until
+            # exact next-billing semantics have been verified in real sandbox.
+            has_credit = session.scalar(select(PaidCycleCredit.id).where(
+                PaidCycleCredit.subscription_id == subscription.id,
+            ).limit(1)) is not None
+            if not has_credit or balance_release_homologated():
+                action = "activate"
 
         same = next((
             row for row in pending

@@ -32,12 +32,13 @@ from app.commercial_access import commercial_entitlement_accessible
 from app.db.models import (
     Account, AccountBillingProfile, AccountContact, AccountCredential, AccountSession, AccountNotification, AccountReferralCode, AuditEvent, BenefitRule, CommercialCheckoutAttempt, CommercialEntitlement, CommercialPayment, CommercialSubscription, CommercialSubscriptionOperation, CommercialSubscriptionPolicy, DashboardAdminRequest, EmailOutbox, EmailVerificationToken, ExternalIdentity, GamificationBadgeEvent, GamificationConfig, GamificationPointEntry, PasswordSetupToken, PasswordResetToken, ReferralAttribution, ServiceReview, ServiceReviewInvitation,
     ProfessionalDocument, ProfessionalProfile, ProfessionalRequirement, ProfileVersion, ProviderEvent, StaffMembership,
-    StudentAffiliation, StudentCourseCompletion, StudentProductBenefit, StudentBenefitLedgerEntry,
+    StudentAffiliation, StudentCourseCompletion, StudentProductBenefit, StudentBenefitLedgerEntry, PaidCycleCredit, PaidCycleCreditEvent,
 )
 from app.taxonomy import PROFESSIONS, AUDIENCES, TOPICS, normalize, phrase, privacy_violation
 from app.search import search_catalog
 from app.services.profile_drafts import get_profile_draft, save_profile_draft
 from app.services.readiness import database_schema_ready, expected_product_revisions
+from app.services.paid_balance import balance_snapshot, reconcile_paid_credits
 from app.services.student_benefits import apply_student_product_event, calculate_student_benefit_period, refresh_student_benefit_entitlement
 from app.services.gamification import award_points_for_event, compensate_points, evaluate_badges_for_event, reconcile_historical_course_completion_badge, reconcile_historical_course_completion_points, revoke_access_badges
 from app.services.email_outbox import derive_password_setup_token, password_setup_secret, process_email_outbox
@@ -1178,6 +1179,10 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             subscription_counts = db.execute(select(
                 CommercialSubscription.status, func.count()
             ).group_by(CommercialSubscription.status)).all()
+            credit_rows = db.scalars(select(PaidCycleCredit).order_by(
+                PaidCycleCredit.captured_at.desc(), PaidCycleCredit.id.desc()).limit(200)).all()
+            credit_event_total = int(db.scalar(select(func.count()).select_from(PaidCycleCreditEvent)) or 0)
+            from app.services.subscription_sync import balance_release_homologated
             appmax_attention_condition = and_(
                 ProviderEvent.provider == "appmax",
                 ProviderEvent.processing_status == "received",
@@ -1232,6 +1237,13 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 } for row in policies],
                 "commercial_entitlements": {str(status): int(count) for status, count in entitlement_counts},
                 "subscription_totals": {str(status): int(count) for status, count in subscription_counts},
+                "paid_balance": {
+                    "provider_release_homologated": balance_release_homologated(),
+                    "release_requires_live_sandbox_acceptance": True,
+                    "credit_event_total": credit_event_total,
+                    "items": [balance_snapshot(row, now=datetime.now(timezone.utc)) for row in credit_rows],
+                    "limit": 200,
+                },
                 "subscriptions": [{
                     "id": str(row.id),
                     "account_email_masked": (email[:1] + "***@" + email.split("@", 1)[1]) if "@" in email else "***",
@@ -1337,6 +1349,46 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     "unlinked_events": unlinked_appmax_count,
                 },
                 "note": "O checkout só cria assinatura e acesso após a Appmax confirmar pedido, valor e assinatura. Eventos de estorno e contestação ficam em fila e exigem conciliação humana com MFA e auditoria. A homologação de cobrança real e a automação integral de ciclos e pausa por benefício ainda dependem de credenciais e escopos sandbox.",
+            }
+
+    @app.get("/api/v1/admin/subscriptions/paid-balance/events")
+    def dashboard_paid_balance_events(request: Request, page: int = 1,
+                                      page_size: int = 50, subscription_id: str | None = None):
+        if page < 1 or page_size < 1 or page_size > 100:
+            raise HTTPException(422, "Parâmetros de paginação inválidos")
+        try:
+            subscription_uuid = uuid.UUID(subscription_id) if subscription_id else None
+        except ValueError:
+            raise HTTPException(422, "Assinatura inválida") from None
+        identity = verify_dashboard_admin_request(request, "conecta:subscriptions:read")
+        with session_factory() as db:
+            require_admin_actor(db, request, identity)
+            query = select(PaidCycleCreditEvent, PaidCycleCredit.subscription_id).join(
+                PaidCycleCredit, PaidCycleCredit.id == PaidCycleCreditEvent.credit_id,
+            )
+            count_query = select(func.count()).select_from(PaidCycleCreditEvent).join(
+                PaidCycleCredit, PaidCycleCredit.id == PaidCycleCreditEvent.credit_id,
+            )
+            if subscription_uuid is not None:
+                query = query.where(PaidCycleCredit.subscription_id == subscription_uuid)
+                count_query = count_query.where(PaidCycleCredit.subscription_id == subscription_uuid)
+            total = int(db.scalar(count_query) or 0)
+            rows = db.execute(query.order_by(
+                PaidCycleCreditEvent.occurred_at.desc(), PaidCycleCreditEvent.id.desc(),
+            ).limit(page_size).offset((page - 1) * page_size)).all()
+            return {
+                "page": page, "page_size": page_size, "total": total,
+                "pages": (total + page_size - 1) // page_size,
+                "items": [{
+                    "credit_id": str(event.credit_id),
+                    "subscription_id": str(sub_id),
+                    "action": event.action, "reason": event.reason,
+                    "previous_seconds": event.previous_seconds,
+                    "remaining_seconds": event.remaining_seconds,
+                    "old_release_at": event.old_release_at.isoformat() if event.old_release_at else None,
+                    "new_release_at": event.new_release_at.isoformat() if event.new_release_at else None,
+                    "occurred_at": event.occurred_at.isoformat(),
+                } for event, sub_id in rows],
             }
 
     @app.post("/api/v1/admin/subscriptions/appmax-events/resolve")
@@ -2632,6 +2684,29 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 return {"accepted": True, "outcome": "recorded_unlinked_review_required"}
 
             now = datetime.now(timezone.utc)
+            if event_name in {"subscription_charge_success", "subscription_charge_failed", "subscription_resumed"}:
+                _benefit_start, benefit_until, _rule_version = calculate_student_benefit_period(db, subscription.account_id)
+                credit_until = reconcile_paid_credits(db, subscription, benefit_until, now=now)
+                if ((benefit_until is not None and benefit_until > now)
+                        or (credit_until is not None and credit_until > now)):
+                    # An unexpected remote resume or charge is a financial fact
+                    # requiring reconciliation, never permission to erase held time.
+                    provider_event.processing_status = "received"
+                    provider_event.processed_at = None
+                    normalized["reason"] = (
+                        "unexpected_provider_resume_during_protection" if event_name == "subscription_resumed"
+                        else "unexpected_charge_during_protected_balance"
+                    )
+                    normalized["entitlement_applied"] = False
+                    provider_event.normalized_data = normalized
+                    if event_name == "subscription_resumed":
+                        # Remote resumption may be collecting again; preserve
+                        # local entitlement and queue a safe re-pause when the
+                        # verified upstream state is active.
+                        subscription.provider_status = str(verification.get("subscription_status") or "")[:32]
+                        from app.services.subscription_sync import queue_benefit_subscription_sync
+                        queue_benefit_subscription_sync(db, subscription.account_id, benefit_until, now=now)
+                    return {"accepted": True, "outcome": "protected_balance_requires_reconciliation"}
             upstream_status = verification.get("subscription_status")
             if event_name in {"subscription_charge_success", "subscription_charge_failed"}:
                 if not order_id:
@@ -2732,8 +2807,8 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     next_charge = datetime.fromisoformat(str(next_charge_raw)) if next_charge_raw else None
                 except ValueError:
                     next_charge = None
-                if next_charge is not None and next_charge.tzinfo is None:
-                    next_charge = next_charge.replace(tzinfo=timezone.utc)
+                if next_charge is not None and (next_charge.tzinfo is None or next_charge.utcoffset() is None):
+                    raise HTTPException(503, "Data da próxima cobrança sem fuso horário verificável")
                 if next_charge is None or next_charge <= now:
                     raise HTTPException(503, "Cobrança confirmada sem período futuro verificável")
                 if str(upstream_status).lower() in {"cancelled", "canceled"}:
@@ -3687,9 +3762,10 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             except ValueError:
                 next_charge_at = None
             now = datetime.now(timezone.utc)
-            if next_charge_at is not None and next_charge_at.tzinfo is None:
-                next_charge_at = next_charge_at.replace(tzinfo=timezone.utc)
-            next_charge_at = next_charge_at or (now + timedelta(days=31))
+            if next_charge_at is not None and (next_charge_at.tzinfo is None or next_charge_at.utcoffset() is None):
+                raise AppmaxCheckoutError("Provider billing timestamp lacks a verified timezone")
+            if next_charge_at is None or next_charge_at <= now:
+                raise AppmaxCheckoutError("Provider did not verify a future paid billing period")
         except (AppmaxCheckoutError, AppmaxConfigurationError):
             with session_factory() as db, db.begin():
                 row = db.scalar(select(CommercialCheckoutAttempt).where(
@@ -4268,6 +4344,10 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 ReferralAttribution.referrer_account_id == account.id,
                 ReferralAttribution.status == "verified",
             )) or 0)
+            my_credits = db.scalars(select(PaidCycleCredit)
+                .join(CommercialSubscription, CommercialSubscription.id == PaidCycleCredit.subscription_id)
+                .where(CommercialSubscription.account_id == account.id)
+                .order_by(PaidCycleCredit.captured_at.desc()).limit(20)).all()
             expires = expires_at.astimezone(timezone.utc) if expires_at else None
             days_remaining = max(0, (expires.date() - now.date()).days) if expires else None
             return {
@@ -4293,6 +4373,11 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                         "created_at": row.created_at.isoformat() if row.created_at else None,
                     } for row in grants],
                 },
+                "paid_balance": [{
+                    "remaining_seconds": balance_snapshot(row, now=now)["remaining_seconds"],
+                    "protected_until": balance_snapshot(row, now=now)["protected_until"],
+                    "state": row.state,
+                } for row in my_credits],
                 "student_products": [{
                     "nature": item.product_type, "released_at": item.access_released_at.isoformat(),
                     "benefit_months": item.benefit_months,

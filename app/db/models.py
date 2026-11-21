@@ -561,6 +561,55 @@ class CommercialSubscriptionOperation(Base):
     )
 
 
+class PaidCycleCredit(Base):
+    """Frozen paid time remaining when Student eligibility pauses recurring billing.
+
+    The provider's original payment and cycle are immutable source evidence;
+    this record records a separate local entitlement, not a gateway schedule.
+    """
+    __tablename__ = "paid_cycle_credits"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    subscription_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("commercial_subscriptions.id", ondelete="RESTRICT"), nullable=False)
+    payment_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("commercial_payments.id", ondelete="RESTRICT"), nullable=False, unique=True)
+    source_period_starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    source_period_ends_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    captured_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    original_seconds: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    remaining_seconds: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    consumed_seconds: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    release_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    state: Mapped[str] = mapped_column(String(16), nullable=False, default="held")
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+    __table_args__ = (
+        CheckConstraint("original_seconds > 0 AND remaining_seconds >= 0 AND consumed_seconds >= 0", name="ck_paid_cycle_credit_seconds"),
+        CheckConstraint("source_period_ends_at > source_period_starts_at", name="ck_paid_cycle_credit_period"),
+        CheckConstraint("state IN ('held','consuming','consumed','void','review')", name="ck_paid_cycle_credit_state"),
+        Index("ix_paid_cycle_credit_subscription", "subscription_id", "state", "release_at"),
+    )
+
+
+class PaidCycleCreditEvent(Base):
+    """Append-only transitions with stable idempotency keys and no personal data."""
+    __tablename__ = "paid_cycle_credit_events"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    credit_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("paid_cycle_credits.id", ondelete="RESTRICT"), nullable=False)
+    event_key: Mapped[str] = mapped_column(String(180), nullable=False, unique=True)
+    action: Mapped[str] = mapped_column(String(32), nullable=False)
+    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    previous_seconds: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    remaining_seconds: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    old_release_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    new_release_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    reason: Mapped[str] = mapped_column(String(120), nullable=False)
+    __table_args__ = (
+        CheckConstraint("previous_seconds >= 0 AND remaining_seconds >= 0", name="ck_paid_cycle_event_seconds"),
+        Index("ix_paid_cycle_event_credit_time", "credit_id", "occurred_at"),
+    )
+
+
 class CommercialCheckoutAttempt(Base):
     """Minimal server-side link from a Conecta account to a pending Appmax order."""
     __tablename__ = "commercial_checkout_attempts"

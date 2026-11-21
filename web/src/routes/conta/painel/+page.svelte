@@ -6,6 +6,7 @@
     student: { linked: boolean; benefit_starts_at: string | null; benefit_expires_at: string | null; benefit_days_remaining: number | null };
     gamification: { points_total: number; verified_referrals: number; points_history: { event_key: string; points_delta: number; title: string; created_at: string | null }[]; badges: { key: string; title: string; description: string; category: string; created_at: string | null }[] };
     student_products: { nature: string; released_at: string; benefit_months: number }[];
+    paid_balance?: { remaining_seconds: number; protected_until: string | null; state: string }[];
     course_completions: { nature: string; completed_at: string }[];
   };
   let data = $state<Overview | null>(null);
@@ -50,6 +51,21 @@
   <p class="lead">{data.account.email}</p>
   <section class="cards"><article class="card feature"><span>BENEFÍCIO VIVAION</span><h2>{data.student.benefit_days_remaining !== null ? `${data.student.benefit_days_remaining} dias` : data.student.linked ? 'Sem período ativo' : 'Conta não vinculada'}</h2>{#if data.student.benefit_expires_at}<p>Seu período gratuito vai até <strong>{date(data.student.benefit_expires_at)}</strong>. Acesso e conclusão acadêmica são exibidos separadamente.</p>{:else}<p>{data.student.linked ? 'Não há benefício de produto ativo neste momento.' : 'Vincule sua conta Vivaion pelo cadastro profissional para sincronizar produtos e benefícios.'}</p>{/if}<a href="/profissional/rascunho">Ver vínculo Vivaion e perfil</a></article>
   <article class="card score"><span>PONTOS</span><strong>{data.gamification.points_total}</strong><p>{data.gamification.verified_referrals} indicações verificadas</p></article></section>
+  {#if data.paid_balance?.length}
+    <section class="panel" aria-label="Saldo de mensalidade já paga">
+      <h2>Mensalidade já paga: tempo preservado</h2>
+      <p class="muted">O saldo abaixo representa somente períodos de pagamento confirmados e registrados pelo Conecta. A próxima cobrança depende de conciliação com o provedor; este quadro não comprova um agendamento da Appmax.</p>
+      <ul>
+        {#each data.paid_balance as credit}
+          <li>
+            <strong>{credit.state === 'held' ? 'Saldo guardado' : credit.state === 'consuming' ? 'Saldo em utilização' : credit.state === 'void' ? 'Saldo cancelado por ajuste financeiro' : credit.state === 'review' ? 'Saldo sob análise' : 'Saldo encerrado'}</strong>
+            <span>{credit.remaining_seconds > 0 ? `${Math.ceil(credit.remaining_seconds / 86400)} dia(s) de tempo restante` : 'Sem tempo restante'} · {credit.protected_until ? `Proteção local até ${date(credit.protected_until)}` : 'Sem período adicional registrado'}</span>
+          </li>
+        {/each}
+      </ul>
+      <a href="/conta/cobranca">Consultar dados privados de cobrança</a>
+    </section>
+  {/if}
   <section class="panel"><h2>Selos conquistados</h2>{#if data.gamification.badges.length}<ul class="badges">{#each data.gamification.badges as badge}<li><span class="medal">✦</span><div><strong>{badge.title}</strong><small>{badge.description || 'Conquista Vivaion Conecta'} · {badge.category}</small></div></li>{/each}</ul>{:else}<p class="muted">Seus selos aparecerão aqui quando você conquistar um.</p>{/if}</section>
   <section class="panel"><h2>Produtos e formação</h2><p class="muted">Acesso ao produto e conclusão acadêmica são informações diferentes.</p>{#if data.student_products.length}<h3>Acessos liberados</h3><ul>{#each data.student_products as product}<li><strong>{nature(product.nature)}</strong><span>Liberado em {date(product.released_at)} · {product.benefit_months} meses de benefício</span></li>{/each}</ul>{/if}{#if data.course_completions.length}<h3>Conclusões registradas</h3><ul>{#each data.course_completions as completion}<li><strong>{nature(completion.nature)} concluído</strong><span>Concluído em {date(completion.completed_at)}</span></li>{/each}</ul>{/if}{#if !data.student_products.length && !data.course_completions.length}<p class="muted">Nenhum produto ou conclusão Vivaion foi sincronizado com esta conta.</p>{/if}</section>
   <section class="panel"><h2>Convide alguém</h2><p class="muted">A indicação conta depois que a nova pessoa cria a conta e confirma o e-mail.</p>{#if referralUrl}<label>Seu link<input readonly value={referralUrl}/></label><button onclick={copyReferral}>Copiar link</button>{/if}{#if message}<p class="success" role="status">{message}</p>{/if}</section>

@@ -7,11 +7,14 @@ from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import func, select
 
-from app.db.models import CommercialSubscription, CommercialSubscriptionOperation
+from app.db.models import CommercialSubscription, CommercialSubscriptionOperation, PaidCycleCredit
 from app.db.session import create_product_engine, create_session_factory
-from app.services.appmax_api import AppmaxConfigurationError, set_subscription_benefit_pause
+from app.services.appmax_api import AppmaxConfigurationError, AppmaxAmbiguousSubscriptionState, set_subscription_benefit_pause
 from app.services.student_benefits import refresh_student_benefit_entitlement
-from app.services.subscription_sync import appmax_sync_enabled, _utc
+from app.services.subscription_sync import appmax_sync_enabled, balance_release_homologated, _utc
+from app.services.paid_balance import (
+    PaidBalanceReviewRequired, capture_paid_cycle_credit, validate_paid_cycle_source,
+)
 
 LIMIT = 20
 MAX_ATTEMPTS = 8
@@ -70,18 +73,41 @@ def process_one(session_factory, operation_id) -> str:
             operation.updated_at = now
             db.commit()
             return "superseded"
+        if operation.action == "pause" and subscription.status == "active":
+            try:
+                validate_paid_cycle_source(db, subscription, now=now)
+            except PaidBalanceReviewRequired:
+                operation.status = "review"
+                operation.last_error_code = "paid_period_evidence_missing"
+                operation.updated_at = now
+                db.commit()
+                return "review"
+        if operation.action == "activate" and not balance_release_homologated():
+            existing_credit = db.scalar(select(PaidCycleCredit.id).where(
+                PaidCycleCredit.subscription_id == subscription.id,
+            ).limit(1)) is not None
+            if existing_credit:
+                operation.status = "review"
+                operation.last_error_code = "paid_balance_release_not_homologated"
+                operation.updated_at = now
+                db.commit()
+                return "review"
         operation.status = "processing"
         operation.attempts += 1
         operation.updated_at = now
         provider_id = subscription.provider_subscription_id
+        known_owned = bool(subscription.benefit_pause_active and subscription.status == "paused")
         action = operation.action
         desired_until = operation.desired_until
         db.commit()
 
     provider_result_recorded = False
     try:
-        until_date = desired_until.date().isoformat() if action == "pause" and desired_until else None
-        confirmed = asyncio.run(set_subscription_benefit_pause(provider_id, pause_until=until_date))
+        # Do not use provider paused_until as a credit release schedule: its
+        # timezone/automatic billing semantics are not established by the API.
+        confirmed = asyncio.run(set_subscription_benefit_pause(
+            provider_id, pause_until=None, action=action, known_owned=known_owned,
+        ))
         with session_factory() as db:
             subscription = db.scalar(select(CommercialSubscription).where(
                 CommercialSubscription.id == target_id,
@@ -113,6 +139,17 @@ def process_one(session_factory, operation_id) -> str:
             account_id = subscription.account_id
             stale_operation = operation.status != "processing"
             if action == "pause":
+                if subscription.status == "active":
+                    # Snapshot only AFTER remote pause was confirmed. A repeated
+                    # provider callback cannot re-freeze the same payment.
+                    try:
+                        capture_paid_cycle_credit(db, subscription, desired_until, now=now)
+                    except PaidBalanceReviewRequired:
+                        operation.status = "review"
+                        operation.last_error_code = "paid_snapshot_requires_reconciliation"
+                        operation.updated_at = now
+                        db.commit()
+                        return "review"
                 subscription.status = "paused"
                 subscription.paused_at = subscription.paused_at or now
                 subscription.paused_until = desired_until
@@ -140,6 +177,17 @@ def process_one(session_factory, operation_id) -> str:
             refresh_student_benefit_entitlement(db, account_id)
             db.commit()
         return "superseded_provider_state_applied" if stale_operation else "completed"
+    except AppmaxAmbiguousSubscriptionState:
+        with session_factory() as db:
+            operation = db.scalar(select(CommercialSubscriptionOperation).where(
+                CommercialSubscriptionOperation.id == operation_id,
+            ).with_for_update())
+            if operation is not None and operation.status == "processing":
+                operation.status = "review"
+                operation.last_error_code = "provider_pause_ownership_ambiguous"
+                operation.updated_at = datetime.now(timezone.utc)
+                db.commit()
+        return "review"
     except AppmaxConfigurationError:
         with session_factory() as db:
             operation = db.scalar(select(CommercialSubscriptionOperation).where(

@@ -233,3 +233,56 @@ def test_integration_indicators_do_not_mix_student_with_latest_payment_event(api
     assert body["billing_integration"]["entitlements_automated"] is False
     assert body["billing_integration"]["benefit_sync_enabled"] is False
     assert body["billing_integration"]["unlinked_events"] == 1
+
+
+def test_paid_balance_ledger_events_require_signed_subscription_read_permission(api):
+    from app.db.models import CommercialPayment, CommercialSubscription, PaidCycleCredit, PaidCycleCreditEvent
+    engine, client, _root = api
+    now = datetime(2026, 11, 20, 12, tzinfo=timezone.utc)
+    with Session(engine) as db, db.begin():
+        account = Account(id=uuid.uuid4(), email_normalized="credit-admin-synthetic@example.test", status="active")
+        db.add(account)
+        db.flush()
+        subscription = CommercialSubscription(
+            id=uuid.uuid4(), account_id=account.id, provider="appmax",
+            provider_subscription_id="123456797", status="paused",
+            monthly_price_cents=990, policy_version=1,
+        )
+        db.add(subscription)
+        db.flush()
+        payment = CommercialPayment(
+            id=uuid.uuid4(), subscription_id=subscription.id, provider="appmax",
+            provider_order_id="123456799", amount_cents=990, refunded_amount_cents=0,
+            currency="BRL", status="paid",
+        )
+        db.add(payment)
+        db.flush()
+        credit = PaidCycleCredit(
+            id=uuid.uuid4(), subscription_id=subscription.id, payment_id=payment.id,
+            source_period_starts_at=now - timedelta(days=10),
+            source_period_ends_at=now + timedelta(days=20), captured_at=now,
+            original_seconds=20 * 86400, remaining_seconds=20 * 86400,
+            consumed_seconds=0, release_at=now + timedelta(days=30), state="held",
+        )
+        db.add(credit)
+        db.flush()
+        db.add(PaidCycleCreditEvent(
+            id=uuid.uuid4(), credit_id=credit.id, event_key="synthetic-admin-credit-event",
+            action="captured", occurred_at=now, previous_seconds=0,
+            remaining_seconds=20 * 86400, old_release_at=None,
+            new_release_at=credit.release_at, reason="provider_pause_verified",
+        ))
+        subscription_id = str(subscription.id)
+    path = "/api/v1/admin/subscriptions/paid-balance/events"
+    assert client.get(path).status_code in {401, 403}
+    denied = client.get(path, headers=admin_headers("GET", path, permission="conecta:reviews:read"))
+    assert denied.status_code in {401, 403}
+    path_with_query = f"{path}?subscription_id={subscription_id}&page=1&page_size=50"
+    response = client.get(path_with_query, headers=admin_headers("GET", path_with_query, permission="conecta:subscriptions:read"))
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["total"] == 1
+    assert payload["items"][0]["previous_seconds"] == 0
+    assert payload["items"][0]["remaining_seconds"] == 20 * 86400
+    assert "cpf" not in str(payload).lower()
+    assert "email" not in str(payload).lower()

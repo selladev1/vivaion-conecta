@@ -56,6 +56,7 @@ além de verificação de tipos/build e smoke de navegador com integrações sim
 - [Relatório de continuidade para o Codex](docs/RELATORIO_CONTINUIDADE_CODEX.md).
 - [Homologação integrada, bloqueios e futura migração de domínio](docs/HOMOLOGACAO_E_MIGRACAO_CONECTA.md).
 - [Contrato do Dashboard e fronteira de autenticação/MFA](docs/CONTRATO_DASHBOARD_CONECTA.md).
+- [Saldo já pago e gates de liberação Appmax](docs/SALDO_PAGO_APPMAX.md).
 
 `GET /api/v1/readyz` verifica a revisão Alembic esperada da release, sem aplicar
 migrações. `GET /api/v1/healthz` continua verificando conectividade do banco.

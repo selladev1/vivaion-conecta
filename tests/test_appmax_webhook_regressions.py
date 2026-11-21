@@ -124,7 +124,7 @@ def test_paid_replay_never_clears_a_refund_or_chargeback(billing_api, status, re
         assert payment_snapshot(db) == before
 
 
-@pytest.mark.parametrize("invalid_period", [None, "not-a-date", "2000-01-01T00:00:00+00:00"])
+@pytest.mark.parametrize("invalid_period", [None, "not-a-date", "2000-01-01T00:00:00+00:00", "2027-04-01 00:00:00"])
 def test_unverified_period_never_invents_a_paid_access_window(billing_api, invalid_period):
     engine, client, subscription_id, _now, verified = billing_api
     verified["next_charge_at"] = invalid_period
@@ -165,3 +165,57 @@ def test_unexpected_paid_amount_cannot_grant_a_new_cycle(billing_api, amount):
     with Session(engine) as db:
         assert db.get(CommercialSubscription, subscription_id).current_period_ends_at == before
         assert not db.scalars(select(CommercialPayment).where(CommercialPayment.status == "paid")).all()
+
+
+def test_unexpected_recurring_charge_during_protected_paid_time_is_queued_without_access(billing_api):
+    from app.db.models import ProviderEvent, PaidCycleCredit
+    from app.services.paid_balance import capture_paid_cycle_credit
+    engine, client, subscription_id, now, verified = billing_api
+    # The fixture contains a valid paid period but no payment source by default.
+    seed_payment(engine, subscription_id, now)
+    with Session(engine) as db:
+        subscription = db.get(CommercialSubscription, subscription_id)
+        subscription.benefit_pause_active = True
+        subscription.status = "paused"
+        capture_paid_cycle_credit(db, subscription, now + timedelta(days=40), now=now)
+        db.commit()
+    verified.update({"subscription_status": "active", "next_charge_at": (now + timedelta(days=50)).isoformat()})
+    response = callback(client)
+    assert response.status_code == 202
+    assert response.json()["outcome"] == "protected_balance_requires_reconciliation"
+    with Session(engine) as db:
+        stored = db.scalar(select(ProviderEvent).where(ProviderEvent.provider == "appmax"))
+        assert stored.processing_status == "received" and stored.processed_at is None
+        assert stored.normalized_data["reason"] == "unexpected_charge_during_protected_balance"
+        subscription = db.get(CommercialSubscription, subscription_id)
+        assert subscription.status == "paused" and subscription.benefit_pause_active
+        assert db.query(CommercialPayment).count() == 1
+        assert db.query(PaidCycleCredit).count() == 1
+
+
+def test_unexpected_provider_resume_while_credit_protected_queues_repause_without_rebilling(billing_api):
+    from app.db.models import ProviderEvent, PaidCycleCredit, CommercialSubscriptionOperation
+    from app.services.paid_balance import capture_paid_cycle_credit
+    engine, client, subscription_id, now, verified = billing_api
+    seed_payment(engine, subscription_id, now)
+    with Session(engine) as db:
+        subscription = db.get(CommercialSubscription, subscription_id)
+        subscription.benefit_pause_active = True
+        subscription.status = "paused"
+        subscription.provider_status = "paused"
+        capture_paid_cycle_credit(db, subscription, now + timedelta(days=40), now=now)
+        db.commit()
+    verified["subscription_status"] = "active"
+    response = callback(client, event="subscription_resumed")
+    assert response.status_code == 202
+    assert response.json()["outcome"] == "protected_balance_requires_reconciliation"
+    with Session(engine) as db:
+        subscription = db.get(CommercialSubscription, subscription_id)
+        assert subscription.status == "paused" and subscription.benefit_pause_active
+        assert subscription.provider_status == "active"
+        operations = db.scalars(select(CommercialSubscriptionOperation)).all()
+        assert len(operations) == 1 and operations[0].action == "pause"
+        assert db.query(PaidCycleCredit).count() == 1
+        event = db.scalar(select(ProviderEvent).where(ProviderEvent.provider == "appmax"))
+        assert event.processing_status == "received"
+        assert event.normalized_data["reason"] == "unexpected_provider_resume_during_protection"

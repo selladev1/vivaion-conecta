@@ -14,6 +14,7 @@ def test_product_metadata_creates_complete_isolated_schema_on_sqlite():
         "audit_events", "benefit_rules", "commercial_checkout_attempts", "commercial_entitlements",
         "commercial_payments", "commercial_subscription_operations", "commercial_subscription_policies",
         "commercial_subscriptions", "dashboard_admin_requests", "email_outbox",
+        "paid_cycle_credits", "paid_cycle_credit_events",
         "email_verification_tokens", "external_identities", "gamification_badge_ledger",
         "gamification_configs", "gamification_point_ledger", "password_reset_tokens",
         "password_setup_tokens", "professional_documents", "professional_profiles",

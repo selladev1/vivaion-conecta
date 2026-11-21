@@ -151,3 +151,22 @@ Ordem recomendada para a esteira de lançamento:
 - Dia de cobrança: https://docs.appmax.com.br/api-reference/subscriptions/alterar-dia-cobranca
 
 Essas referências descrevem o provedor; os testes locais com respostas simuladas não confirmam sua operação real.
+
+
+## Adendo — saldo pago preservado (20/11/2026)
+
+O P0 ganhou **implementação local verificável**, descrita em
+[`SALDO_PAGO_APPMAX.md`](SALDO_PAGO_APPMAX.md), com nova migração incremental `0033`,
+snapshot único por pedido e ledger append-only. O saldo já pago continua
+**sem homologação real Appmax**. A ativação da flag
+`CONECTA_APPMAX_BALANCE_RELEASE_HOMOLOGATED` depende de provas verificáveis
+sobre a próxima cobrança após o consumo de saldo; não a habilite por suposição.
+
+Não incluir `paused_until` com uma data arbitrária para forçar a cobrança.
+O worker pausa sem data de auto-retomada, verifica ownership, congela o saldo
+após confirmação e mantém a retomada bloqueada quando há crédito anterior e o
+gate de homologação não foi aceito. O callback da Appmax não tem HMAC nativo;
+a segurança depende de reconsulta da API autenticada e análise de divergências.
+
+O checkout não inventa mais 31 dias quando a API não comprova período futuro
+com fuso; a operação segue para conciliação, sem segunda cobrança automática.

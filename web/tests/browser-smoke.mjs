@@ -203,3 +203,21 @@ test('human reviewer sees candidate fields and cannot approve quarantine', async
   await page.getByRole('button',{name:'Próxima →'}).click();
   await page.getByRole('heading',{name:'Revisão sintética 2'}).waitFor();
 });
+
+test('account distinguishes preserved paid days from unverified provider billing date',async()=>{
+  const page=await localPage((path)=>{
+    if(path==='/api/v1/account/overview')return json({
+      account:{email:'synthetic-credit@example.test',status:'active'},
+      student:{linked:true,benefit_starts_at:null,benefit_expires_at:'2027-01-05T12:00:00Z',benefit_days_remaining:46},
+      gamification:{points_total:0,verified_referrals:0,points_history:[],badges:[]},
+      student_products:[],course_completions:[],
+      paid_balance:[{remaining_seconds:5*86400,protected_until:'2027-01-10T12:00:00Z',state:'held'}]
+    });
+    if(path==='/api/v1/referrals/code')return json({referral_url:''});
+  });
+  await page.goto(origin+'/conta/painel');
+  await page.getByRole('heading',{name:'Mensalidade já paga: tempo preservado'}).waitFor();
+  await page.getByText('5 dia(s) de tempo restante',{exact:false}).waitFor();
+  await page.getByText('Saldo guardado',{exact:true}).waitFor();
+  await page.getByText('não comprova um agendamento da Appmax',{exact:false}).waitFor();
+});
