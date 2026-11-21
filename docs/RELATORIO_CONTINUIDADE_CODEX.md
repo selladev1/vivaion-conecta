@@ -382,3 +382,21 @@ Em continuidade ao trabalho da área financeira, foi implementado no mesmo check
 - A interface deixa claro que o prazo de proteção local não é a próxima cobrança Appmax e que operações financeiras exigem conciliação humana/MFA. Não foram adicionados controles para reembolso, resolução ou retomada.
 - Validação após as mudanças: cinco testes unitários do BFF passaram; TypeScript do backend e frontend passou; build Vite passou (avisos existentes de chunks/dynamic imports grandes); diff check passou. O branch Dashboard terminou limpo.
 - Ainda não houve deploy. O BFF HML ativo continua na release 6db41d sem essa correção. Configuração de identidade verificada dos operadores é necessária antes de ativar decisões humanas no receptor novo.
+
+### SMTP e ClamAV — validação operacional limitada (21/11/2026)
+
+- A configuração HML, consultada pela interface de leitura com segredos ocultos, aponta para o host SMTP dedicado e confirma que usuário autenticado e remetente correspondem à caixa própria do Conecta. Nenhum valor de senha foi lido ou exposto neste registro.
+- A tentativa de validar o transporte SMTP não pôde ser executada: o acesso disponibilizado à VPS neste turno é estritamente somente leitura. Não foi enviada mensagem. A autorização anterior para um único teste para o endereço sintético indicado continua válida, mas é necessário executar o envio pela rotina operacional autorizada ou disponibilizar uma ferramenta de execução aprovada.
+- O scanner ClamAV foi exercitado localmente no código HML ativo com um PDF sintético limpo em quarentena; retornou estado limpo. O arquivo temporário foi removido. Isso não substitui teste de arquivo infectado EICAR, falha do daemon, quarentena, reanálise e integração completa de upload no HML.
+- Não houve alteração de configuração, serviço, outbox ou arquivo na VPS. O e-mail e a integração completa SMTP/ClamAV permanecem como gate de homologação.
+
+
+
+### Atualização de integração BFF HML — 21/11/2026
+
+- No worktree HML existente `/srv/vivaion-dev/worktrees/dashboard-conecta-admin-hml`, o BFF foi atualizado para assinar a identidade Conecta verificada nas duas decisões de avaliação e encaminhar o histórico paginado de créditos. A consulta GET assina caminho e query completos.
+- A tela HML de Assinaturas agora mostra a trilha append-only de créditos pagos, os períodos, motivo e datas, e informa que o saldo local não substitui a cobrança Appmax.
+- O script `deploy-conecta-admin-hml.sh` valida e preserva o mapa de operadores no arquivo de ambiente root-only quando houver configuração. Isso evita perder os vínculos após um release.
+- Commit local: `1b99870f fix(conecta-hml): sign reviewer identity and expose credit ledger` (seis arquivos). Testes da identidade: 4 passaram; `pnpm run typecheck` passou; build da interface passou (com avisos preexistentes de chunks grandes/imports dinâmicos); `bash -n` e `git diff --check` passaram. Nenhum push ou deploy foi feito.
+- A configuração HML ainda não contém `CONECTA_ADMIN_REVIEWER_LINKS_JSON`. Portanto, as decisões devem falhar fechadas até que os UUIDs dos operadores sejam validados e mapeados; não inferir vínculos por e-mail nem configurar `unlinked` sem verificação institucional.
+- O arquivo de ambiente HML já tem segredo HMAC comum entre BFF e API, mas o BFF atualizado e a API candidata ainda precisam ser liberados juntos para compatibilidade de assinatura.
