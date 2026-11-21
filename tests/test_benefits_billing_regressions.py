@@ -13,7 +13,7 @@ from sqlalchemy.pool import StaticPool
 from app.db.models import (
     Account, Base, BenefitRule, CommercialSubscription,
     CommercialSubscriptionOperation, CommercialSubscriptionPolicy,
-    StudentAffiliation, StudentBenefitLedgerEntry,
+    StudentAffiliation, StudentBenefitLedgerEntry, StudentProductBenefit,
 )
 from app.services.student_benefits import (
     apply_student_product_event, calculate_student_benefit_period,
@@ -55,8 +55,7 @@ def seed_subscription(db, *, status="active", benefit_pause_active=False, until=
     return account, subscription
 
 
-@pytest.mark.parametrize("next_fraction", ["0.20", "0.30"])
-def test_adjustment_reaffirmation_or_compensation_never_erases_consumed_time(db, monkeypatch, next_fraction):
+def test_partial_refund_revokes_full_product_benefit_and_full_payment_restores_it(db, monkeypatch):
     import app.services.student_benefits as benefits
 
     class Clock(datetime):
@@ -78,24 +77,81 @@ def test_adjustment_reaffirmation_or_compensation_never_erases_consumed_time(db,
         ),
     ])
     db.flush()
-    for index, fraction in enumerate(["1", "0.20", next_fraction]):
-        result = apply_student_product_event(
-            db, account_id=account.id, event_id=f"synthetic-adjustment-{index}",
-            source_reference="synthetic-purchase", product_type="pos_graduacao",
-            access_released_at=release, changed_at=release + timedelta(minutes=index + 1),
-            active=True, benefit_fraction=fraction,
-        )
-        assert result == "benefit_updated"
-        if index == 1:
-            _, refund_expiry, _ = calculate_student_benefit_period(db, account.id)
-            assert refund_expiry == NOW
+    grant = apply_student_product_event(
+        db, account_id=account.id, event_id="synthetic-grant",
+        source_reference="synthetic-purchase", product_type="pos_graduacao",
+        access_released_at=release, changed_at=release + timedelta(minutes=1),
+        active=True, benefit_fraction="1",
+    )
+    assert grant == "benefit_updated"
+    revoked = apply_student_product_event(
+        db, account_id=account.id, event_id="synthetic-partial-refund",
+        source_reference="synthetic-purchase", product_type="pos_graduacao",
+        access_released_at=release, changed_at=release + timedelta(minutes=2),
+        active=True, benefit_fraction="0.20",
+    )
+    assert revoked == "benefit_updated"
+    with db.no_autoflush:
+        assert db.query(StudentProductBenefit).filter_by(source_reference="synthetic-purchase").one().status == "revoked"
+    assert calculate_student_benefit_period(db, account.id) == (None, None, 0)
+
+    restored = apply_student_product_event(
+        db, account_id=account.id, event_id="synthetic-full-payment",
+        source_reference="synthetic-purchase", product_type="pos_graduacao",
+        access_released_at=release, changed_at=release + timedelta(minutes=3),
+        active=True, benefit_fraction="1",
+    )
+    assert restored == "benefit_updated"
     _, final_expiry, _ = calculate_student_benefit_period(db, account.id)
-    assert final_expiry >= refund_expiry
+    assert final_expiry is not None and final_expiry > NOW
     entries = db.scalars(select(StudentBenefitLedgerEntry).order_by(StudentBenefitLedgerEntry.source_changed_at)).all()
     assert len(entries) == 3
-    assert entries[0].new_fraction == 1
+    assert [entry.action for entry in entries] == ["grant", "revocation", "compensation"]
+    assert entries[1].new_fraction == 0
     assert entries[1].consumed_seconds == 180 * 86400
     assert entries[2].effective_duration_seconds >= entries[1].effective_duration_seconds
+
+
+def test_partial_refund_cancels_only_that_product_and_preserves_other_product_benefit(db, monkeypatch):
+    import app.services.student_benefits as benefits
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOW if tz else NOW.replace(tzinfo=None)
+
+    monkeypatch.setattr(benefits, "datetime", Clock)
+    account = seed_account(db)
+    pos_release = NOW - timedelta(days=180)
+    course_release = NOW - timedelta(days=90)
+    db.add_all([
+        StudentAffiliation(
+            account_id=account.id, issuer="https://student.example.test", subject="student-with-two-products",
+            status="active", last_event_id="link-two-products", source_changed_at=pos_release,
+        ),
+        BenefitRule(provider="vivaion_student", product_reference="pos_graduacao", benefit_type="exemption", duration_months=12, version=1, active=True),
+        BenefitRule(provider="vivaion_student", product_reference="curso_livre", benefit_type="exemption", duration_months=3, version=1, active=True),
+    ])
+    db.flush()
+    apply_student_product_event(
+        db, account_id=account.id, event_id="pos-paid", source_reference="pos-purchase",
+        product_type="pos_graduacao", access_released_at=pos_release,
+        changed_at=pos_release, active=True,
+    )
+    apply_student_product_event(
+        db, account_id=account.id, event_id="course-paid", source_reference="course-purchase",
+        product_type="curso_livre", access_released_at=course_release,
+        changed_at=course_release, active=True,
+    )
+    apply_student_product_event(
+        db, account_id=account.id, event_id="pos-partial-refund", source_reference="pos-purchase",
+        product_type="pos_graduacao", access_released_at=pos_release,
+        changed_at=NOW + timedelta(seconds=1), active=True, benefit_fraction="0.5",
+    )
+    products = {row.source_reference: row.status for row in db.query(StudentProductBenefit).all()}
+    assert products == {"pos-purchase": "revoked", "course-purchase": "active"}
+    _, expiry, _ = calculate_student_benefit_period(db, account.id)
+    assert expiry is not None and expiry > NOW
 
 
 def test_benefit_revoked_before_pause_is_sent_supersedes_pending_pause(db):

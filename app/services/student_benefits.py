@@ -176,7 +176,12 @@ def apply_student_product_event(session: Session, *, account_id: uuid.UUID,
                                 product_type: str, access_released_at: datetime,
                                 changed_at: datetime, active: bool,
                                 benefit_fraction: Decimal | float | str = Decimal("1")) -> str:
-    """Apply a trusted Student grant, partial refund, full reversal, or compensation."""
+    """Apply a trusted Student product grant or revoke its full benefit.
+
+    A product only grants Conecta time while it is fully paid. A later partial
+    refund or unpaid balance revokes the remaining benefit for that product;
+    time already used remains in the append-only ledger.
+    """
     if product_type not in PRODUCT_TYPES:
         raise ValueError("Unsupported Vivaion product type")
     account = session.scalar(select(Account).where(Account.id == account_id).with_for_update())
@@ -208,9 +213,13 @@ def apply_student_product_event(session: Session, *, account_id: uuid.UUID,
         if _utc(row.access_released_at) != access_released_at:
             raise ValueError("Purchase reference access release date changed")
     elif active and fraction != Decimal("1"):
-        # Installments do not create duplicate or partial grants. A reduced fraction
-        # is accepted only as a later adjustment to an already granted purchase.
+        # A new purchase is not eligible until Student confirms full payment.
         return "ignored_incomplete_purchase"
+
+    if row is not None and active and fraction < Decimal("1"):
+        # A later partial refund or unpaid installment cancels this product's
+        # remaining benefit instead of shortening it proportionally.
+        active = False
 
     segments_before = {item["source_reference"]: item for item in _student_benefit_segments(session, account_id)}
     previous_fraction = Decimal(str(row.benefit_fraction)) if row is not None else None

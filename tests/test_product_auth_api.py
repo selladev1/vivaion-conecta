@@ -809,7 +809,7 @@ def test_student_product_benefits_sum_calendar_months_idempotently_and_revoke(se
         assert db.query(StudentProductBenefit).filter_by(account_id=account_id, status="active").count() == 2
 
 
-def test_student_partial_refund_preserves_consumed_period_and_is_auditable(setup_api, monkeypatch):
+def test_student_partial_refund_revokes_product_benefit_and_is_auditable(setup_api, monkeypatch):
     engine, _mailer, client = setup_api
     secret = "s" * 40
     monkeypatch.setenv("VIVAION_WEBHOOK_SECRET", secret)
@@ -862,11 +862,13 @@ def test_student_partial_refund_preserves_consumed_period_and_is_auditable(setup
     assert adjusted.status_code == 202
     with Session(engine) as db:
         entitlement = db.scalar(select(CommercialEntitlement))
-        partial_expiry = entitlement.expires_at.replace(tzinfo=timezone.utc)
-        assert now + timedelta(days=60) < partial_expiry < now + timedelta(days=120)
-        entry = db.scalar(select(StudentBenefitLedgerEntry).where(StudentBenefitLedgerEntry.action == "partial_refund"))
+        product = db.scalar(select(StudentProductBenefit).where(StudentProductBenefit.source_reference == source_reference))
+        assert product is not None and product.status == "revoked"
+        assert entitlement.status == "revoked"
+        entry = db.scalar(select(StudentBenefitLedgerEntry).where(StudentBenefitLedgerEntry.action == "revocation"))
         assert entry is not None and entry.consumed_seconds >= 150 * 86400
-        assert entry.duration_delta_seconds < 0
+        assert entry.new_fraction == 0
+        assert entry.effective_duration_seconds == entry.consumed_seconds
 
     revoked = product_event_payload(
         event_type="student.conecta.product_revoked", subject=subject,
@@ -879,7 +881,7 @@ def test_student_partial_refund_preserves_consumed_period_and_is_auditable(setup
         row = db.scalar(select(StudentProductBenefit).where(StudentProductBenefit.source_reference == source_reference))
         assert row.status == "revoked"
         entries = db.scalars(select(StudentBenefitLedgerEntry).order_by(StudentBenefitLedgerEntry.recorded_at, StudentBenefitLedgerEntry.action)).all()
-        assert [entry.action for entry in entries] == ["grant", "partial_refund", "revocation"]
+        assert [entry.action for entry in entries] == ["grant", "revocation", "revocation"]
         assert entries[-1].consumed_seconds >= entries[1].consumed_seconds
         assert entries[-1].effective_duration_seconds == entries[-1].consumed_seconds
         assert db.scalar(select(CommercialEntitlement).where(CommercialEntitlement.source == "student_link")).status == "revoked"
