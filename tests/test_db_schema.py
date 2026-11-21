@@ -13,7 +13,7 @@ def test_product_metadata_creates_complete_isolated_schema_on_sqlite():
         "account_notifications", "account_referral_codes", "account_sessions", "accounts",
         "audit_events", "benefit_rules", "commercial_checkout_attempts", "commercial_entitlements",
         "commercial_payments", "commercial_subscription_operations", "commercial_subscription_policies",
-        "commercial_subscriptions", "dashboard_admin_requests", "email_outbox",
+        "commercial_subscriptions", "dashboard_admin_requests", "dashboard_reviewer_links", "email_outbox",
         "paid_cycle_credits", "paid_cycle_credit_events",
         "email_verification_tokens", "external_identities", "gamification_badge_ledger",
         "gamification_configs", "gamification_point_ledger", "password_reset_tokens",
