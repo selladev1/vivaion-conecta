@@ -998,6 +998,61 @@ def test_document_upload_stays_quarantined_and_submission_is_blocked_without_sca
     assert client.get(f"/api/v1/admin/documents/{doc.id}").status_code == 403
 
 
+def test_profile_submission_requires_professional_evidence_not_only_public_photo(setup_api, tmp_path, monkeypatch):
+    import app.product_app as product_app
+    import app.services.documents as documents_service
+
+    engine, _mailer, client = setup_api
+    storage = tmp_path / "private"
+    monkeypatch.setenv("CONECTA_DOCUMENT_STORAGE", str(storage))
+    original_store = documents_service.store_private_document
+    monkeypatch.setattr(product_app, "store_private_document", lambda data, *, storage_root:
+        original_store(data, storage_root=storage_root, scanner=lambda _path: "clean"))
+    with Session(engine) as db, db.begin():
+        db.add(ProfessionalRequirement(
+            id=uuid.uuid4(), profession_code="psicanalise", version=1,
+            label="Psicanálise", classification="unregulated_activity",
+            requirements={"requires_registration": False, "required_document_types": []},
+            source_urls=[], active=True, created_by="test",
+        ))
+        account = Account(id=uuid.uuid4(), email_normalized="psychoanalyst@example.test", status="active")
+        db.add(account)
+        db.flush()
+        session_token, csrf, _row = create_session(db, account.id)
+    client.cookies.set("conecta_session", session_token)
+    client.cookies.set("conecta_csrf", csrf)
+    draft = client.put("/api/v1/professionals/draft", json={
+        "profession_code": "psicanalise", "display_name": "Profissional em revisão",
+        "headline": "Atendimento em psicanálise", "city": "São Paulo", "state": "SP",
+        "about": "Perfil enviado para verificação humana.",
+    }, headers={**WRITE_HEADERS, "X-CSRF-Token": csrf})
+    assert draft.status_code == 200
+    version_id = draft.json()["version_id"]
+    image = b"\x89PNG\r\n\x1a\npublic-profile-photo"
+    photo = client.post(
+        f"/api/v1/professionals/documents?version_id={version_id}&document_type=profile_photo",
+        content=image,
+        headers={**WRITE_HEADERS, "X-CSRF-Token": csrf, "Content-Type": "application/octet-stream"},
+    )
+    assert photo.status_code == 202 and photo.json()["scan_status"] == "clean"
+    blocked = client.post("/api/v1/professionals/submit", json={}, headers={
+        **WRITE_HEADERS, "X-CSRF-Token": csrf,
+    })
+    assert blocked.status_code == 409
+    assert "comprovação profissional" in blocked.json()["detail"].casefold()
+
+    evidence = client.post(
+        f"/api/v1/professionals/documents?version_id={version_id}&document_type=other",
+        content=b"%PDF-1.4\nqualification evidence",
+        headers={**WRITE_HEADERS, "X-CSRF-Token": csrf, "Content-Type": "application/octet-stream"},
+    )
+    assert evidence.status_code == 202 and evidence.json()["scan_status"] == "clean"
+    submitted = client.post("/api/v1/professionals/submit", json={}, headers={
+        **WRITE_HEADERS, "X-CSRF-Token": csrf,
+    })
+    assert submitted.status_code == 202 and submitted.json()["status"] == "pending_review"
+
+
 def test_clean_document_human_review_and_commercial_publication_gate(setup_api, tmp_path, monkeypatch):
     import app.product_app as product_app
     import app.services.documents as documents_service

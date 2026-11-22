@@ -356,15 +356,15 @@
     {#if versionId}
       <section class="documents">
         <h2>Documentos profissionais</h2>
-        <p>Envie diploma, registro profissional ou certificados em PDF, JPG ou PNG. Arquivos de até 8 MB ficam privados e só a equipe autorizada pode acessá-los.</p>
+        <p>Envie ao menos uma comprovação profissional compatível com os requisitos da sua área: diploma, registro, certificado ou outra evidência solicitada. A foto de perfil é separada e não substitui essa comprovação. PDFs, JPGs ou PNGs de até 8 MB ficam privados e só a equipe autorizada pode acessá-los.</p>
         <form class="upload" onsubmit={uploadDocument}>
-          <label>Tipo de documento<select bind:value={documentType}><option value="professional_registration">Registro profissional ou documento do órgão competente</option><option value="diploma">Diploma ou formação</option><option value="specialty_certificate">Título ou habilitação</option><option value="profile_photo">Foto profissional pública</option><option value="other">Outro documento</option></select></label>
+          <label>Tipo de documento<select bind:value={documentType}><option value="professional_registration">Registro profissional ou documento do órgão competente</option><option value="diploma">Diploma ou formação</option><option value="specialty_certificate">Título ou habilitação</option><option value="profile_photo">Foto profissional pública</option><option value="other">Outra comprovação profissional</option></select></label>
           <label>Escolha um documento<input bind:this={fileInput} type="file" accept={documentType === 'profile_photo' ? 'image/jpeg,image/png' : 'application/pdf,image/jpeg,image/png'} required /></label>
           <button disabled={uploading || saving || submitting}>{uploading ? 'Enviando…' : 'Enviar documento'}</button>
         </form>
         {#if documents.length}
           <ul>{#each documents as document}
-            <li><span>{({ diploma: 'Diploma ou formação', professional_registration: 'Registro profissional ou documento do órgão competente', specialty_certificate: 'Título ou habilitação', profile_photo: 'Foto profissional pública', other: 'Outro documento' } as Record<string, string>)[document.document_type] ?? 'Documento'} · {document.media_type} · {(document.size_bytes / 1024).toFixed(0)} KB · {document.scan_status === 'clean' ? 'Verificado' : document.scan_status === 'rejected' ? 'Rejeitado pela verificação' : 'Em quarentena'}</span><button class="remove" type="button" disabled={submitting || uploading || saving} onclick={() => deleteDocument(document.document_id)}>Remover</button></li>
+            <li><span>{({ diploma: 'Diploma ou formação', professional_registration: 'Registro profissional ou documento do órgão competente', specialty_certificate: 'Título ou habilitação', profile_photo: 'Foto profissional pública', other: 'Outra comprovação profissional' } as Record<string, string>)[document.document_type] ?? 'Documento'} · {document.media_type} · {(document.size_bytes / 1024).toFixed(0)} KB · {document.scan_status === 'clean' ? 'Verificado' : document.scan_status === 'rejected' ? 'Rejeitado pela verificação' : 'Em quarentena'}</span><button class="remove" type="button" disabled={submitting || uploading || saving} onclick={() => deleteDocument(document.document_id)}>Remover</button></li>
           {/each}</ul>
         {:else}<p class="empty">Nenhum documento enviado para este rascunho.</p>{/if}
         {#if dirty}<p class="hint" role="status">Você alterou o perfil. Salve o rascunho antes de enviar para avaliação.</p>{/if}

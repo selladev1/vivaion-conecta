@@ -4870,6 +4870,9 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 if not all(str(content.get(field, "")).strip() for field in registration_fields):
                     raise HTTPException(409, "Informe os dados de registro exigidos para sua profissão")
             clean_document_types = {document.document_type for document in documents if document.scan_status == "clean"}
+            evidence_document_types = {"diploma", "professional_registration", "specialty_certificate", "other"}
+            if not clean_document_types.intersection(evidence_document_types):
+                raise HTTPException(409, "Envie ao menos uma comprovação profissional verificada; foto de perfil não substitui diploma, registro, certificado ou outra evidência")
             missing_documents = set(requirements.get("required_document_types", [])) - clean_document_types
             if missing_documents:
                 raise HTTPException(409, "Envie os documentos obrigatórios para esta área profissional")
