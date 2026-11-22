@@ -213,21 +213,14 @@ def persist_sandbox_external_id(value: str) -> None:
         raise
 
 
-def ensure_sandbox_external_id() -> str:
-    """Return one stable installation ID across repeated Appmax health checks."""
+def rotate_sandbox_external_id() -> str:
+    """Issue and persist the fresh UUID required by an Appmax install health check."""
     destination = _external_id_path()
     destination.parent.mkdir(parents=True, exist_ok=True)
     lock_path = destination.with_name(f".{destination.name}.lock")
     lock_fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
     try:
         fcntl.flock(lock_fd, fcntl.LOCK_EX)
-        try:
-            raw = destination.read_text(encoding="ascii").strip()
-            parsed = uuid.UUID(raw)
-            if parsed.version in {1, 2, 3, 4, 5}:
-                return str(parsed)
-        except (FileNotFoundError, OSError, ValueError, AttributeError):
-            pass
         value = str(uuid.uuid4())
         persist_sandbox_external_id(value)
         return value

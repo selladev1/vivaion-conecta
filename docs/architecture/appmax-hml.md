@@ -25,6 +25,10 @@ As credenciais devem existir somente em `/etc/vivaion-conecta-product-hml.env`, 
 - `APPMAX_SANDBOX_SITE_ID`
 - `APPMAX_SANDBOX_APP_ID`
 
+A URL de validação da instalação Appmax é `https://conecta-hml.vivaion.com.br/api/v1/integrations/appmax/validate`. A Appmax envia o `app_id` numérico no health check; o Conecta valida esse identificador, gera e persiste um UUID v4 novo e devolve o mesmo `external_id` no corpo. O checkout usa o último valor persistido. O identificador não deve ser copiado de testes sintéticos da ferramenta de validação; a instalação aprovada via `/app/client/generate` é que vincula o valor ao merchant.
+
+As credenciais usadas por `/v1/*` precisam ser as credenciais **do merchant/loja** geradas ao instalar o app, não apenas o par de credenciais de desenvolvedor do aplicativo. As credenciais do app autorizam o fluxo de instalação; as do merchant autorizam clientes, pedidos, pagamentos e assinaturas. Para concluir checkout tokenizado, também é necessário registrar o UUID do app, o `site_id`, o App Numerical ID e completar a instalação sandbox para produzir o `external_id`.
+
 A aplicação precisa de escopos de leitura de assinaturas e pedidos para validar callbacks. A fila transacional de pausa/retomada está implementada na migration `0021_subscription_ops`. O timer executa a cada minuto, mas `CONECTA_APPMAX_BENEFIT_SYNC_ENABLED` permanece desativado por padrão. Antes de habilitá-lo, configure escopos sandbox de escrita e homologue pausa, extensão de data, retomada, retries e estados ambíguos.
 
 ## Checkout e ligacao comercial

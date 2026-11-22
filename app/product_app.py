@@ -2684,9 +2684,9 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             raise HTTPException(422, "O app_id numérico é obrigatório")
         if str(app_id) != configured_app_id:
             raise HTTPException(403, "Appmax app_id não autorizado")
-        from app.services.appmax_api import ensure_sandbox_external_id
+        from app.services.appmax_api import rotate_sandbox_external_id
         try:
-            external_id = ensure_sandbox_external_id()
+            external_id = rotate_sandbox_external_id()
         except (OSError, ValueError):
             raise HTTPException(503, "Não foi possível persistir o external_id da instalação Appmax") from None
         return JSONResponse(
