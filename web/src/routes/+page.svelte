@@ -135,7 +135,7 @@
     </div>
     <form class="search-panel" onsubmit={search}>
       <label class="query-field"><span>O que você procura?</span><input bind:value={query} maxlength="600" placeholder="Ex.: meu filho fala poucas palavras" autocomplete="off" /></label>
-      <label><span>Profissão</span><select bind:value={profession}><option value="">Todas</option>{#if catalog}{#each Object.entries(catalog.professions) as [code, label]}<option value={code}>{label}</option>{/each}{/if}</select></label>
+      <label><span>Profissão ou área de atuação</span><select bind:value={profession}><option value="">Todas</option>{#if catalog}{#each Object.entries(catalog.professions) as [code, label]}<option value={code}>{label}</option>{/each}{/if}</select></label>
       <label><span>Cidade</span><select bind:value={city}><option value="">Todas</option>{#if catalog}{#each catalog.cities as place}<option value={place}>{place}</option>{/each}{/if}</select></label>
       <button class="search-button" type="submit" disabled={loading}>{loading ? 'Buscando…' : 'Buscar'} <span aria-hidden="true">→</span></button>
     </form>
