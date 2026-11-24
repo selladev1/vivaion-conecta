@@ -106,7 +106,7 @@ for path in sorted(root.rglob("*")):
         })
 (root / "release-manifest.json").write_text(json.dumps({"schema_version": 2, "source_commit": commit, "files": files}, sort_keys=True) + "\n")
 PYMANIFEST
-"$PREVIOUS/venv/bin/python" "$STAGING/tools/verify_release.py" "$STAGING"
+PYTHONDONTWRITEBYTECODE=1 "$PREVIOUS/venv/bin/python" "$STAGING/tools/verify_release.py" "$STAGING"
 chown -R root:root "$STAGING"
 find "$STAGING" -type d -exec chmod 755 {} +
 find "$STAGING" -type f -exec chmod 644 {} +
