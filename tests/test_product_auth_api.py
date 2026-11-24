@@ -1103,6 +1103,11 @@ def test_clean_document_human_review_and_commercial_publication_gate(setup_api, 
     client.cookies.set("conecta_csrf", reviewer_csrf)
     queue = client.get("/api/v1/admin/reviews")
     assert queue.status_code == 200 and queue.json()["items"][0]["version_id"] == pending_id
+    pre_review = queue.json()["items"][0]["automated_review"]
+    assert pre_review["status"] == "ready_for_human_review"
+    assert pre_review["requires_human_decision"] is True
+    assert pre_review["automatic_approval"] is False
+    assert pre_review["external_registry_review"] == "human_required"
     download = client.get(f"/api/v1/admin/documents/{doc_id}")
     assert download.status_code == 200 and download.content.startswith(b"%PDF-")
     decision = client.post("/api/v1/admin/reviews/decision", json={

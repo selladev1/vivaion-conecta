@@ -44,6 +44,7 @@ from app.services.gamification import award_points_for_event, compensate_points,
 from app.services.email_outbox import derive_password_setup_token, password_setup_secret, process_email_outbox
 from app.services.documents import MAX_DOCUMENT_BYTES, detect_media_type, remove_private_document, scan_private_file, store_private_document
 from app.services.professionals import decide_profile_version, submit_profile_version
+from app.services.professional_review_checks import build_professional_pre_review
 from app.services.auth import (
     authenticate,
     check_csrf,
@@ -4934,10 +4935,17 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     ProfessionalDocument.profile_version_id == version.id
                 ).order_by(ProfessionalDocument.created_at, ProfessionalDocument.id)).all()
                 content = version.content if isinstance(version.content, dict) else {}
+                requirement_snapshot = version.requirements_snapshot if isinstance(version.requirements_snapshot, dict) else {}
+                automated_review = build_professional_pre_review(
+                    content,
+                    requirement_snapshot,
+                    [{"document_type": doc.document_type, "scan_status": doc.scan_status} for doc in docs],
+                )
                 results.append({
                     "professional_id": str(profile.id), "version_id": str(version.id),
                     "version_number": version.version_number, "profession_code": profile.profession_code,
-                    "requirements_snapshot": version.requirements_snapshot or {},
+                    "requirements_snapshot": requirement_snapshot,
+                    "automated_review": automated_review,
                     "submitted_at": version.submitted_at.isoformat() if version.submitted_at else None,
                     "public_profile": {key: content.get(key) for key in (
                         "display_name", "headline", "city", "state", "about", "education", "experience",
