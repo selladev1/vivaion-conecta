@@ -99,9 +99,14 @@ root, commit = pathlib.Path(sys.argv[1]), sys.argv[2]
 files = []
 for path in sorted(root.rglob("*")):
     if path.is_file() and path.name != "release-manifest.json":
-        files.append({"path": path.relative_to(root).as_posix(), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()})
-(root / "release-manifest.json").write_text(json.dumps({"schema_version": 1, "source_commit": commit, "files": files}, sort_keys=True) + "\n")
+        files.append({
+            "path": path.relative_to(root).as_posix(),
+            "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+            "size": path.stat().st_size,
+        })
+(root / "release-manifest.json").write_text(json.dumps({"schema_version": 2, "source_commit": commit, "files": files}, sort_keys=True) + "\n")
 PYMANIFEST
+"$PREVIOUS/venv/bin/python" "$STAGING/tools/verify_release.py" "$STAGING"
 chown -R root:root "$STAGING"
 find "$STAGING" -type d -exec chmod 755 {} +
 find "$STAGING" -type f -exec chmod 644 {} +
