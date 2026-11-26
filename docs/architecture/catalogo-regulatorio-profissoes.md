@@ -49,3 +49,23 @@ Fisioterapia, Nutrição, Pedagogia e outras formações podem participar de ser
 ## Próxima implementação
 
 Transformar esta matriz num catálogo configurável no painel Vivaion Conecta, com versão e trilha de auditoria, e migrar a lista fixa atual somente após revisão da equipe responsável. O ponto em aberto é a política interna de evidência mínima para categorias sem conselho e a aprovação da lista inicial de escopos que aparecerão na busca.
+
+
+## Atualização de fontes oficiais — 21/11/2026
+
+Esta conferência atualiza o estado das fontes, sem substituir análise jurídica ou a aprovação da equipe responsável:
+
+- Psicopedagogia: a Lei nº 15.519/2026 entrou em vigor; o art. 2º aparece vetado no texto promulgado. O Congresso Nacional lista o VET 54/2026 como “Não Apreciado” nesta consulta. Não presumir conselho profissional nem impor requisitos de formação que constavam do dispositivo vetado; manter evidências internas de formação, experiência e escopo, sujeitas à política aprovada pela Vivaion.
+- Musicoterapia: a Lei nº 14.842/2024, art. 3º, descreve vias de qualificação (graduação reconhecida no Brasil, diploma estrangeiro revalidado, pós-graduação lato sensu concluída no prazo de transição legal ou comprovação de atuação anterior pelo prazo previsto). O art. 4º está vetado. A revisão deve registrar qual via documental sustenta cada perfil.
+- Psicomotricidade: a Lei nº 13.794/2019, art. 2º, contém vias de qualificação, incluindo formação superior, especialização transitória concluída no prazo legal, atuação anterior comprovada e diploma estrangeiro revalidado. O art. 2º, inciso I, e os arts. 4º a 8º aparecem vetados; não exigir inscrição em conselho de psicomotricidade.
+- Psicologia: a Lei nº 4.119/1962 regulamenta a profissão de psicólogo; exigir a inscrição aplicável no CRP para publicar como psicólogo e manter títulos de especialista como alegações distintas, verificadas separadamente.
+- Psicoterapia: o CFP continua descrevendo-a como não sendo profissão regulamentada nem prática privativa; o catálogo deve apresentar a abordagem/atividade declarada sem inferir título de psicólogo ou conselho.
+- Decisão operacional: estas fontes não aprovam automaticamente profissionais. A equipe ainda precisa validar autenticidade documental, conselho/jurisdição e escopo individual antes da publicação; mudanças nos critérios devem ser versionadas no painel e não reescrever concessões ou decisões históricas.
+
+Fontes primárias conferidas:
+- Planalto, Lei 15.519/2026: https://www.planalto.gov.br/ccivil_03/_ato2023-2026/2026/lei/l15519.htm
+- Congresso Nacional, VET 54/2026: https://www.congressonacional.leg.br/pt_BR/materias/vetos/-/veto/detalhe/18749
+- Planalto, Lei 14.842/2024: https://www.planalto.gov.br/ccivil_03/_ato2023-2026/2024/lei/l14842.htm
+- Planalto, Lei 13.794/2019: https://www.planalto.gov.br/ccivil_03/_ato2019-2022/2019/lei/l13794.htm
+- Planalto, Lei 4.119/1962: https://www.planalto.gov.br/ccivil_03/leis/1950-1969/l4119.htm
+- Conselho Federal de Psicologia, posição sobre psicoterapia: https://site.cfp.org.br/psicoterapia-no-caminho-da-regulamentacao/

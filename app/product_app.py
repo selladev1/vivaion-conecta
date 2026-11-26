@@ -31,7 +31,7 @@ from app.db.session import create_product_engine, create_session_factory
 from app.commercial_access import commercial_entitlement_accessible
 from app.db.models import (
     Account, AccountBillingProfile, AccountContact, AccountCredential, AccountSession, AccountNotification, AccountReferralCode, AuditEvent, BenefitRule, CommercialCheckoutAttempt, CommercialEntitlement, CommercialPayment, CommercialSubscription, CommercialSubscriptionOperation, CommercialSubscriptionPolicy, DashboardAdminRequest, DashboardReviewerLink, EmailOutbox, EmailVerificationToken, ExternalIdentity, GamificationBadgeEvent, GamificationConfig, GamificationPointEntry, PasswordSetupToken, PasswordResetToken, ReferralAttribution, ServiceReview, ServiceReviewInvitation,
-    ProfessionalDocument, ProfessionalProfile, ProfessionalRequirement, ProfileVersion, ProviderEvent, StaffMembership,
+    ProfessionalDocument, ProfessionalProfile, ProfessionalRequirement, ProfileVersion, ProviderEvent, ReviewDecision, StaffMembership,
     StudentAffiliation, StudentCourseCompletion, StudentProductBenefit, StudentBenefitLedgerEntry, PaidCycleCredit, PaidCycleCreditEvent,
 )
 from app.taxonomy import PROFESSIONS, AUDIENCES, TOPICS, normalize, phrase, privacy_violation
@@ -39,7 +39,7 @@ from app.search import search_catalog
 from app.services.profile_drafts import get_profile_draft, save_profile_draft
 from app.services.readiness import database_schema_ready, expected_product_revisions
 from app.services.paid_balance import PaidBalanceReviewRequired, balance_snapshot, reconcile_paid_credits
-from app.services.student_benefits import apply_student_product_event, calculate_student_benefit_period, refresh_student_benefit_entitlement, revoke_student_products_on_consent_withdrawal
+from app.services.student_benefits import apply_student_product_event, calculate_student_benefit_period, refresh_student_benefit_entitlement, revoke_student_products_on_consent_withdrawal, valid_product_type
 from app.services.gamification import award_points_for_event, compensate_points, evaluate_badges_for_event, reconcile_historical_course_completion_badge, reconcile_historical_course_completion_points, revoke_access_badges
 from app.services.email_outbox import derive_password_setup_token, password_setup_secret, process_email_outbox
 from app.services.documents import MAX_DOCUMENT_BYTES, detect_media_type, remove_private_document, scan_private_file, store_private_document
@@ -406,9 +406,9 @@ class BenefitRuleInput(StrictModel):
     @field_validator("product_reference")
     @classmethod
     def valid_product_reference(cls, value: str) -> str:
-        allowed = {"pos_graduacao", "formacao", "curso_livre", "mentoria", "evento", "imersao", "seminario", "outro"}
-        if value not in allowed:
-            raise ValueError("Natureza de produto não reconhecida; use outro para naturezas ainda sem categoria própria")
+        value = value.strip().lower()
+        if not valid_product_type(value):
+            raise ValueError("Use um código de natureza em snake_case com até 32 caracteres")
         return value
 
 
@@ -885,7 +885,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             if event_key == "review.received" and "points_per_star" not in payload:
                 raise HTTPException(422, "Avaliação recebida precisa configurar pontos por estrela")
             product_reference = payload.get("product_reference")
-            if product_reference is not None and product_reference not in {"pos_graduacao", "formacao", "curso_livre", "mentoria", "evento", "imersao", "seminario", "outro"}:
+            if product_reference is not None and not valid_product_type(product_reference):
                 raise HTTPException(422, "A natureza do produto da regra não é reconhecida")
         else:
             badge_points = payload.get("points_awarded", 0)
@@ -898,7 +898,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             if not isinstance(threshold, int) or isinstance(threshold, bool) or threshold < 1:
                 raise HTTPException(422, "O limite do selo precisa ser um inteiro positivo")
             product_reference = criteria.get("product_reference")
-            if product_reference is not None and product_reference not in {"pos_graduacao", "formacao", "curso_livre", "mentoria", "evento", "imersao", "seminario", "outro"}:
+            if product_reference is not None and not valid_product_type(product_reference):
                 raise HTTPException(422, "A natureza do produto do selo não é reconhecida")
             if criteria.get("type") == "review_count" and criteria.get("review_scope", "actor") not in {"actor", "target"}:
                 raise HTTPException(422, "O critério de avaliações precisa indicar quem avaliou ou quem foi avaliado")
@@ -3177,7 +3177,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 raise HTTPException(422, "Evento de produto inválido") from None
             if (not re.fullmatch(r"[a-f0-9]{64}", source_reference)
                     or not isinstance(product_type, str)
-                    or product_type not in {"pos_graduacao", "formacao", "curso_livre", "mentoria", "evento", "imersao", "seminario", "outro"}
+                    or not valid_product_type(product_type)
                     or access_released_at.tzinfo is None or source_changed_at.tzinfo is None
                     or not benefit_fraction.is_finite() or benefit_fraction <= 0 or benefit_fraction > 1):
                 raise HTTPException(422, "Evento de produto inválido")
@@ -3208,7 +3208,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 raise HTTPException(422, "Evento de conclusão inválido") from None
             if (not re.fullmatch(r"[a-f0-9]{64}", source_reference)
                     or not isinstance(product_type, str)
-                    or product_type not in {"pos_graduacao", "formacao", "curso_livre", "mentoria", "evento", "imersao", "seminario", "outro"}
+                    or not valid_product_type(product_type)
                     or completed_at.tzinfo is None or source_changed_at.tzinfo is None):
                 raise HTTPException(422, "Evento de conclusão inválido")
             completed_at = completed_at.astimezone(timezone.utc)

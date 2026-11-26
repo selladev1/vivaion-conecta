@@ -1,6 +1,6 @@
 <script lang="ts">
   import { apiErrorMessage } from '../../../lib/api-error.js';
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
 
   type Document = { document_id: string; scan_status: string; media_type: string; size_bytes: number; document_type: string };
   type Draft = { status?: string; version_id: string; profession_code: string; content: { modes?: string[]; audiences?: string[]; topics?: string[]; accepting?: boolean; display_name?: string; headline?: string; city?: string; state?: string; about?: string; education?: string; experience?: string; public_contact_whatsapp?: string; public_contact_consent?: boolean; public_photo_consent?: boolean; registry_name?: string; registry_number?: string; registry_state?: string; specialty_registration?: string } };
@@ -38,6 +38,7 @@
   let saving = $state(false);
   let error = $state('');
   let notice = $state('');
+  let noticeElement = $state<HTMLElement>();
   let logoutError = $state('');
   let versionId = $state('');
   let documents = $state<Document[]>([]);
@@ -53,6 +54,7 @@
   let cpfInput = $state('');
   let cpfLinking = $state(false);
   let cpfLinkMessage = $state('');
+  let cpfLinkFailed = $state(false);
   let reviewInviteUrl = $state('');
   let reviewInviteMessage = $state('');
   let creatingReviewInvite = $state(false);
@@ -67,6 +69,7 @@
     event.preventDefault();
     cpfLinking = true;
     cpfLinkMessage = '';
+    cpfLinkFailed = false;
     try {
       const response = await fetch('/api/v1/account/student-link', {
         method: 'POST', credentials: 'same-origin',
@@ -78,7 +81,11 @@
       cpfLinkMessage = 'Vínculo protegido registrado. Se o CPF corresponder ao Student, a próxima autorização poderá encontrar esta conta.';
       cpfInput = '';
     } catch (cause) {
-      cpfLinkMessage = cause instanceof Error ? cause.message : 'Serviço indisponível. Tente novamente.';
+      const message = cause instanceof Error ? cause.message : 'Serviço indisponível. Tente novamente.';
+      cpfLinkMessage = message === 'Não foi possível concluir o vínculo com este CPF'
+        ? 'Não foi possível registrar o vínculo. Confira os números. Por privacidade, o sistema não informa se o CPF já está associado a outra conta.'
+        : message;
+      cpfLinkFailed = true;
     } finally {
       cpfLinking = false;
     }
@@ -156,6 +163,8 @@
         const draft: Draft = await response.json();
         versionId = draft.version_id;
         profession = draft.profession_code;
+        const draftRule = professions.find((item) => item.code === draft.profession_code);
+        documentType = draftRule?.required_document_types?.[0] ?? 'professional_registration';
         displayName = draft.content.display_name ?? '';
         headline = draft.content.headline ?? '';
         city = draft.content.city ?? '';
@@ -241,9 +250,15 @@
       if (!response.ok) {
         throw new Error(apiErrorMessage(result, 'Não foi possível enviar o documento. Tente novamente.'));
       }
-      notice = result.message ?? 'Documento recebido.';
+      notice = result.message ?? 'Documento recebido e verificado.';
       if (fileInput) fileInput.value = '';
-      await loadDocuments();
+      await tick();
+      noticeElement?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      try {
+        await loadDocuments();
+      } catch {
+        error = 'O documento foi recebido, mas não foi possível atualizar a lista. Recarregue a página para conferir o estado.';
+      }
     } catch (cause) {
       error = cause instanceof Error ? cause.message : 'Serviço indisponível.';
     } finally { uploading = false; }
@@ -311,7 +326,7 @@
   <section class="private-note"><span aria-hidden="true">◌</span><p><strong>Salvar não publica seu perfil.</strong> A publicação depende de documentos verificados, aprovação humana e condição comercial ativa ou isenção vigente.</p></section>
   {#if busy}<p class="status">Carregando…</p>{:else}
     {#if error}<p class="alert" role="alert">{error}</p>{/if}
-    {#if notice}<p class="success" role="status">{notice}</p>{/if}
+    {#if notice}<p bind:this={noticeElement} class="success" role="status">{notice}</p>{/if}
     {#if logoutError}<p class="alert" role="alert">{logoutError}</p>{/if}
     {#if loadFailed}<button type="button" onclick={() => window.location.reload()}>Recarregar cadastro</button>{/if}
     {#if reviewStatus !== 'pending_review' && !loadFailed}
@@ -356,7 +371,7 @@
     {#if versionId}
       <section class="documents">
         <h2>Documentos profissionais</h2>
-        <p>Envie ao menos uma comprovação profissional compatível com os requisitos da sua área: diploma, registro, certificado ou outra evidência solicitada. A foto de perfil é separada e não substitui essa comprovação. PDFs, JPGs ou PNGs de até 8 MB ficam privados e só a equipe autorizada pode acessá-los.</p>
+        <p>Comece pelo tipo de documento exigido para sua área. Para Psicologia, selecione registro profissional e informe os dados do CRP no perfil. A foto profissional é separada e não substitui essa comprovação. PDFs, JPGs ou PNGs de até 8 MB ficam privados e só a equipe autorizada pode acessá-los.</p>
         <form class="upload" onsubmit={uploadDocument}>
           <label>Tipo de documento<select bind:value={documentType}><option value="professional_registration">Registro profissional ou documento do órgão competente</option><option value="diploma">Diploma ou formação</option><option value="specialty_certificate">Título ou habilitação</option><option value="profile_photo">Foto profissional pública</option><option value="other">Outra comprovação profissional</option></select></label>
           <label>Escolha um documento<input bind:this={fileInput} type="file" accept={documentType === 'profile_photo' ? 'image/jpeg,image/png' : 'application/pdf,image/jpeg,image/png'} required /></label>
@@ -369,7 +384,7 @@
         {:else}<p class="empty">Nenhum documento enviado para este rascunho.</p>{/if}
         {#if dirty}<p class="hint" role="status">Você alterou o perfil. Salve o rascunho antes de enviar para avaliação.</p>{/if}
         <button class="submit" type="button" disabled={submitting || saving || uploading || dirty || !documents.length || documents.some((doc) => doc.scan_status !== 'clean')} onclick={submitForReview}>{submitting ? 'Enviando…' : 'Enviar perfil para avaliação humana'}</button>
-        {#if documents.some((doc) => doc.scan_status !== 'clean')}<p class="hint">O envio à equipe fica bloqueado até que todos os arquivos passem pela verificação antivírus.</p>{/if}
+        {#if !documents.length}<p class="hint" role="status">Envie ao menos um documento profissional e aguarde a verificação para liberar o envio à equipe.</p>{:else if documents.some((doc) => doc.scan_status !== 'clean')}<p class="hint" role="status">O envio à equipe fica bloqueado até que todos os arquivos passem pela verificação antivírus.</p>{/if}
       </section>
     {/if}
     {/if}
@@ -381,7 +396,7 @@
         <label>CPF<input bind:value={cpfInput} type="text" inputmode="numeric" autocomplete="off" required minlength="11" maxlength="20" /></label>
         <button type="submit" disabled={cpfLinking}>{cpfLinking ? 'Protegendo vínculo…' : 'Registrar vínculo Vivaion'}</button>
       </form>
-      {#if cpfLinkMessage}<p class="success" role="status">{cpfLinkMessage}</p>{/if}
+      {#if cpfLinkMessage}<p class={cpfLinkFailed ? 'alert' : 'success'} role={cpfLinkFailed ? 'alert' : 'status'}>{cpfLinkMessage}</p>{/if}
     </section>
     {#if professionalStatus === 'approved'}
       <section class="student-seals" aria-labelledby="service-review-heading">

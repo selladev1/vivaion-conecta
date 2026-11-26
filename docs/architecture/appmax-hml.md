@@ -12,7 +12,9 @@ URL registrada no app de homologacao:
 
 `https://conecta-hml.vivaion.com.br/api/v1/integrations/appmax/webhook`
 
-A Appmax nao assina os webhooks com HMAC nem envia token de autenticacao. Portanto, o Conecta nao confia no corpo recebido: valida `site_id` e `app_id` contra a configuracao HML, autentica na API Appmax Sandbox, consulta a assinatura e, em cobranca aprovada, consulta tambem o pedido e confirma o pedido como `aprovado` ou `integrado`.
+A Appmax nao assina os webhooks da Appstore com HMAC nem envia token de autenticacao. O receptor implementado neste release espera o envelope Appstore com `site_id` e `app_id`: valida ambos contra a configuracao HML, autentica na API Appmax Sandbox, consulta a assinatura e, em cobranca aprovada, consulta tambem o pedido e confirma o pedido como `aprovado` ou `integrado`.
+
+Nao configure neste endpoint os webhooks da aba API do painel da loja: eles usam outro envelope (`environment`, `event`, `data`) e nao incluem `app_id`/`site_id`. O HML atual ainda nao tem adaptador para webhooks do painel. A implementacao publicada segue o fluxo Appstore de um app instalado na loja Sandbox. A autenticacao transacional em `/v1/*` deve usar credenciais do **merchant/loja** emitidas para essa instalacao; as credenciais de desenvolvedor do app nao autorizam pedidos e pagamentos.
 
 O webhook calcula uma chave idempotente por evento/assinatura/pedido e hash do corpo. O banco armazena somente os identificadores operacionais e os estados verificados; nao armazena o JSON bruto, CPF, email, endereco ou dados de cartao enviados no webhook.
 

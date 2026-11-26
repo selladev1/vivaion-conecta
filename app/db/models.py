@@ -775,7 +775,7 @@ class StudentCourseCompletion(Base):
     __table_args__ = (
         UniqueConstraint("provider", "source_reference", name="uq_student_course_completion_source"),
         CheckConstraint("provider = 'vivaion_student'", name="ck_student_course_completion_provider"),
-        CheckConstraint("product_type IN ('pos_graduacao','formacao','curso_livre','mentoria','evento','imersao','seminario','outro')", name="ck_student_course_completion_type"),
+        CheckConstraint("length(product_type) BETWEEN 2 AND 32 AND product_type = lower(product_type)", name="ck_student_course_completion_type"),
         Index("ix_student_course_completion_account", "account_id", "completed_at"),
     )
 
@@ -862,7 +862,7 @@ class StudentProductBenefit(Base):
     __table_args__ = (
         UniqueConstraint("provider", "source_reference", name="uq_student_benefit_source"),
         CheckConstraint("provider = 'vivaion_student'", name="ck_student_benefit_provider"),
-        CheckConstraint("product_type IN ('pos_graduacao','formacao','curso_livre','mentoria','evento','imersao','seminario','outro')", name="ck_student_benefit_product_type"),
+        CheckConstraint("length(product_type) BETWEEN 2 AND 32 AND product_type = lower(product_type)", name="ck_student_benefit_product_type"),
         CheckConstraint("benefit_fraction > 0 AND benefit_fraction <= 1", name="ck_student_benefit_fraction"),
         CheckConstraint("status IN ('active','revoked')", name="ck_student_benefit_status"),
         CheckConstraint("benefit_months > 0", name="ck_student_benefit_months_positive"),

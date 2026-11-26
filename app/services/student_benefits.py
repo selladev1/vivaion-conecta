@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import calendar
+import re
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 import uuid
@@ -14,8 +15,14 @@ from app.db.models import (
     StudentAffiliation, StudentProductBenefit, StudentBenefitLedgerEntry,
 )
 
-PRODUCT_TYPES = {"pos_graduacao", "formacao", "curso_livre", "mentoria", "evento", "imersao", "seminario", "outro"}
+PRIORITY_PRODUCT_TYPES = {"pos_graduacao", "formacao", "curso_livre"}
+PRODUCT_TYPE_PATTERN = r"^[a-z][a-z0-9_]{1,31}$"
 BUNDLE_REFERENCE_PREFIX = "student-benefits:"
+
+
+def valid_product_type(value: object) -> bool:
+    """Accept stable LMS nature codes while preserving configured priority tiers."""
+    return isinstance(value, str) and re.fullmatch(PRODUCT_TYPE_PATTERN, value) is not None
 
 
 def _utc(value: datetime) -> datetime:
@@ -36,7 +43,7 @@ def add_calendar_months(value: datetime, months: int) -> datetime:
 
 def benefit_rule_for(session: Session, product_type: str) -> BenefitRule | None:
     references = [product_type]
-    if product_type not in {"pos_graduacao", "formacao", "curso_livre"}:
+    if product_type not in PRIORITY_PRODUCT_TYPES:
         references.append("outro")
     rules = session.scalars(
         select(BenefitRule).where(
@@ -86,7 +93,7 @@ def _student_benefit_segments(session: Session, account_id: uuid.UUID) -> list[d
         # a partial refund whose remaining fraction is below prior usage.
         effective_seconds = (
             max(0, int(adjustment.effective_duration_seconds))
-            if adjustment is not None and adjustment.action in {"partial_refund", "revocation"}
+            if adjustment is not None and adjustment.action in {"partial_refund", "revocation", "compensation"}
             else max(gross_seconds, int(adjustment.consumed_seconds) if adjustment else 0)
         )
         end = base + timedelta(seconds=effective_seconds)
@@ -123,6 +130,59 @@ def calculate_student_benefit_period(session: Session, account_id: uuid.UUID) ->
     expires_at = segments[-1]["end"]
     max_rule_version = max(purchase.rule_version for purchase in active_purchases)
     return starts_at, expires_at, max_rule_version
+
+
+def compensate_duplicate_student_benefit(session: Session, *, account_id: uuid.UUID,
+                                            source_reference: str, event_id: str,
+                                            now: datetime | None = None) -> str:
+    """Append an auditable zero-duration correction for a duplicate provider grant.
+
+    This is only for known ingestion duplicates after their provider grant has
+    already been revoked. Ordinary refunds must continue to retain consumed time.
+    """
+    recorded_at = _utc(now or datetime.now(timezone.utc))
+    account = session.scalar(select(Account).where(Account.id == account_id).with_for_update())
+    if account is None:
+        raise ValueError("student_benefit_account_missing")
+    purchase = session.scalar(select(StudentProductBenefit).where(
+        StudentProductBenefit.account_id == account_id,
+        StudentProductBenefit.provider == "vivaion_student",
+        StudentProductBenefit.source_reference == source_reference,
+    ).with_for_update())
+    if purchase is None:
+        raise ValueError("student_benefit_purchase_missing")
+    if purchase.status != "revoked":
+        raise ValueError("duplicate_student_benefit_must_be_revoked")
+    existing = session.scalar(select(StudentBenefitLedgerEntry).where(
+        StudentBenefitLedgerEntry.provider_event_id == event_id,
+    ))
+    if existing is not None:
+        return "already_compensated"
+    latest = session.scalar(select(StudentBenefitLedgerEntry).where(
+        StudentBenefitLedgerEntry.account_id == account_id,
+        StudentBenefitLedgerEntry.source_reference == source_reference,
+    ).order_by(StudentBenefitLedgerEntry.source_changed_at.desc(),
+               StudentBenefitLedgerEntry.recorded_at.desc(),
+               StudentBenefitLedgerEntry.id.desc()).limit(1))
+    if latest is None:
+        raise ValueError("duplicate_student_benefit_ledger_missing")
+    if latest.action == "compensation" and (latest.details or {}).get("reason") == "duplicate_installment_reconciliation":
+        return "already_compensated"
+    previous_duration = max(0, int(latest.effective_duration_seconds))
+    changed_at = max(recorded_at, _utc(latest.source_changed_at) + timedelta(microseconds=1))
+    session.add(StudentBenefitLedgerEntry(
+        id=uuid.uuid4(), account_id=account_id, source_reference=source_reference,
+        provider_event_id=event_id, action="compensation", source_changed_at=changed_at,
+        recorded_at=recorded_at, product_type=purchase.product_type,
+        benefit_months=purchase.benefit_months, rule_version=purchase.rule_version,
+        previous_fraction=latest.new_fraction, new_fraction=Decimal("0"),
+        consumed_seconds=0, duration_delta_seconds=-previous_duration,
+        effective_duration_seconds=0,
+        details={"status": "revoked", "reason": "duplicate_installment_reconciliation"},
+    ))
+    session.flush()
+    refresh_student_benefit_entitlement(session, account_id, now=recorded_at)
+    return "compensated_duplicate"
 
 
 def refresh_student_benefit_entitlement(session: Session, account_id: uuid.UUID,
@@ -182,7 +242,7 @@ def apply_student_product_event(session: Session, *, account_id: uuid.UUID,
     refund or unpaid balance revokes the remaining benefit for that product;
     time already used remains in the append-only ledger.
     """
-    if product_type not in PRODUCT_TYPES:
+    if not valid_product_type(product_type):
         raise ValueError("Unsupported Vivaion product type")
     account = session.scalar(select(Account).where(Account.id == account_id).with_for_update())
     affiliation = session.get(StudentAffiliation, account_id)

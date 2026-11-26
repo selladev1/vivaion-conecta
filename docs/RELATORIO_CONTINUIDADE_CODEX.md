@@ -1,3 +1,37 @@
+# ATUALIZAÇÃO DE HOMOLOGAÇÃO — 22/11/2026
+
+Este adendo prevalece sobre o estado histórico de 20/11 descrito abaixo. O objetivo continua sendo Conecta HML integrado e administrável; **não declarar lançamento oficial** até concluir os itens externos desta atualização.
+
+## Estado técnico observado nesta data
+
+- Conecta Product HML ativo em `6b31ab8`; Dashboard BFF/UI HML em `d7e705f`; banco PostgreSQL na revisão Alembic `0034_dashboard_reviewer_links`.
+- `/api/v1/readyz` responde `ready` e `schema_current=true`; `/admin-dashboard/` responde HTTP 200; BFF responde `{ok:true, environment:"conecta-hml"}`. Rotas admin anônimas respondem 401, como esperado.
+- Student HML (portal, API e banco) está saudável. Timers HML de e-mail, sincronização de assinatura e avisos estão habilitados; últimas execuções observadas com exit 0. A fila de e-mail não tinha retries ou dead letters no ciclo verificado.
+- O módulo “Vivaion Conecta” no Dashboard institucional inclui o painel completo e “Acesso de revisores”. Release estático ativo: `ui-conecta-reviewer-links-394704e3`, commit `394704e30592d0493037c1d1b9116365c4122f0c`, `dirty=false`; release anterior preservado em `current-ui.rollback-conecta-reviewer-links-20261122`. Nenhum backend/PM2 da plataforma foi reiniciado.
+- Regras HML consultadas: benefícios Student 3/6/12 meses conforme natureza; outras naturezas 3 meses; mensalidade R$ 9,90, carência 60 dias e pausa durante benefício; pontos publicados para indicação (1), avaliação enviada (2) e avaliação recebida (1 por estrela), com marcos de indicação 5/10/20/50/100.
+- Requisitos profissionais versionados e ativos para 14 categorias; os documentos ficam sob revisão humana. Não há perfil aprovado no HML: há um perfil pendente, uma versão ainda em rascunho e um documento com antivírus limpo.
+- Banco HML sem vínculo de revisor cadastrado, sem assinaturas/pagamentos Appmax. Há 2 vínculos Student ativos e 4 conclusões históricas; os 2 benefícios de produto estão revogados. Um evento ficou ignorado com razão `no_active_student_link`; aguarda evento oficial posterior ao consentimento válido.
+- Domínio oficial `conecta.vivaion.com.br` não resolve no DNS atual. O vhost HML segue isolado e com TLS local válido.
+
+## Verificações executadas
+
+- Python: 242 testes passaram; os 2 testes de concorrência foram repetidos em PostgreSQL 17 sintético, socket exclusivo `/tmp/conecta-pg-socket`, banco `conecta_workspace_pgconcurrency`: **2 passaram**. Cluster, banco, socket e arquivos temporários foram encerrados e removidos.
+- Python `compileall`: exit 0.
+- Svelte check: 0 erros e 0 avisos; testes Node: 4 passaram.
+- Build do Dashboard institucional: exit 0; os avisos do Vite são de chunk grande/importação compartilhada, sem erro de compilação.
+- Nenhuma linha com CPF, endereço de e-mail ou conteúdo de documento foi consultada no relatório do banco; somente contagens agregadas.
+
+## Ações externas restantes
+
+1. **Consentimento Student:** titular da conta de teste precisa atualizar a autorização Student HML para a versão vigente. Depois, conferir no Dashboard Conecta a entrega do evento e o backfill histórico; não forçar o evento ignorado manualmente.
+2. **Profissional e equipe revisora:** titular do perfil deve enviar o rascunho para avaliação. Um operador autorizado, com MFA recente e sem conflito de interesse, deve vincular sua própria identidade Conecta em “Acesso de revisores” e a equipe deve verificar os documentos/registro e decidir. Não aprovar o próprio perfil.
+3. **Appmax:** responsável pela conta deve fornecer/configurar credenciais de sandbox em arquivo protegido na VPS, nunca no chat. Depois, executar homologação ponta a ponta de checkout, pagamento, pausa/retomada, estorno e chargeback.
+4. **DNS oficial:** responsável pelo DNS deve apontar `conecta.vivaion.com.br` para a VPS. Quando propagar, preparar e testar vhost e certificado oficial; até lá, operar somente em HML.
+
+As três primeiras ações destravam testes reais de integração e revisão; a quarta é a migração final para o domínio oficial. Produção não foi alterada nesta etapa.
+
+---
+
 # RELATÓRIO ATUAL DE CONTINUIDADE — VIVAION CONECTA (20/11/2026)
 
 **Workspace único:** `chat-conecta-hml-0df1072`
@@ -400,3 +434,297 @@ Em continuidade ao trabalho da área financeira, foi implementado no mesmo check
 - Commit local: `1b99870f fix(conecta-hml): sign reviewer identity and expose credit ledger` (seis arquivos). Testes da identidade: 4 passaram; `pnpm run typecheck` passou; build da interface passou (com avisos preexistentes de chunks grandes/imports dinâmicos); `bash -n` e `git diff --check` passaram. Nenhum push ou deploy foi feito.
 - A configuração HML ainda não contém `CONECTA_ADMIN_REVIEWER_LINKS_JSON`. Portanto, as decisões devem falhar fechadas até que os UUIDs dos operadores sejam validados e mapeados; não inferir vínculos por e-mail nem configurar `unlinked` sem verificação institucional.
 - O arquivo de ambiente HML já tem segredo HMAC comum entre BFF e API, mas o BFF atualizado e a API candidata ainda precisam ser liberados juntos para compatibilidade de assinatura.
+
+
+### Publicação pareada em HML e atualização da aba no Dashboard — 21/11/2026
+
+**O Conecta e a administração HML foram ativados no ambiente de homologação; a homologação funcional completa ainda não está concluída.**
+
+#### Releases ativos
+
+- Produto Conecta HML: release `e7716dd`, source commit `e7716dd95c0db91aeb807dc85b33d40bd9986f60` em `/srv/vivaion-conecta/product-hml/current`.
+- PostgreSQL HML `vivaion_conecta_hml`: migração `0033_paid_cycle_credit (head)`. Antes da migração foi criado e validado com `pg_restore --list` o backup root-only `/var/backups/vivaion-conecta/vivaion_conecta_hml-pre-release-20261121.dump` (144.492 bytes; SHA-256 `a3cd62ca11e5daa802f939c942d6ce6489edc02925a18300321a7a4f34fdec47`).
+- BFF/painel administrativo HML: release `1b99870`, source commit `1b99870f82330d073f1b51595808fb620cbabfe7` em `/srv/vivaion-conecta/dashboard-hml/current`.
+- Aba estática do Dashboard Vivaion: release `ui-conecta-credit-ledger-4d24256b`, código `4d24256b3f684a7a033a4ab30f434b00e4e4c09f`, servido por `/var/www/dashboard.vivaion.com.br/current-ui`. O worktree-fonte corresponde ao commit publicado antes da mudança e ficou limpo após o commit. O artefato anterior foi preservado em `current-ui.rollback-conecta-ledger-20261121`.
+- A interface explicita “PAINEL ADMINISTRATIVO HML”. O vhost já encaminhava `/api/conecta/admin/` ao BFF HML; não alterei Apache, PM2, backend principal do Dashboard ou banco de produção.
+
+#### Verificações após os releases
+
+- Conecta API `healthz=200`, `readyz=200`; web local `200`; vhost `conecta-hml.vivaion.com.br=200`.
+- BFF `/healthz=200`; painel `/admin-dashboard/=200`; endpoint administrativo sem sessão `401`, como esperado.
+- No domínio `dashboard.vivaion.com.br`, página `200` e API administrativa sem sessão `401`; o bundle ativo contém a aba Vivaion Conecta e o histórico novo de créditos.
+- Consulta HMAC assinada ao endpoint HML `/api/v1/admin/subscriptions/paid-balance/events?page=1&page_size=1` retornou `200` com estrutura válida; a saída registrou somente formato/tamanho, sem dados de conta.
+- `0033_paid_cycle_credit` migrou de 0032 para 0033 durante o release aditivo; o script completo de deploy confirmou readiness e vhost. O backup foi criado antes.
+- Build Svelte/TypeScript do produto passou com 0 erros/avisos. Testes no release tree: 241 passaram e 2 testes PostgreSQL foram ignorados porque o venv de runtime do serviço não contém pytest. A mesma revisão de código já havia passado anteriormente com o venv isolado e PostgreSQL sintético: 243 passaram, incluindo os dois testes concorrentes. Testes BFF de identidade: 4 passaram; `pnpm run typecheck`, build React, build BFF, bash syntax e diff checks passaram.
+- SMTP: enviado exatamente um teste técnico para `vivaion.sella@gmail.com`, autorizado anteriormente pelo responsável, da caixa dedicada; sem link, senha ou dado pessoal. O servidor SMTP aceitou a mensagem.
+- ClamAV: fixture PDF sintética retornou `clean`; fixture EICAR de teste retornou `rejected`. Ambos os arquivos temporários foram removidos. O daemon está ativo.
+
+#### Gates ainda abertos
+
+1. `CONECTA_ADMIN_REVIEWER_LINKS_JSON` permanece ausente. Decisões administrativas de aprovação e moderação continuam falhando fechadas até a equipe identificar os UUIDs dos operadores Dashboard e verificar individualmente seus vínculos com contas Conecta. Não inferir por e-mail nem configurar `unlinked` sem validação. Assim, leitura e demais operações autorizadas funcionam, mas **aprovação/moderação real ainda não foi homologada ponta a ponta**.
+2. A conta autenticada real do Dashboard não foi usada neste teste automatizado; provamos a recusa sem sessão e uma consulta de leitura assinada diretamente à API, não uma sessão humana ponta a ponta.
+3. A aba de Créditos foi publicada e seu endpoint HML respondeu 200, mas não há créditos reais/sintéticos no ledger HML (consulta de uma linha trouxe zero), então a tabela ainda não foi observada com evento de ponta a ponta.
+4. Appmax sandbox, cobrança/pausa/retomada, estornos e webhooks continuam sem homologação; a automação financeira permanece desligada. O email foi aceito pelo SMTP, mas a confirmação de recebimento na caixa depende do destinatário.
+5. Emissor Student oficial e histórico real/legado de cursos ainda precisam de ensaio autorizado; não foram alterados cursos, conta Student ou compras reais nesta publicação.
+6. Revisão de upload ponta a ponta com sessão real, permissões do avaliador, testes de acessibilidade/dispositivos e aceite regulatório continuam necessários antes de abertura pública.
+
+Nenhuma release ou alteração de domínio `conecta.vivaion.com.br` foi feita; esta missão manteve o produto em `conecta-hml.vivaion.com.br`. O banco e serviços de produção da plataforma Vivaion não foram alterados. A interface está instalada e disponível para teste pela aba do Conecta no Dashboard; **não declarar o Conecta homologado nem pronto para produção enquanto os gates acima persistirem**.
+
+### Continuação Codex — ajuste da mensagem administrativa e validação local — 21/11/2026
+
+- O worktree existente do Dashboard `/srv/vivaion-dev/worktrees/dashboard-conecta-admin-livebase` contém o commit `fbc7e1fac0b81bbf9d6df0d01b178e031b1792b0`, com mensagem específica para `CONECTA_REVIEWER_IDENTITY_UNVERIFIED`; TypeScript e build passaram e o worktree está limpo.
+- A interface foi publicada atomicamente em `/var/www/dashboard.vivaion.com.br/current-ui`, release `ui-conecta-reviewer-errors-fbc7e1fa`. O build servido declara `dirty=false`; rollback preservado em `current-ui.rollback-conecta-reviewer-errors-20261121` apontando para `ui-conecta-credit-ledger-4d24256b`.
+- Validação pelo Apache local com SNI/Host corretos: Dashboard `/`=200, `/version.json` identifica `fbc7e1fac0b8`, API `/api/conecta/admin/` sem sessão=401 (esperado). No Conecta HML, `/`=200 e `/api/v1/healthz` e `/api/v1/readyz`=200 (`schema_current=true`). A consulta dos domínios pela rota externa da própria VPS expirou; estes resultados provam o vhost local, não uma conexão externa independente.
+- Correção de interpretação: `https://conecta-hml.vivaion.com.br/admin-dashboard/` responde com o HTML da “Área do Aluno” (bundle `index-CMKTr65F.js`), não com a administração do Conecta. A administração está integrada como aba `Conecta` em `dashboard.vivaion.com.br`; a rota `/admin-dashboard/` não deve ser citada como tela administrativa Conecta.
+- A API administrativa sem sessão foi recusada como esperado. Ainda não foi possível validar a aba através de uma sessão humana autorizada nem gravar uma decisão, porque falta mapear/verificar a identidade Conecta dos operadores no `CONECTA_ADMIN_REVIEWER_LINKS_JSON`. Não inferir identidade por e-mail.
+- Os gates de Appmax sandbox, consentimento legítimo Student, confirmação de recebimento SMTP e autorização de operadores continuam abertos conforme a seção “Gates ainda abertos”. Esta publicação de UI não altera o backend principal, banco ou processos PM2 da plataforma Vivaion.
+
+#### Pré-requisitos verificados para o domínio oficial
+
+- `getent ahostsv4 conecta.vivaion.com.br` não retornou endereço na VPS; não foi encontrada configuração Apache com esse `ServerName` e o certificado `/etc/letsencrypt/live/conecta.vivaion.com.br/fullchain.pem` não existe. A migração do domínio oficial ainda exige publicar DNS e emitir/instalar TLS; não alterei DNS nem vhost.
+- Os timers HML `conecta-product-hml-email-outbox.timer`, `conecta-product-hml-subscription-sync.timer` e `conecta-product-hml-benefit-reminders.timer` estão ativos. Os serviços correspondentes são tarefas oneshot curtas e ficam `inactive/dead` depois de terminar; os dois primeiros executaram com status 0 no ciclo consultado. Isso não significa que sejam daemons parados.
+
+### Ajuste de acesso por escopo no Dashboard — 21/11/2026
+
+- Corrigida a regra de navegação em `frontend/src/pages/Dashboard.tsx`: antes, usuários com permissões específicas somente de `conecta:requirements:*`, `conecta:subscriptions:*` ou `conecta:professionals:suspend` podiam ter suas funções administrativas escondidas porque a aba não reconhecia essas permissões. A aba `Conecta` agora é liberada para qualquer escopo Conecta que o próprio painel administra; cada seção e operação mantém sua autorização de servidor.
+- Commit Dashboard `747748e668934b0aa71dc2e7ecd5403c794bae2b`. `npm run typecheck` e `npm run build` passaram. Build reportou apenas avisos preexistentes de imports/chunks grandes.
+- Release ativa: `/var/www/dashboard.vivaion.com.br/releases/ui-conecta-scoped-access-747748e6`; rollback preservado para `ui-conecta-reviewer-errors-fbc7e1fa`. Verificação local do vhost: Dashboard 200; endpoint administrativo sem sessão 401; `/version.json` registra SHA `747748e66893`, `dirty=false`; bundle contém os escopos de requisitos e assinaturas.
+- A verificação de login humano e operações autorizadas continua pendente; a publicação de UI não concede novas permissões na API nem altera papéis de usuários.
+
+#### Refinamento da regra de navegação Conecta — release final do turno
+
+- Refinei a correção de acesso: a aba requer ao menos uma permissão de leitura/administração que habilite seção visível. `conecta:professionals:suspend` isolado não habilita a aba, pois a listagem de profissionais requer `conecta:reviews:read`; quando ambos os escopos existem, a lista e a ação de suspensão seguem separadas no frontend e backend.
+- Commit final Dashboard `f2bdb6ee9706f6f40124048dbb71d180fcb3d40a`; `npm run build` executou também `tsc -b` e concluiu. Permanecem avisos de imports/chunk grandes preexistentes.
+- Release ativa `/var/www/dashboard.vivaion.com.br/releases/ui-conecta-scoped-access-f2bdb6ee`; `/version.json` confirma SHA `f2bdb6ee9706`, `dirty=false`. Rollback aponta para `ui-conecta-scoped-access-747748e6`. O vhost Dashboard respondeu 200 e a API administrativa sem token 401 após a publicação.
+- O commit anterior `747748e6` incluiu temporariamente o escopo isolado de suspensão na regra de visibilidade; foi substituído pelo refinamento acima antes de encerrar o turno. A release anterior permanece preservada como rollback.
+
+### Catálogo Student de produção em leitura no Dashboard HML — 21/11/2026
+
+- A auditoria do processo que atende a API Student de produção (porta local 8081) confirmou, sem exibir valores de segredo: `STUDENT_CONECTA_ENABLED=1`, `STUDENT_CONECTA_TARGET=hml`, URL de evento para o host `conecta-hml.vivaion.com.br` e segredo HMAC presente. Isso comprova configuração da origem de produção para HML; a fila consultada pelo status `127.0.0.1:18881` continua sendo a do clone Student HML, não a fila de produção.
+- Acrescentei no BFF HML uma consulta do catálogo real de cursos, encaminhando a sessão autenticada do Dashboard ao endpoint interno da plataforma. O método aceito é GET. O caminho PATCH de produção responde 403 antes de encaminhar a requisição; as alterações de tópicos continuam disponíveis apenas no clone Student HML.
+- A configuração `/etc/vivaion-conecta-dashboard-hml.env` agora contém somente a URL fixa de loopback `http://127.0.0.1:8081/api/admin/conecta-product-mappings/` para essa consulta. O arquivo mantém modo 0600 e foi preservado antes da alteração em `/var/backups/vivaion-conecta/dashboard-hml-env-pre-production-catalog-20261121.env`. O script de release valida e preserva essa URL exata.
+- BFF HML: commit `16c47416`, release ativa `/srv/vivaion-conecta/dashboard-hml/releases/16c4741`; serviço ativo e `/healthz`=200. Dashboard UI: commit `35a92b8c`, release ativa `/var/www/dashboard.vivaion.com.br/releases/ui-conecta-production-course-readonly-35a92b8c`. O bundle separa o catálogo real, somente leitura, do catálogo de HML editável.
+- Validação executada: `pnpm run typecheck` do BFF, teste da política de somente leitura (1 aprovado), build da UI (488 módulos) e release BFF concluídos; Conecta HML `/`=200, `/api/v1/readyz`=200, Dashboard `/`=200. As APIs administrativas retornaram 401 sem sessão, como esperado.
+- Limite da validação: não havia uma sessão humana autorizada para confirmar a lista de cursos da conta/tenant na tela. O acesso real permanece condicionado a uma sessão Dashboard válida com `conecta:admin:read`. Nenhum dado ou configuração de curso foi escrito no Student de produção.
+
+### Conciliação de eventos Appmax de assinatura — 21/11/2026
+
+- No BFF do Dashboard HML foi publicada a rota `POST /api/conecta/admin/subscriptions/appmax-subscription-events/resolve`, protegida por `conecta:subscriptions:write` e MFA recente, com encaminhamento assinado à API HML. Commit `163dcac7305144630cfe40738115b2625cab0155`; release `/srv/vivaion-conecta/dashboard-hml/releases/163dcac`, manifesto confirma o commit e `api_target=conecta-hml`.
+- Na aba Conecta do Dashboard foram adicionadas ações de conciliação para cobranças recorrentes: sucesso permite registrar pagamento verificado sem conceder acesso nem alterar período/ciclo; falha permite registrar conferência sem ajuste financeiro. O motivo exige justificativa mínima e a interface confirma o efeito antes do envio. Commit da UI `115b6fc02046639ff75300022702708533fbe527`.
+- Build de produção da UI completou (`tsc -b` + Vite); `version.json` informa o commit acima e `dirty=false`. O bundle está ativo em `/var/www/dashboard.vivaion.com.br/current-ui`, release `/var/www/dashboard.vivaion.com.br/releases/ui-conecta-appmax-subscription-events-115b6fc0`. O build mostrou apenas avisos de imports/chunks grandes já presentes no Dashboard.
+- Verificações locais com SNI/vhost: Conecta HML `/`, `/api/v1/healthz` e `/api/v1/readyz` responderam 200; Dashboard `/` e `/version.json` responderam 200; chamada sem sessão ao endpoint BFF de conciliação foi recusada com 401, como esperado. O BFF HML está ativo e `/healthz` responde 200; a rota administrativa direta sem sessão também responde 401.
+- A checagem externa da VPS para os domínios expirou por timeout durante este turno; os resultados acima provam os vhosts locais da VPS, não conectividade independente de fora. A tentativa HTTP sem Host correto foi redirecionada/bloqueada e não foi tratada como evidência de falha do serviço.
+- Não foi executada decisão financeira real, nem alterado evento, assinatura, cobrança ou acesso. Appmax sandbox e uma sessão humana autorizada com MFA continuam necessários para ensaiar os dois fluxos de ponta a ponta. A automação de cobrança segue desligada; esta alteração só fornece ferramenta de reconciliação manual e auditada.
+- O Dashboard principal foi atualizado somente no frontend estático autorizado; backend principal, banco, Student de produção, PM2 e Apache não foram alterados neste passo. A release estática anterior permanece preservada em `/var/www/dashboard.vivaion.com.br/releases/ui-conecta-production-course-readonly-35a92b8c`.
+
+#### Auditoria operacional final do turno
+
+- Unidades HML de API, web e BFF (`vivaion-conecta-product-hml-api.service`, `vivaion-conecta-product-hml-web.service`, `vivaion-conecta-admin-hml.service`) estão `active`; Apache também está ativo. Os timers de outbox, sincronização e avisos estão habilitados; os serviços oneshot aparecerem `inactive/dead` entre execuções é o comportamento esperado.
+- A unidade `vivaion-conecta-demo.service` está ativa como demonstração isolada sintética; não foi usada para validar os dados nem os fluxos da release HML real.
+- O domínio oficial ainda não resolve para IPv4 na VPS e o certificado local `conecta.vivaion.com.br` não existe. Portanto, a release oficial continua tecnicamente impedida por DNS/TLS; não alterei vhost, DNS ou certificado.
+- Worktrees fonte do BFF HML e da UI do Dashboard ficaram limpos após os commits de release. Os commits são locais aos repositórios de trabalho; não fiz push remoto.
+
+### Reauditoria de fechamento do HML — 21/11/2026
+
+- Reexecutei a suíte completa no workspace compartilhado: `241 passed, 2 skipped`; depois iniciei um PostgreSQL 17 descartável em socket Unix local e rodei os dois testes de concorrência: `2 passed`. O container e o socket foram removidos ao fim. Não houve conexão desses testes ao banco HML nem aos bancos Vivaion.
+- TypeScript do BFF HML (`pnpm run typecheck`) e da UI Dashboard (`npm run typecheck`) passaram. Os worktrees fonte continuam limpos.
+- Em consulta SQL estritamente read-only ao banco `vivaion_conecta_hml`, a política ativa é v1, R$ 9,90/mês, carência 60 dias e pausa durante benefício Student. Estão publicadas 3 regras de pontos (1 por indicação verificada; +2 para quem envia avaliação válida; +1 por estrela para quem recebe) e 5 selos-marco de indicação (5, 10, 20, 50 e 100). Há 14 critérios profissionais ativos e 5 históricos. Não li nem registrei dados pessoais nesta auditoria.
+- No processo PM2 `plataformaVivaion` que atende localmente a porta 8081, confirmei somente os estados não secretos do emissor: `STUDENT_CONECTA_ENABLED=1`, destino `hml`, URL de eventos no host `conecta-hml.vivaion.com.br` e segredo HMAC presente. Isso confirma a configuração do emissor, não a entrega de um evento real iniciado por um aluno.
+- Limite novo identificado: `GET http://127.0.0.1:8081/api/conecta/admin/student-source-status` responde 404 no backend Dashboard ativo; o endpoint equivalente da branch fonte existe, mas não está no processo ativo. A tela HML, corretamente, mostra separadamente a outbox do clone Student HML e não consegue mostrar os contadores da outbox de origem Student em produção. O catálogo Student de produção permanece acessível por outra rota somente leitura. Não vou afirmar visibilidade operacional completa da outbox de produção até integrar esse endpoint de forma aditiva e protegida.
+- Appmax sandbox continua sem os quatro segredos/identificadores exigidos. A opção de sincronização está configurada como valor presente, mas deve permanecer desativada até validar o valor booleano, as credenciais e o ciclo real no sandbox. Mapeamento de identidade Conecta dos revisores permanece ausente.
+
+### Regra de estorno de produto Student — release HML 21/11/2026
+
+- Corrigida a divergência em `app/services/student_benefits.py`: uma concessão nova com pagamento incompleto continua sem gerar benefício; se um produto antes elegível receber depois um evento confiável com pagamento parcial/saldo pendente (`benefit_fraction < 1`), o benefício restante daquele produto é revogado por inteiro. O histórico preserva o tempo já consumido. Uma confirmação posterior de pagamento integral (`fraction=1`) pode restaurar a concessão pela data de liberação original. Os benefícios de outros produtos da mesma conta permanecem ativos e são recalculados em sequência.
+- Testes atualizados e adicionados para compra incompleta, estorno parcial após concessão, compensação posterior e preservação de outro produto. Suite sintética: 241 passed, 2 PostgreSQL concorrentes skipped sem DSN; em PostgreSQL 17 descartável, os dois testes concorrentes passaram (`2 passed`). Container/socket temporários foram removidos. `compileall`, `git diff --check` e os testes direcionados passaram.
+- Commit no workspace compartilhado `chat-conecta-hml-0df1072`: `065b072 fix(conecta): revoke full benefit on partial payment`. O commit de release aplicado ao worktree HML é `f558ad38259881ed77fa5b520cb1ca7ad0452c8c`.
+- Release HML ativa: `/srv/vivaion-conecta/product-hml/releases/f558ad3`; release anterior `e7716dd` permanece disponível para rollback. Não houve migração de schema: `alembic_version` continua `0033_paid_cycle_credit`.
+- Verificações após deploy: API health=200, ready=200, web=200, vhost `conecta-hml.vivaion.com.br`=200 e rota de perfil sem sessão=401. API/web/BFF Conecta HML ativos.
+- O deploy não reprocessou retroativamente concessões já existentes nem modificou registros de contas, produtos, Student ou cobranças; a nova regra vale para eventos Student recebidos a partir desta versão. Não alterei Dashboard/PM2 principal: o processo `plataformaVivaion` manteve PID `1333550`, uptime superior a 3 dias e estado `online`.
+
+#### Conferência dos parâmetros e estado público HML — 21/11/2026
+
+- As regras de benefício vigentes no banco próprio HML estão conforme a decisão comercial: pós-graduação 12 meses; formação 6; curso livre, evento, imersão, seminário, mentoria e natureza adicional `outro` 3 meses.
+- A integração de pausa Appmax está efetivamente desativada; IDs e segredos de sandbox permanecem ausentes. Nenhum ciclo de cobrança pode ser considerado homologado.
+- O catálogo profissional HML tem 1 perfil pendente e 1 versão em rascunho; não há perfil aprovado/publicado. Portanto, a busca pública não exibe profissionais reais no momento. Não criei perfis fictícios para preencher a busca.
+
+### Reconciliação do relatório recebido e smoke final — 21/11/2026
+
+- Revisei o relatório recebido com os commits 9fb6f55 e 6b6e7fe contra os repositórios presentes na VPS. Ambos estão na ancestralidade da release de produto f558ad3; as correções de saldo, identidade do avaliador, retirada de consentimento e paginação descritas no relatório fazem parte do código publicado em HML. O workspace compartilhado segue na branch chat-mcp/conecta-hml-0df1072, HEAD 538ebf27c81634e0244d01c88d4a067a8b94f553.
+- O release manifest HML confirma source_commit=f558ad38259881ed77fa5b520cb1ca7ad0452c8c; product-hml/current resolve para releases/f558ad3. A migration head é 0033_paid_cycle_credit.
+- A aba está no Dashboard existente: Apache serve o bundle 115b6fc02046639ff75300022702708533fbe527 pelo domínio dashboard.vivaion.com.br e encaminha /api/conecta/admin/ ao BFF HML dedicado 163dcac. A interface contém o módulo Vivaion Conecta. As rotas summary, subscriptions e gamification retornam 401 MISSING_TOKEN sem sessão, demonstrando que o proxy alcança o BFF e a autenticação continua fechada. A sessão administrativa humana e as mutações não foram exercitadas.
+- Smoke local sem gravar dados: API HML /api/v1/healthz=200, /api/v1/readyz=200, perfil sem autenticação=401; Dashboard público=200; API administrativa do Dashboard sem token=401. O PM2 plataformaVivaion continuou online, PID 1333550; não houve restart nem alteração do backend principal nesta conferência.
+- Reexecutei a suíte no workspace: 241 passed, 2 skipped, 1 warning. Os dois skips são os testes concorrentes que requerem URL de PostgreSQL sintético isolado. compileall e git diff --check também passaram. O relatório anterior registra execução separada desses dois testes com PostgreSQL 17 descartável (2 passed) e suíte total de 243 aprovados naquele ensaio; esta execução não iniciou banco local, por isso os dois ficaram em skip.
+- Estado funcional HML: há um perfil pendente e uma versão em rascunho, sem profissionais públicos aprovados; a busca vazia é consistente com esse estado. Appmax e decisões de revisão permanecem travados por ausência de credenciais sandbox e mapeamento institucional verificado de identidade. Não habilitei pagamentos, não inventei vínculos e não criei perfis de teste públicos.
+- Conclusão: a aplicação Conecta e a aba administrativa estão instaladas no HML e no Dashboard existente, mas não é correto declarar homologação ponta a ponta concluída enquanto faltarem sessão autenticada de operador e aprovação de perfil, sandbox financeiro, ensaio autorizado da origem Student e testes operacionais com atores reais autorizados.
+
+
+### Verificação da ligação Dashboard → Student HML — 21/11/2026
+
+- Revalidei o caminho da aba Integrações no bundle ativo do Dashboard (115b6fc). O BFF HML (163dcac) tem a rota protegida student-source-status e encaminha a consulta somente ao endpoint loopback fixo do clone Student HML (127.0.0.1:18881). A URL e a chave dedicada estão configuradas no arquivo root-only; os valores secretos não foram exibidos.
+- Consulta GET interna autenticada, sem alteração de dados, respondeu HTTP 200: ambiente HML, worker ativo, receptor configurado, 2 bancos verificados, 0 sem schema de outbox, sem itens pendentes/retry/erro nos eventos de adesão/produto, e versões do backfill v7/consentimento v4.
+- O backfill do clone tem 1 vínculo ativo aguardando atualização de consentimento, 0 com o consentimento atual, 1 pendente e 0 concluídos. Não forcei o backfill nem simulei aceite; o titular precisa renovar o consentimento no Student HML para concluir essa prova. Estes números pertencem ao clone Student HML e não comprovam um evento iniciado no Student de produção.
+- A rota do Dashboard sem Bearer token segue retornando 401; o acesso protegido continua exigindo a autenticação e permissão conecta:admin:read. A antiga verificação 404 feita diretamente na porta 8081 não é falha do endpoint do clone: a rota de status fica no BFF HML e consulta o serviço Student HML em 18881.
+
+
+### Verificação dos workers HML — 21/11/2026
+
+- Readiness da API retornou status ready e schema_current=true.
+- Os timers de sincronização de assinatura, outbox de e-mail e avisos estão ativos; suas últimas execuções terminaram com Result=success e ExecMainStatus=0.
+- Nas execuções recentes, o worker de assinatura informou enabled=false, pending=0 e processed=0; a pausa Appmax continua fechada até a homologação do sandbox. O worker de e-mail informou dead=0, retrying=0 e sent=0 no período observado, sem mensagens pendentes.
+- Nenhuma cobrança ou mensagem foi iniciada nesta verificação. O processo principal PM2 plataformaVivaion permaneceu online sem restart.
+
+
+### Otimização e release estática da aba Conecta no Dashboard — 21/11/2026
+
+- Em /srv/vivaion-dev/worktrees/dashboard-conecta-admin-livebase, commit 00eddd668dd2d8a4520403bc85c22982b46d3b5b torna ConectaAdmin lazy-loaded, preservando o mesmo gate de permissão. Um fallback acessível informa o carregamento ao abrir a aba.
+- O typecheck passou. O build de produção em diretório temporário passou; o chunk inicial JavaScript caiu de 1.872,36 kB para 1.776,86 kB. O módulo Conecta foi separado em ConectaAdmin-CpfmtgIi.js (95,24 kB, 23,20 kB gzip), carregado ao abrir a aba. Vite ainda reporta advertências pré-existentes de imports mistos em outras páginas e chunk inicial acima de 500 kB.
+- A primeira tentativa de build no dist existente foi recusada por EACCES porque havia artefatos root-owned; nenhum arquivo foi removido. Reexecutei typecheck/build com outDir temporário exclusivo.
+- Release estática ativa: /var/www/dashboard.vivaion.com.br/releases/ui-conecta-lazy-load-00eddd66; rollback preservado em /var/www/dashboard.vivaion.com.br/releases/ui-conecta-appmax-subscription-events-115b6fc0. O symlink atual-ui foi trocado atomicamente; não reiniciei Apache nem PM2.
+- Smoke após publicação: Dashboard /=200, version.json aponta para 00eddd668dd2d8a4520403bc85c22982b46d3b5b com dirty=false, bundle principal e chunk lazy Conecta=200; endpoint administrativo sem token continua 401 MISSING_TOKEN. Conecta API health=200 e ready/schema_current=true; BFF, API e web HML ativos. PM2 plataformaVivaion permaneceu PID 1333550, online.
+- A suíte Python inteira foi executada nesta etapa com PostgreSQL 17 em container descartável sem rede, DB conecta_workspace_codex_20261121 e socket Unix exclusivo: 243 passed, 1 warning. Container e socket foram removidos; nenhuma base real foi usada.
+
+### Mensagem de consentimento histórico na aba Conecta — 21/11/2026
+
+- Atualizei `frontend/src/modules/conecta/ConectaAdmin.tsx` no worktree `/srv/vivaion-dev/worktrees/dashboard-conecta-admin-livebase`, commit `a8737bb593e7f54d714b804d3e2482771f336c7f`. Quando o status agregado informa vínculos Student HML que precisam de consentimento atualizado, a tela explica que o titular deve aceitar a versão indicada antes do backfill e que a fila não deve ser forçada nem marcada como sincronizada.
+- Typecheck e build limpo do commit passaram. O build foi gerado em `/tmp/conecta-dashboard-ui-a8737bb5`; não sobrescrevi artefatos root-owned existentes no `dist` do Dashboard.
+- Publicação estática ativa: `/var/www/dashboard.vivaion.com.br/releases/ui-conecta-consent-refresh-a8737bb5`; `current-ui` aponta para esse release. Rollback preservado em `/var/www/dashboard.vivaion.com.br/current-ui.rollback-conecta-consent-20261121`, apontando ao release anterior `ui-conecta-lazy-load-00eddd66`. Manifesto registra o commit e hashes dos arquivos.
+- Smoke local com SNI: Dashboard `/`=200 e `version.json` aponta para `a8737bb593e7f54d714b804d3e2482771f336c7f`, `dirty=false`; o bundle lazy `ConectaAdmin-NqXot8Bw.js`=200 e contém a mensagem de consentimento. A API administrativa sem sessão retorna 401 `MISSING_TOKEN`, como esperado. Conecta HML `/api/v1/readyz` permanece `ready`, `schema_current=true`.
+- `plataformaVivaion` permaneceu online com PID `1333550`; não houve reinício do PM2 nem alteração no backend principal, banco, Student de produção, Apache ou cobrança.
+- O status consultado continua sendo do clone Student HML. Um vínculo precisa que seu titular aceite o consentimento v4; a interface torna essa dependência explícita. Isso não comprova consentimento na origem Student de produção. Permanece necessária uma sessão humana autorizada no Student HML para completar o teste histórico.
+
+### Correção da auditoria do BFF de revisão — 21/11/2026
+
+- A inspeção inicial deste turno encontrou um arquivo legado de rotas (`backend/src/routes/conecta-admin.ts`) sem assinatura da identidade Conecta. Esse arquivo não é o processo HML ativo. Confirmei o `ExecStart` do serviço: ele executa `/srv/vivaion-conecta/dashboard-hml/current/backend/dist/conecta-admin-hml.js`.
+- O BFF HML ativo, release `163dcac` / source commit `163dcac7305144630cfe40738115b2625cab0155`, já resolve o vínculo explícito por operador, inclui `reviewer_conecta_account` no HMAC e envia o cabeçalho assinado. Sem vínculo retorna `503 CONECTA_REVIEWER_IDENTITY_UNVERIFIED`; portanto, não aprova silenciosamente.
+- `/etc/vivaion-conecta-dashboard-hml.env` não contém `CONECTA_ADMIN_REVIEWER_LINKS_JSON` (0 operadores mapeados). Confirmei somente presença/ausência e quantidade, sem mostrar valores secretos. A configuração ausente é intencionalmente fail-closed; precisa ser preenchida por operador institucional após verificação da identidade e da conta Conecta correspondente.
+- O bundle ativo do Dashboard já traduz esse erro em orientação ao operador. Serviço BFF permanece ativo e `/healthz` retorna `200`. Nenhuma alteração foi feita no BFF ou em configuração de identidade neste turno.
+
+### Verificação operacional de antivírus e e-mail HML — 21/11/2026
+
+- Os serviços de API, web e BFF do Conecta HML estão ativos; `healthz`=200 e `readyz` informa `schema_current=true`. `clamav-daemon` e `clamav-freshclam` estão ativos. O socket local `/run/clamav/clamd.ctl` está disponível e a atualização de assinaturas consta no log do daemon.
+- Rodei uma verificação sintética EICAR via `clamdscan --stream` como usuário do serviço (`vscdev`): o scanner rejeitou a assinatura de teste (retorno esperado 1). O arquivo sintético foi removido imediatamente; nenhum documento real foi lido ou alterado.
+- As variáveis não secretas confirmam que host/porta/usuário/senha SMTP estão configurados no ambiente root-only; não exibi valores nem enviei e-mail nesta auditoria. Uma tentativa SMTP real de ponta a ponta continua sendo evidência separada, não inferida por haver configuração.
+- A configuração Appmax continua desativada e sem confirmação de sandbox; nenhum pagamento, e-mail ou documento real foi iniciado nesta verificação.
+
+### Verificação corrente da integração Student HML e documento enviado — 21/11/2026
+
+- Consultei o status agregado autenticado do emissor Student HML: schema pronto, worker ativo a cada 5 s, receptor configurado, duas bases verificadas e nenhuma sem outbox. Há 1 evento `student.conecta.opted_in`, 2 concessões e 2 revogações entregues; pendentes, tentativas e erros estão em zero. Esses dados são do HML e não comprovam a integração com Student de produção.
+- O backfill histórico v7 permanece pendente para 1 vínculo ativo sem consentimento atualizado; consentimento corrente é `2026-11-18-v4`, com 0 vínculos aceitos na versão corrente e 0 backfills completos. O titular precisa aceitar v4 no Student HML; não alterei consentimentos nem forcei a fila.
+- Consultei apenas agregados do banco Conecta HML: 1 perfil pendente, 1 versão em rascunho e 1 documento com scan status `clean`; não há perfil aprovado/publicado. Isso confirma que o anexo do cadastro foi armazenado e passou pelo antivírus, mas ainda depende de revisão humana.
+- Testei o fluxo real `store_private_document` do release ativo como usuário do serviço, usando um PDF sintético limpo e um PDF sintético contendo a assinatura EICAR no stream: resultado `clean` e `rejected`, respectivamente. O diretório temporário privado e seus arquivos foram removidos. Nenhum documento de usuário foi aberto, alterado ou reenviado.
+- Nenhuma alteração de dados ocorreu na integração Student ou no banco Conecta durante as consultas; nenhuma aprovação foi registrada.
+
+### Acesso direto à renovação de consentimento Student HML — 21/11/2026
+
+- Confirmei que o portal Student HML está publicado no mesmo domínio do Conecta em `/student-hml/`, com API isolada em `/api/student-hml/`. A rota de configurações de conta responde com a aplicação; a API protegida sem sessão responde 401, como esperado.
+- O build ativo do portal é `unyom-portal:conecta-student-history-hml-00f2a5b`. A interface implementa `Atualizar autorização do Conecta` para vínculo antigo, sem exigir revogar primeiro. Essa ação só é executada pelo próprio titular autenticado.
+- Para reduzir a fricção no Dashboard, acrescentei na mensagem de consentimento pendente da aba Integrações o link direto `https://conecta-hml.vivaion.com.br/student-hml/student/perfil`, abrindo em nova aba. Commit de UI `32a71ae980cea85918baddb180e753df7d81de53`; typecheck e build de produção passaram.
+- Release estática ativa `/var/www/dashboard.vivaion.com.br/releases/ui-conecta-student-consent-link-32a71ae9`; release anterior `ui-conecta-consent-refresh-a8737bb5` preservado para rollback. Manifesto e `version.json` indicam o commit exato com `dirty=false`.
+- Smoke local: Dashboard `/` e módulo Conecta servidos; bundle contém o link exato; API administrativa sem sessão continua 401; portal Student HML responde 200; Conecta HML readiness `ready/schema_current=true`; PM2 `plataformaVivaion` continua online no PID `1333550`.
+- O link remove a barreira de navegação, mas não executa consentimento nem transmite sessão do Dashboard. O titular deve entrar no Student HML e confirmar a atualização para o histórico ser importado.
+
+### Desativação do serviço sintético de demonstração — 21/11/2026
+
+- Confirmei que o vhost HML ativo serve a aplicação de produto em API `127.0.0.1:8089` e web `127.0.0.1:8087`; a unidade `vivaion-conecta-demo.service` era apenas sintética, isolada em `127.0.0.1:8088`, sem referência em qualquer vhost habilitado. O arquivo SSL antigo na área `sites-available` não está habilitado.
+- Conforme a orientação anterior para retirar o Conecta do modo demo, desabilitei e parei somente `vivaion-conecta-demo.service`. A unidade e os dados isolados foram preservados para reversão; não alterei o produto HML.
+- Pós-ação: porta 8088 fechada; Conecta HML `/`=200 e `/api/v1/readyz`=`ready/schema_current=true`; Dashboard mantém release `32a71ae9`; PM2 `plataformaVivaion` PID `1333550` segue online. Não houve restart do PM2 ou do Apache.
+
+### Rota de pré-verificação da identidade de revisor — 21/11/2026
+
+- Acrescentei ao BFF administrativo HML `GET /api/conecta/admin/reviewer-identity-status`, sob a permissão `conecta:reviews:read`. A resposta revela apenas se o mapa de identidade está disponível e se o operador autenticado está mapeado; não expõe IDs. A política permanece fechada se faltar vínculo.
+- Commit BFF `e5cb46ac9a14bd4d9d40e1d815b8851d80dfffb5`; deploy isolado ativo em `/srv/vivaion-conecta/dashboard-hml/releases/e5cb46a`, substituindo `163dcac`. Health check `/healthz`=200; a nova rota sem assinatura/autorização retorna 401. Reiniciei apenas `vivaion-conecta-admin-hml.service` pelo script de release com rollback; nenhum processo da plataforma principal foi reiniciado.
+- Validação: `backend pnpm run typecheck` passou; os quatro testes de identidade passaram via `node --test -r ts-node/register`; o typecheck e build de produção do frontend candidato passaram. `vitest` não existe no backend; usei o executor nativo Node disponível, sem instalar dependências.
+- Commit da UI candidata `4e77acc1` no worktree `/srv/vivaion-dev/worktrees/dashboard-conecta-admin-livebase`. Não publiquei essa UI: a rota proxy correspondente ainda não existe em `backend/src/routes/conecta-admin.ts` no Dashboard e o processo PM2 ativo não tem `CONECTA_ADMIN_API_URL`. Sem essa ponte, o fetch da UI falharia. A alteração fica candidata, sem tocar no frontend público ou no backend principal.
+- `plataformaVivaion` permaneceu online no PID `1333550`; nenhum deploy/restart do PM2, banco, Apache, Student de produção, API de pagamento ou plataforma principal foi feito.
+- Pendências que não posso executar legitimamente: titular aceitar o consentimento Student HML v4; equipe institucional mapear o operador real do Dashboard à conta administrativa Conecta após conferir identidade; profissional autorizado concluir revisão humana do perfil; fornecer credenciais de sandbox Appmax. Esses atos não são simulados pelo Codex.
+
+### Dashboard administrativo consolidado no Conecta HML — 21/11/2026
+
+- Reconciliei a interface administrativa do worktree HML com o módulo Conecta mais recente já desenvolvido e versionado para o Dashboard: commit HML `e177c2caecfaa0849d9f665363dad7521d1996e8` (`feat(conecta-hml): complete admin dashboard panels`). A cópia foi limitada a `frontend/src/modules/conecta`; não alterei o restante da plataforma nem o Dashboard principal.
+- O painel HML agora reúne as áreas já previstas no módulo atual: visão geral, fila de profissionais, avaliações de atendimento, profissionais publicados/suspensão, benefícios com filtro/paginação, assinaturas/pagamentos/eventos Appmax, regras versionadas de mensalidade, selos/pontos e ledger, requisitos profissionais versionados, catálogo de cursos Student de produção somente leitura, cursos concluídos/histórico, integrações e auditoria. Inclui o aviso de identidade de revisor não mapeada e mantém mutações atrás de permissões e MFA.
+- Conferi as chamadas administrativas encontradas nos componentes contra as rotas presentes no BFF HML, incluindo catálogo de produção Student, catálogo histórico do clone, consentimento/backfill, revisão, documentos, gamificação, cobrança e auditoria.
+- Verificações: typecheck do frontend HML, typecheck do backend BFF, cinco testes focados e `git diff --check` passaram. O deploy via `deploy-conecta-admin-hml.sh` publicou `/srv/vivaion-conecta/dashboard-hml/releases/e177c2c`; o manifesto aponta para o commit exato. O bundle servido por `/admin-dashboard/version.json` informa o mesmo SHA e `dirty=false`.
+- Smoke depois do release: página HML `/admin-dashboard/`=200; API do BFF `/healthz`=200; API do produto `/api/v1/readyz`=`ready/schema_current=true`; rota de revisor sem Bearer=401, como esperado. O endpoint e a chamada do catálogo de cursos Student de produção constam no bundle estático ativo.
+- O serviço reiniciado foi exclusivamente `vivaion-conecta-admin-hml.service`. O PM2 principal `plataformaVivaion` permaneceu PID `1333550`, online; nenhum restart ou deploy do Dashboard principal, Student de produção, pagamentos ou banco de produção ocorreu.
+- Limites de homologação funcional: não executei mutações reais nem acessei sessão administrativa autenticada. O HML segue sem vínculo institucional de revisor configurado; o consentimento Student v4 continua dependendo do titular; a revisão do perfil é decisão humana; e a Appmax Sandbox continua sem credenciais. A interface explicita esses estados e mantém as ações fechadas, mas essas condições impedem certificar ponta a ponta.
+
+### Revalidação da integração e do Dashboard HML — 21/11/2026
+
+- Reconfirmei o release `e177c2c` em `dashboard-hml/current`; `/admin-dashboard/` responde 200 e `version.json` indica `e177c2caecfaa0849d9f665363dad7521d1996e8`, `dirty=false`. A API Conecta retorna `ready/schema_current=true`; o BFF HML retorna health 200 e exige Bearer na rota administrativa (401 sem sessão).
+- Reconsultei diretamente o endpoint agregado de status Student HML através do segredo interno, sem exibir o segredo nem ler dados pessoais: worker habilitado, polling de 5 s, receptor configurado, 2 bancos verificados e nenhum sem outbox. Eventos agregados: 1 adesão, 2 concessões e 2 revogações entregues; zero pendente, retry ou erro.
+- Backfill v7: 1 vínculo ativo aguardando refresh do consentimento `2026-11-18-v4`; 0 vínculos com consentimento corrente e 0 completos. Somente o titular pode concluir essa atualização.
+- Reconfirmei presença/ausência de configuração sem ler valores: SMTP HML configurado; `CONECTA_ADMIN_REVIEWER_LINKS_JSON` ausente; credenciais/identificadores Appmax ausentes. A sincronização de benefícios Appmax ainda não pode ser homologada.
+- Serviço principal `plataformaVivaion` continua PID `1333550`, online. Não houve escrita em Student, produto ou banco; apenas consultas agregadas.
+
+### Resumo de prontidão operacional no Dashboard HML — 21/11/2026
+
+- Acrescentei à visão geral um quadro de prontidão com status de Student HML (worker, outbox e consentimento pendente), vínculo de revisor e Appmax Sandbox, com atalhos para as seções detalhadas. O quadro diferencia configuração de homologação concluída e trata respostas sem permissão como indisponíveis; não exibe segredo ou identificador pessoal.
+- Commit `f734e643eee7a022aeab5318a30c52e916978f77` (`feat(conecta-hml): surface admin readiness overview`). Typecheck do frontend e BFF passaram. Release HML ativo `/srv/vivaion-conecta/dashboard-hml/releases/f734e64`; `version.json` corresponde ao commit exato com `dirty=false`; o bundle publicado contém as consultas e rótulos do novo quadro.
+- Smoke: `/admin-dashboard/` responde 200, BFF `/healthz` responde 200 e API do produto `/api/v1/readyz` informa `ready/schema_current=true`. A consulta sem sessão continua protegida. Nenhum endpoint de escrita foi chamado.
+- Apenas `vivaion-conecta-admin-hml.service` foi reiniciado pelo deploy versionado. `plataformaVivaion` continuou online no PID `1333550`.
+- Os estados Student, identidade do revisor e Appmax permanecem dependentes dos atos/credenciais descritos acima; o novo quadro os torna visíveis ao operador em vez de presumir sucesso.
+
+### Vínculo persistente dos revisores e smoke pós-publicação — 21/11/2026
+
+- Implementei a gestão do vínculo Dashboard → conta de equipe Conecta dentro da aba administrativa. O operador só pode vincular a própria identidade autenticada, precisa de permissão administrativa e MFA recente; a conta Conecta precisa estar ativa e ter associação de equipe ativa. A relação é um-para-um, mostra somente e-mail mascarado e registra criação/remoção em auditoria. As decisões de revisão continuam bloqueadas sem vínculo persistido válido.
+- Rebaseei a mudança sobre o release realmente ativo (`f558ad3`) após detectar que um worktree candidato partia de uma linha antiga e não continha as migrações até `0033_paid_cycle_credit`. Não publiquei esse candidato antigo. A nova migração é `0034_dashboard_reviewer_links`, descendente de `0033_paid_cycle_credit`.
+- Commits do produto HML: `fa386ae` (`feat(conecta): persist dashboard reviewer links`), `6b31ab8` (`build(conecta): reuse matching isolated frontend dependencies`) e `9642a62` (contrato de teste de schema). O release ativo Product HML é `6b31ab8`; `9642a62` altera somente o teste, sem mudar o artefato executável. Commit do BFF/Dashboard: `d7e705f3` (`feat(conecta-admin): manage reviewer identity links`). Release ativo Dashboard/BFF HML: `d7e705f`.
+- Validações: TypeScript frontend e backend do Dashboard aprovados; teste backend do BFF aprovado; compilação Python aprovada; suíte Python completa: `242 passed, 2 skipped`; cadeia completa Alembic aplicada em PostgreSQL temporário até `0034` e tabela/constraints conferidas. Build Svelte executado sem erros/avisos. A primeira execução da suíte revelou que o teste de contrato do schema não listava a tabela nova; corrigi em `9642a62` e a suíte passou integralmente. O Pytest foi instalado em diretório temporário, fora do ambiente ativo.
+- Smoke pós-deploy: Product API `ready`, `schema_current=true`; Product API, web e BFF ativos; `/admin-dashboard/`=200; BFF `/healthz`=200; endpoint administrativo sem sessão=401; o `version.json` do Dashboard indica `d7e705f3946cf6bff6f731cfead9253d2dab37bd`, `dirty=false`; versão Alembic HML=`0034_dashboard_reviewer_links`.
+- A execução modificou apenas releases e banco do Conecta HML, além do relatório. `plataformaVivaion` permaneceu online, PID `1333550`; não houve restart ou deploy do Dashboard principal, Student de produção ou PM2 principal.
+- A configuração real do vínculo permanece deliberadamente pendente de um administrador autenticado: a equipe precisa conferir qual conta de equipe pertence ao operador, e o titular deve concluir a confirmação institucional na nova seção do painel. Não usei uma sessão alheia nem escolhi conta em nome da equipe.
+- Gaps externos atuais: titular aceitar o consentimento Student HML v4 para o backfill histórico; revisão profissional humana do perfil/documento já enviado; credenciais/IDs Appmax Sandbox para testar cobrança e sincronização; DNS e VirtualHost Apache para `conecta.vivaion.com.br`. A consulta DNS não retorna endereço para `conecta.vivaion.com.br`, enquanto HML resolve para `186.194.49.174`; Apache só anuncia o vhost HML. Não alterei DNS, vhost nem serviços de produção.
+
+### Continuação da homologação no workspace compartilhado — 21/11/2026
+
+- Sincronizei a implementação do produto publicada no HML com o workspace `chat-conecta-hml-0df1072`, que usa o mesmo conteúdo-base do release ativo. Commits espelhados no workspace: `c93f1b2` (vínculo persistente), `b8d407d` (dependências de build isoladas) e `5ebf4ac` (contrato do schema). O relatório está registrado no commit `7025531`.
+- Reexecutei a suíte Python diretamente no workspace compartilhado: `242 passed, 2 skipped`. Os seis testes de navegador Playwright passaram (`npm run test:browser`): busca/paginação, navegação ao perfil, persistência de rascunho, checkout sintético sem criar pagamento, moderação que bloqueia documento em quarentena e exibição do saldo já pago. O Chromium foi guardado em cache temporário, sem instalar dependências do sistema, e o teste não fez chamadas externas.
+- Reconsultei o status agregado Student HML pelo endpoint interno: worker habilitado, receptor configurado, polling de 5 s, duas bases conferidas e nenhuma sem outbox; uma adesão, duas concessões e duas revogações entregues, sem pendências/erros de outbox. O histórico v7 segue com 1 vínculo ativo, 0 consentimentos v4, 1 aguardando consentimento e 0 backfills completos. A pendência requer ação do titular; nenhum vínculo ou evento foi alterado.
+- HML permanece nos releases Product `6b31ab8` e Dashboard/BFF `d7e705f`; API `ready/schema_current=true`, rotas do Dashboard protegidas sem sessão e serviços ativos. `plataformaVivaion` continua online no PID `1333550`.
+
+
+### Continuação da homologação pós-correção de evidência — 22/11/2026
+
+- Publiquei no Conecta Product HML o release `a08b1ca7809eabe7685a1a8f01886d2be8b9f4ae`. O symlink `current` aponta para `/srv/vivaion-conecta/product-hml/releases/a08b1ca`; os serviços API, web e BFF do Dashboard HML estão ativos.
+- Corrigi o envio para avaliação humana: um perfil com profissão sem tipo de documento obrigatório não pode ser enviado apenas com foto pública. É necessária ao menos uma comprovação profissional digitalizada e limpa; a foto continua sendo apenas foto de perfil. O teste de regressão no release implantado passou (`1 passed, 29 deselected`).
+- Na revisão integral do commit no workspace: `243 passed, 2 skipped`; `compileall` passou. O frontend Svelte passou `svelte-check` sem erros/avisos, build de produção passou e os quatro testes Node passaram.
+- Smoke verificado diretamente no serviço HML: `/api/v1/readyz` retorna `ready`, `schema_current=true`; endpoint `/api/v1/admin/dashboard-reviewer-links/current` retorna 401 sem sessão, conforme esperado; `/admin-dashboard/` retorna 200. A versão Alembic permanece em `0034_dashboard_reviewer_links (head)`.
+- Nenhuma decisão de perfil foi registrada. Continuam zero profissionais aprovados/publicados; isso mantém a busca vazia até que a equipe analise e decida sobre evidência real. Não injetei dados fictícios. A revisão humana e o consentimento pertencem aos titulares/equipe e não foram simulados.
+- Não houve alteração de banco, autenticação, PM2 ou backend principal da plataforma Vivaion. As chamadas acima foram leituras e health checks; deploy somente nos serviços/release do Conecta HML.
+
+### Ações finais fora do alcance autônomo do Codex
+
+1. **Consentimento do titular no Student HML:** o titular do vínculo deve entrar em `https://conecta-hml.vivaion.com.br/student-hml/student/perfil`, autenticar-se e atualizar a autorização do Conecta para a versão corrente. Depois disso, o worker deve entregar o evento e o backfill histórico pode ser revalidado. Não forçar consentimento nem usar conta de terceiro.
+2. **Revisão profissional humana:** o titular deve completar o rascunho e enviar diploma, registro profissional, certificado de especialidade ou outra comprovação válida; a equipe deve conferir documentos, conselho/registro quando aplicável, escopo profissional e decidir aprovar, pedir correção ou rejeitar. Um administrador autenticado com MFA recente deve vincular a própria conta revisora na aba Vivaion Conecta do Dashboard; ninguém deve aprovar o próprio perfil.
+3. **Appmax Sandbox:** o responsável pela conta Appmax deve fornecer/gerar credenciais e identificadores do ambiente Sandbox. Inserir no arquivo root-only `/etc/vivaion-conecta-product-hml.env` as variáveis `APPMAX_SANDBOX_CLIENT_ID`, `APPMAX_SANDBOX_CLIENT_SECRET`, `APPMAX_SANDBOX_SITE_ID`, `APPMAX_SANDBOX_APP_ID`, sem compartilhar valores no chat. Com isso posso configurar e testar checkout, confirmação/duplicidade de webhook, pausa durante benefício, retomada, estorno/cancelamento proporcional e inadimplência/carência.
+4. **DNS de produção:** o administrador do DNS deve criar o registro `A conecta.vivaion.com.br -> 186.194.49.174`. Após propagação, posso configurar e validar o VirtualHost/TLS de `conecta.vivaion.com.br`, checar isolamento, redirecionamentos e readiness e preparar a migração gradual de HML para o domínio real.
+
+Até a conclusão e evidência desses quatro itens, o sistema está homologado tecnicamente em HML, mas não pode ser declarado pronto para lançamento público.
+
+
+### Retomada do fechamento HML e auditoria do Dashboard — 22/11/2026
+
+- Confirmei a VPS `sp1-sd-paivaavila-1` como `ubuntu` com sudo e revalidei o workspace compartilhado. Product HML está no release `a08b1ca7809eabe7685a1a8f01886d2be8b9f4ae`; Dashboard BFF HML permanece no release `d7e705f`. API, web e BFF HML estão ativos. O Dashboard principal serve a aba Conecta via `current-ui -> ui-conecta-reviewer-links-394704e3`, sem reiniciar nem alterar a plataforma principal.
+- Verifiquei a superfície administrativa publicada: módulos de visão geral, revisão profissional, profissionais publicados, avaliações, benefícios, assinaturas, gamificação (selos e pontos), requisitos profissionais, catálogo e integração Student, vínculo de revisores e auditoria. A interface mostra configuração/estado do Appmax e fila de eventos, sem habilitar cobrança até as credenciais serem configuradas.
+- Smoke pelo VirtualHost local com SNI: `dashboard.vivaion.com.br/` e asset `ConectaAdmin-BVLNSXZ2.js` respondem 200; `/api/conecta/admin/summary` sem sessão responde 401. Em `conecta-hml.vivaion.com.br`, `/admin-dashboard/` e `/api/v1/readyz` respondem 200; a readiness retorna `ready/schema_current=true`; `/api/v1/admin/dashboard-reviewer-links/current` sem sessão responde 401.
+- Revalidei o estado agregado do banco isolado `vivaion_conecta_hml`: 2 vínculos Student ativos; 1 perfil profissional em estado `pending`; 1 documento de tipo `other`, com scan `clean`; 2 benefícios Student revogados; 0 assinaturas e 0 pagamentos. Há zero vínculos de revisores Dashboard e uma associação ativa de equipe com papel `admin`. Nenhum dado pessoal ou conteúdo documental foi consultado. O consentimento atual e a decisão humana permanecem pendentes.
+- Os timers de sincronização de assinatura, fila de e-mail e avisos de expiração estão ativos. As credenciais Appmax sandbox continuam ausentes; `conecta.vivaion.com.br` não resolve, enquanto o host HML resolve para `186.194.49.174`.
+- Validações no commit implantado/workspace compartilhado: Python `243 passed, 2 skipped`; Node `4/4`; Playwright browser smoke `6/6`; `svelte-check` sem erros ou avisos; build Vite/adapter-node aprovado. O primeiro browser run não executou os casos porque o Chromium estava ausente; instalei o navegador em cache temporário `/tmp/conecta-playwright-browsers` e a repetição passou integralmente.
+- Não houve chamadas de escrita ao Student nem decisões de revisão, pagamentos ou alterações de DNS. Nenhum serviço da plataforma Vivaion foi reiniciado. O estado atual permanece HML, isolado e protegido.
+
+### Próxima sequência após as ações externas
+
+1. Após o titular atualizar o consentimento Student HML, conferir outbox, evento entregue e backfill histórico; corrigir qualquer incompatibilidade sem editar o banco Student de origem.
+2. Após a equipe validar o profissional e o revisor autorizado concluir o vínculo, acompanhar a decisão humana na fila, verificar publicação e confirmar a busca pública com o perfil real.
+3. Após disponibilizarem a Appmax Sandbox no arquivo root-only, testar o ciclo real de checkout, pagamentos, notificações/webhooks idempotentes, pausa durante benefício, retomada, estorno proporcional e carência de 60 dias.
+4. Após propagação do DNS, configurar o VirtualHost e o certificado TLS do domínio oficial, validar segurança e saúde ponta a ponta e fazer a migração controlada de HML para o host final.
+
+
+### Ajuste de instalação Appmax e novo release — 22/11/2026
+
+- Ao comparar o endpoint de instalação com a documentação oficial atual da Appmax, corrigi um erro: cada chamada válida de health check agora gera um UUID v4 novo, grava-o atomicamente e devolve exatamente o valor gravado. Antes, o endpoint devolvia o mesmo identificador em reinstalações, podendo deixar o checkout associado a um `external_id` antigo. O release Product HML é `4524228a075d9309126c2c037141ab6397f0d37b`; `/srv/vivaion-conecta/product-hml/current` aponta para `/srv/vivaion-conecta/product-hml/releases/4524228`.
+- Adicionei duas regressões: UUID novo e persistido a cada health check; app numérico não autorizado não altera o identificador. Os dois testes passaram no próprio release ativo. Na suíte completa do workspace, `245 passed, 2 skipped`; compileall passou. O deploy repetiu `svelte-check` sem erros/avisos e build Vite/adapter-node; API, Web e BFF ficaram ativos; `/api/v1/readyz` continua `ready/schema_current=true`; rotas administrativas anônimas continuam 401; vhost e `/admin-dashboard/` retornam 200.
+- Revisei a documentação Appmax atual. As credenciais do painel API para a própria loja são credenciais de merchant e diferem das credenciais do desenvolvedor de Appstore. Além disso, os webhooks da aba API da loja têm formato próprio (`environment`, `event`, `data`) e não carregam `app_id` nem `site_id`. O receptor do release HML atual implementa apenas o formato de webhooks Appstore, verificando `app_id`/`site_id` e confirmando cada evento na API. Portanto, não se deve registrar a URL atual como webhook da aba API do painel; para usar o código agora, é necessário instalar o app Appstore Sandbox na loja e configurar o webhook Appstore. O adaptador do webhook de painel continua sendo uma melhoria técnica possível, caso a Vivaion prefira credenciais diretas de API para sua própria loja.
+- Referências oficiais consultadas: [instalação do aplicativo](https://docs.appmax.com.br/guides/instalacao), [credenciais da própria loja via painel](https://docs.appmax.com.br/guides/meus-tokens) e [webhooks do painel](https://docs.appmax.com.br/guides/webhooks-painel).
+- As credenciais/IDs Appmax continuam ausentes; não houve chamada de autorização, pagamento ou webhook real. Continuam necessários: App UUID, App Numerical ID, `site_id`, instalação Sandbox e credenciais merchant resultantes. O perfil humano segue pendente, não existe vínculo de revisor, e o titular ainda não atualizou consentimento. `conecta.vivaion.com.br` segue sem DNS.

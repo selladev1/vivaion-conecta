@@ -17,6 +17,7 @@ from app.db.models import (
 )
 from app.services.student_benefits import (
     apply_student_product_event, calculate_student_benefit_period,
+    compensate_duplicate_student_benefit,
 )
 from app.services.subscription_sync import queue_benefit_subscription_sync
 
@@ -204,3 +205,59 @@ def test_canceled_subscription_cancels_pending_automation(db):
     db.flush()
     assert queue_benefit_subscription_sync(db, account.id, NOW + timedelta(days=30), now=NOW) == 0
     assert db.scalar(select(CommercialSubscriptionOperation)).status == "superseded"
+
+
+def test_duplicate_installment_compensation_removes_only_duplicate_extension(db, monkeypatch):
+    import app.services.student_benefits as benefits
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOW if tz else NOW.replace(tzinfo=None)
+
+    monkeypatch.setattr(benefits, "datetime", Clock)
+    account = seed_account(db)
+    duplicate_release = NOW - timedelta(days=500)
+    product_release = NOW - timedelta(days=300)
+    db.add_all([
+        StudentAffiliation(
+            account_id=account.id, issuer="https://student.example.test", subject="student-dedup",
+            status="active", last_event_id="dedup-link", source_changed_at=duplicate_release,
+        ),
+        BenefitRule(provider="vivaion_student", product_reference="pos_graduacao", benefit_type="exemption", duration_months=12, version=1, active=True),
+    ])
+    db.flush()
+    apply_student_product_event(
+        db, account_id=account.id, event_id="duplicate-grant", source_reference="duplicate-installment",
+        product_type="pos_graduacao", access_released_at=duplicate_release,
+        changed_at=duplicate_release, active=True,
+    )
+    apply_student_product_event(
+        db, account_id=account.id, event_id="duplicate-revoke", source_reference="duplicate-installment",
+        product_type="pos_graduacao", access_released_at=duplicate_release,
+        changed_at=NOW, active=False,
+    )
+    apply_student_product_event(
+        db, account_id=account.id, event_id="canonical-grant", source_reference="canonical-contract-product",
+        product_type="pos_graduacao", access_released_at=product_release,
+        changed_at=product_release, active=True,
+    )
+    _, before, _ = calculate_student_benefit_period(db, account.id)
+    assert before is not None and before > benefits.add_calendar_months(product_release, 12)
+
+    assert compensate_duplicate_student_benefit(
+        db, account_id=account.id, source_reference="duplicate-installment",
+        event_id="duplicate-correction", now=NOW,
+    ) == "compensated_duplicate"
+    _, after, _ = calculate_student_benefit_period(db, account.id)
+    assert after == benefits.add_calendar_months(product_release, 12)
+    assert compensate_duplicate_student_benefit(
+        db, account_id=account.id, source_reference="duplicate-installment",
+        event_id="duplicate-correction-retry", now=NOW + timedelta(seconds=1),
+    ) == "already_compensated"
+    entries = db.scalars(select(StudentBenefitLedgerEntry).where(
+        StudentBenefitLedgerEntry.source_reference == "duplicate-installment",
+    ).order_by(StudentBenefitLedgerEntry.source_changed_at)).all()
+    assert [entry.action for entry in entries] == ["grant", "revocation", "compensation"]
+    assert entries[-1].effective_duration_seconds == 0
+    assert entries[-1].duration_delta_seconds < 0
