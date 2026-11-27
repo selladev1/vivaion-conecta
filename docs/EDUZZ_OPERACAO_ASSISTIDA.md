@@ -24,14 +24,13 @@ O suporte informou que suspender uma assinatura preserva o intervalo restante at
 
 ## Estado técnico preparado
 
-No workspace isolado, `_queue_eduzz_manual_operations` em `app/services/subscription_sync.py` cria operação Eduzz em estado `review`; não chama a Eduzz e não a entrega ao worker Appmax. A integração ainda não associa checkout 3161694 a uma conta Conecta, nem reconcilia eventos em assinatura e pagamento. A fila de Dashboard deve exibir urgência baseada em próxima cobrança e permitir registrar a ação manual com auditoria. Até isso ser validado em HML, não habilitar cobrança, concessão de acesso ou reativação automática.
-
+No workspace isolado, `_queue_eduzz_manual_operations` em `app/services/subscription_sync.py` cria operação Eduzz em estado `review`; não chama a Eduzz e não a entrega ao worker Appmax. A integração ainda não associa o checkout 3161694 a uma conta Conecta nem reconcilia eventos em assinatura e pagamento. A fila do Dashboard precisa exibir urgência baseada na próxima cobrança e permitir registrar a ação manual com auditoria. Até a associação e a reconciliação serem validadas em HML, não habilitar cobrança, concessão de acesso nem reativação automática.
 
 ## Ajuste de segurança no código isolado — 27/11/2026
 
 Na revisão da implementação foi identificado e removido um comportamento incorreto: a criação da pendência de pausa não deve conciliar nem deslocar créditos pagos enquanto a assinatura Eduzz ainda aparece ativa. O ledger só é recalculado quando a assinatura já consta pausada e marcada como pausa de benefício. Essa conciliação roda em savepoint; uma fonte ambígua não pode deixar alterações parciais confirmadas. A fila continua em revisão e não chama o gateway.
 
-Foram acrescentados testes para impedir a conciliação antes da confirmação e para garantir rollback de alterações parciais. Também foram preparados testes do receptor assinado, filtragem do produto 3161694, idempotência e minimização de dados. O ambiente de workspace não oferece execução de comandos; esses testes ainda não foram executados.
+Foram acrescentados testes para impedir a conciliação antes da confirmação e para garantir rollback de alterações parciais. Os testes do receptor assinado cobrem filtragem exclusiva do produto 3161694, idempotência e minimização de dados. A suíte completa do candidato passou em 27/11/2026: 262 aprovados, 2 ignorados; `compileall` e `git diff --check` também passaram. Isso valida o código isolado, mas não substitui homologação com a API Eduzz real.
 
 
 ## 3. Confirmação adicional do técnico Eduzz — recebida em 27/11/2026
