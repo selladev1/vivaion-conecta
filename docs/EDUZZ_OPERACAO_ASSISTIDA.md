@@ -30,7 +30,7 @@ No workspace isolado, `_queue_eduzz_manual_operations` em `app/services/subscrip
 
 Na revisão da implementação foi identificado e removido um comportamento incorreto: a criação da pendência de pausa não deve conciliar nem deslocar créditos pagos enquanto a assinatura Eduzz ainda aparece ativa. O ledger só é recalculado quando a assinatura já consta pausada e marcada como pausa de benefício. Essa conciliação roda em savepoint; uma fonte ambígua não pode deixar alterações parciais confirmadas. A fila continua em revisão e não chama o gateway.
 
-Foram acrescentados testes para impedir a conciliação antes da confirmação e para garantir rollback de alterações parciais. Os testes do receptor assinado cobrem filtragem exclusiva do produto 3161694, idempotência e minimização de dados. A suíte completa do candidato passou em 27/11/2026: 264 aprovados, 2 ignorados; `compileall` e `git diff --check` também passaram. Isso valida o código isolado, mas não substitui homologação com a API Eduzz real.
+Foram acrescentados testes para impedir a conciliação antes da confirmação e para garantir rollback de alterações parciais. Os testes do receptor assinado cobrem filtragem exclusiva do produto 3161694, idempotência e minimização de dados. A suíte completa do candidato passou em 27/11/2026: 266 aprovados, 2 ignorados; `compileall` e `git diff --check` também passaram. Isso valida o código isolado, mas não substitui homologação com a API Eduzz real.
 
 
 ## 3. Confirmação adicional do técnico Eduzz — recebida em 27/11/2026
@@ -65,3 +65,25 @@ Essa informação reduz a incerteza sobre o fluxo disponível, mas não substitu
 - **Produção:** CI verde, migração revisada e ensaiada, segredo próprio instalado fora do repositório, alertas operacionais e rollback documentado.
 
 A confirmação do técnico altera o plano ao permitir projetar a API para confirmar suspensão e, depois da homologação, reativar. Ela **não** autoriza executar pausa ou reativação automaticamente agora e **não** elimina a etapa manual de suspensão.
+
+
+## Correlação da compra com uma tentativa Conecta — 27/11/2026
+
+A documentação oficial do evento `myeduzz.invoice_paid` confirma o campo `data.utm.content`, preenchido a partir dos parâmetros de checkout. O receptor HML agora aceita somente uma referência opaca no formato `vc_<UUID hex>` nesse campo. Quando a tentativa existe, associa o ID candidato do contrato à tentativa, marca-a para revisão e mantém a fatura no inbox. O Dashboard mostra apenas e-mail mascarado e o estado da correlação.
+
+Essa associação **não confirma pagamento nem concede acesso**. A conta, produto 3161694, valor, status da fatura e contrato ainda precisam ser consultados pela API Eduzz antes de criar assinatura/pagamento no ledger. Referência desconhecida ou contrato conflitante permanece em revisão. O receptor não guarda e-mail, documento, telefone, UTM livre nem payload bruto.
+
+A ponte compartilhada `webhookEduzz` ainda precisa encaminhar `utm.content` dentro do envelope mínimo do PR; não ativar nem trocar o destino global até revisar e publicar essa ponte isoladamente. O checkout próprio do Conecta também segue bloqueado até a oferta recorrente e a credencial de leitura serem validadas.
+
+Fonte de payload: https://developers.eduzz.com/reference/webhook/myeduzz-invoice-paid
+
+
+## Conferência com a referência pública Eduzz — 27/11/2026
+
+A referência oficial confirma que `GET /myeduzz/v1/subscriptions/:id` exige `myeduzz_subscriptions_read` e expõe `status` (incluindo `suspended`), os dados de interrupção (`type`, `createdAt`, `removeAccessDate`) e datas de recorrência como `currentDueDate` e `nextDueDate`. Isso permite desenhar a verificação após a equipe suspender manualmente no MyEduzz. A documentação de `POST /myeduzz/v1/subscriptions/:id/reactivate` exige `myeduzz_subscriptions_write`; a resposta diz que a solicitação foi aceita e que o processamento deve ser aguardado, então o Conecta ainda precisa consultar o contrato novamente antes de concluir a reativação.
+
+Na referência pública de Assinaturas que foi revisada, localizei a consulta e a reativação, mas não um endpoint MyEduzz para suspender contrato. Isso é coerente com a orientação recebida do técnico: pausa manual, confirmação pela API. Para produção, a autenticação de aplicação documentada é OAuth 2.0 `client_credentials`; o token pessoal é indicado apenas para testes. O adaptador atual aceita um bearer já emitido, mas ainda não obtém nem renova esse token automaticamente. Por isso, a primeira versão mantém a ação humana e não usa RPA. A confirmação do suporte de que o intervalo restante é preservado ainda precisa ser reproduzida em uma conta de homologação e conciliada com `currentDueDate`/`nextDueDate`, faturas pagas, estornos e o saldo exato que o Conecta congelará.
+
+Fontes oficiais: [Detalhes de assinatura](https://developers.eduzz.com/reference/api/get-myeduzz-v1-subscriptions-id) · [Reativar contrato](https://developers.eduzz.com/reference/api/post-myeduzz-v1-subscriptions-id-reactivate).
+
+**Estado da implementação:** o checkout agora cria uma tentativa idempotente, envia uma referência opaca em `utm.content` e permite retomar a mesma tentativa. Ainda não há cliente API de assinatura implementado neste workspace; portanto, o sistema não consegue confirmar automaticamente a suspensão real nem concluir a conciliação financeira. O checkout Eduzz permanece desligado até a oferta, credenciais e canal webhook serem homologados.

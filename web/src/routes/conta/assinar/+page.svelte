@@ -4,8 +4,9 @@
 
   type CheckoutConfig = {
     enabled: boolean;
-    external_id: string | null;
-    script_url: string | null;
+    provider?: 'eduzz' | 'appmax_sandbox';
+    external_id?: string | null;
+    script_url?: string | null;
     price_cents: number | null;
     billing_interval: string;
     reason: string | null;
@@ -122,7 +123,7 @@
       if (saved) await readAttempt(saved);
       loading = false;
       await tick();
-      if (config?.enabled && result.script_url && result.external_id) {
+      if (config?.enabled && config.provider !== 'eduzz' && result.script_url && result.external_id) {
         await loadSdk(result.script_url, result.external_id);
       }
     } catch (cause) {
@@ -132,6 +133,48 @@
       }
       error = cause instanceof Error ? cause.message : 'Não foi possível carregar o checkout.';
     } finally { loading = false; }
+  }
+
+  async function resumeEduzzCheckout() {
+    if (!attemptId || busy) return;
+    busy = true;
+    error = '';
+    try {
+      const response = await fetch(`/api/v1/account/subscription/eduzz-checkout/${encodeURIComponent(attemptId)}/continue`, {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', 'X-Conecta-Request': 'product', 'X-CSRF-Token': csrfToken() },
+        body: '{}'
+      });
+      const result = await responseJson(response);
+      window.location.assign(result.checkout_url);
+    } catch (cause) {
+      error = cause instanceof Error ? cause.message : 'Não foi possível retomar o checkout Eduzz.';
+    } finally { busy = false; }
+  }
+
+  async function startEduzzCheckout(event: SubmitEvent) {
+    event.preventDefault();
+    error = '';
+    message = '';
+    if (busy || hasPendingAttempt) return;
+    busy = true;
+    checkoutRequestId ||= crypto.randomUUID();
+    try {
+      const response = await fetch('/api/v1/account/subscription/eduzz-checkout', {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', 'X-Conecta-Request': 'product', 'X-CSRF-Token': csrfToken() },
+        body: JSON.stringify({ idempotency_key: checkoutRequestId })
+      });
+      const result = await responseJson(response);
+      attemptId = result.attempt_id;
+      rememberAttempt(result.attempt_id);
+      checkoutRequestId = '';
+      status = result.status;
+      message = 'Checkout Eduzz preparado. Você será redirecionado; a conta só será ativada após a confirmação do pagamento pela integração.';
+      window.location.assign(result.checkout_url);
+    } catch (cause) {
+      error = cause instanceof Error ? cause.message : 'Não foi possível abrir o checkout Eduzz.';
+    } finally { busy = false; }
   }
 
   async function startCheckout(event: SubmitEvent) {
@@ -210,7 +253,10 @@
 
   function reasonText(reason: string | null | undefined) {
     const messages: Record<string, string> = {
-      checkout_not_configured: 'A equipe ainda precisa concluir a configuração da Appmax sandbox.',
+      checkout_not_configured: config?.provider === 'eduzz' ? 'O checkout Eduzz ainda não foi configurado.' : 'A equipe ainda precisa concluir a configuração da Appmax sandbox.',
+      eduzz_api_read_not_configured: 'A equipe ainda precisa configurar o acesso de leitura da Eduzz para conciliar a assinatura.',
+      receiver_not_configured: 'A equipe ainda precisa configurar o recebimento seguro dos eventos da Eduzz.',
+      eduzz_offer_homologation_required: 'A equipe ainda precisa homologar a oferta e confirmar o preço e a recorrência antes de liberar a contratação.',
       commercial_policy_missing: 'A política de assinatura ainda não foi configurada.',
       billing_identity_required: 'Cadastre seus dados privados de cobrança antes de continuar.',
       professional_profile_required: 'Salve primeiro seu rascunho profissional.',
@@ -238,6 +284,16 @@
     <p class="intro">A assinatura mensal libera a condição comercial do perfil. A publicação ainda depende da aprovação profissional da equipe Vivaion.</p>
     {#if loading}<p class="notice" role="status">Preparando checkout seguro…</p>
     {:else if !config?.enabled}<div class="notice" role="status"><strong>Assinatura indisponível.</strong><br />{reasonText(config?.reason)}{#if config?.reason === 'billing_identity_required'} <a href="/conta/cobranca">Cadastrar dados privados →</a>{/if}{#if config?.reason === 'professional_profile_required'} <a href="/profissional/rascunho">Preparar perfil →</a>{/if}</div>
+    {:else if config.provider === 'eduzz'}
+      <div class="price"><span>Mensalidade profissional</span><strong>R$ {((config.price_cents ?? 0) / 100).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}</strong><small>recorrência mensal · pagamento processado pela Eduzz</small></div>
+      {#if status !== 'payment_pending'}
+        <form class="buyer-form" onsubmit={startEduzzCheckout}>
+          <button disabled={busy || hasPendingAttempt}>{hasPendingAttempt ? 'Checkout já iniciado' : busy ? 'Abrindo Eduzz…' : 'Continuar para pagamento seguro →'}</button>
+        </form>
+      {/if}
+      <p class="notice">A Eduzz processa o pagamento em seu próprio checkout. O Conecta só ativa a condição comercial após confirmar a assinatura e o pagamento pelos canais de integração.</p>
+      {#if status === 'payment_pending'}<p class="notice" role="status">Sua tentativa ainda aguarda pagamento. Se você saiu do checkout, retome por este botão; não será criada uma segunda tentativa.</p><button class="secondary" type="button" onclick={resumeEduzzCheckout} disabled={busy}>{busy ? 'Abrindo…' : 'Retomar checkout Eduzz →'}</button>{/if}
+      {#if status === 'processing' || status === 'review'}<p class="notice" role="status">Estamos aguardando a conciliação da Eduzz. Não faça uma segunda compra enquanto o pedido estiver em análise.</p>{/if}
     {:else}
       <div class="price"><span>Mensalidade</span><strong>R$ {((config.price_cents ?? 0) / 100).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}</strong><small>por mês · cartão de crédito</small></div>
       <form class="buyer-form" onsubmit={startCheckout}>

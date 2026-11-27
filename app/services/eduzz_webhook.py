@@ -20,13 +20,14 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
-from app.db.models import ProviderEvent
+from app.db.models import CommercialCheckoutAttempt, ProviderEvent
 
 router = APIRouter()
 EDUZZ_CONECTA_PRODUCT_ID = "3161694"
 EDUZZ_WEBHOOK_PATH = "/api/v1/integrations/eduzz/webhook"
 MAX_EDUZZ_BODY_BYTES = 65_536
 _SIGNATURE_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+_CHECKOUT_REFERENCE_RE = re.compile(r"^vc_[0-9a-f]{32}$")
 
 
 class EduzzRawBodyCapture:
@@ -107,6 +108,16 @@ def _product_ids(data: dict[str, Any]) -> set[str]:
     return found
 
 
+def _checkout_reference(data: dict[str, Any]) -> str | None:
+    utm = data.get("utm")
+    if not isinstance(utm, dict):
+        utm = data.get("utmNullable")
+    if not isinstance(utm, dict):
+        return None
+    value = _bounded_text(utm.get("content"), limit=48)
+    return value if value and _CHECKOUT_REFERENCE_RE.fullmatch(value) else None
+
+
 def _normalized_envelope(payload: dict[str, Any], data: dict[str, Any],
                          product_ids: set[str]) -> dict[str, Any]:
     contract = data.get("contract")
@@ -123,8 +134,9 @@ def _normalized_envelope(payload: dict[str, Any], data: dict[str, Any],
         "event": _bounded_text(payload.get("event"), limit=100),
         "product_id": EDUZZ_CONECTA_PRODUCT_ID,
         "provider_product_ids": [EDUZZ_CONECTA_PRODUCT_ID],
-        "invoice_id": _bounded_text(invoice_id),
-        "contract_id": _bounded_text(contract_id),
+        "invoice_id": _bounded_text(invoice_id, limit=96),
+        "contract_id": _bounded_text(contract_id, limit=96),
+        "checkout_reference": _checkout_reference(data),
         "status": _bounded_text(contract.get("status") or data.get("status"), limit=80),
         "reason": _bounded_text(data.get("reason"), limit=80),
         "sent_date": _bounded_text(payload.get("sentDate"), limit=80),
@@ -194,6 +206,43 @@ async def receive_eduzz_event(request: Request):
                 if not hmac.compare_digest(existing.payload_sha256, event_hash):
                     raise HTTPException(status_code=409, detail="ID de evento Eduzz reutilizado")
                 return JSONResponse({"ok": True, "duplicate": True}, status_code=200)
+
+            contract_id = envelope.get("contract_id")
+            reference = envelope.get("checkout_reference")
+            attempt = None
+            if reference:
+                attempt_id = uuid.UUID(hex=reference[3:])
+                attempt = session.scalar(select(CommercialCheckoutAttempt).where(
+                    CommercialCheckoutAttempt.id == attempt_id,
+                    CommercialCheckoutAttempt.provider == "eduzz",
+                ).with_for_update())
+                if attempt is None:
+                    envelope["checkout_reference_status"] = "unknown_reference"
+                elif attempt.status not in {"initiating", "payment_pending", "authorized", "review"}:
+                    envelope["checkout_reference_status"] = "attempt_not_open"
+                elif contract_id and attempt.provider_subscription_id not in {None, contract_id}:
+                    envelope["checkout_reference_status"] = "contract_conflict"
+                else:
+                    conflict = session.scalar(select(CommercialCheckoutAttempt.id).where(
+                        CommercialCheckoutAttempt.provider == "eduzz",
+                        CommercialCheckoutAttempt.provider_subscription_id == contract_id,
+                        CommercialCheckoutAttempt.id != attempt.id,
+                    ).limit(1)) if contract_id else None
+                    if conflict is not None:
+                        envelope["checkout_reference_status"] = "contract_conflict"
+                    else:
+                        if contract_id:
+                            attempt.provider_subscription_id = contract_id
+                        if attempt.status in {"initiating", "payment_pending", "authorized"}:
+                            attempt.status = "review"
+                        envelope["checkout_reference_status"] = "matched_api_verification_required"
+            elif contract_id:
+                attempt = session.scalar(select(CommercialCheckoutAttempt).where(
+                    CommercialCheckoutAttempt.provider == "eduzz",
+                    CommercialCheckoutAttempt.provider_subscription_id == contract_id,
+                ).with_for_update())
+                if attempt is not None:
+                    envelope["checkout_reference_status"] = "matched_by_contract_api_verification_required"
 
             session.add(ProviderEvent(
                 id=uuid.uuid4(),

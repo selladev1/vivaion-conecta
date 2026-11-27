@@ -13,8 +13,8 @@ from email.utils import parseaddr
 import re
 import threading
 import time
-from typing import Protocol
-from urllib.parse import urlparse
+from typing import Any, Protocol
+from urllib.parse import parse_qsl, urlencode, urlparse, urlsplit, urlunsplit
 
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
@@ -471,6 +471,15 @@ class SubscriptionCheckoutStartInput(StrictModel):
         return normalize_valid_cpf(value)
 
 
+class EduzzCheckoutStartInput(StrictModel):
+    idempotency_key: str = Field(min_length=36, max_length=36)
+
+    @field_validator("idempotency_key")
+    @classmethod
+    def valid_idempotency_key(cls, value: str) -> str:
+        return str(uuid.UUID(value))
+
+
 class SubscriptionCheckoutPaymentInput(StrictModel):
     token: str | None = Field(default=None, min_length=16, max_length=256, pattern=r"^[A-Za-z0-9_-]+$")
     cpf: str = Field(min_length=11, max_length=20)
@@ -734,6 +743,28 @@ def _origins(values: set[str] | list[str] | tuple[str, ...] | None) -> set[str]:
     ):
         raise RuntimeError("Product API requires exact APP_ORIGINS")
     return normalized
+
+
+def eduzz_checkout_configuration() -> tuple[bool, str | None, str | None]:
+    """Only expose checkout after an operator has validated the offer and read API."""
+    raw_url = os.getenv("CONECTA_EDUZZ_CHECKOUT_URL", "").strip()
+    parsed = urlsplit(raw_url)
+    if not raw_url or parsed.scheme != "https" or parsed.hostname != "chk.eduzz.com" or parsed.username or parsed.password or parsed.fragment:
+        return False, "checkout_not_configured", None
+    if not os.getenv("CONECTA_EDUZZ_ACCESS_TOKEN", "").strip():
+        return False, "eduzz_api_read_not_configured", None
+    if len(os.getenv("CONECTA_EDUZZ_WEBHOOK_SECRET", "").strip()) < 32:
+        return False, "receiver_not_configured", None
+    if os.getenv("CONECTA_EDUZZ_CHECKOUT_HOMOLOGATED", "").strip().lower() not in {"1", "true", "yes"}:
+        return False, "eduzz_offer_homologation_required", None
+    return True, None, raw_url
+
+
+def eduzz_checkout_url_for_attempt(raw_url: str, attempt_id: uuid.UUID) -> str:
+    parsed = urlsplit(raw_url)
+    query = [(key, value) for key, value in parse_qsl(parsed.query, keep_blank_values=True) if key.lower() != "utm_content"]
+    query.append(("utm_content", f"vc_{attempt_id.hex}"))
+    return urlunsplit((parsed.scheme, parsed.netloc, parsed.path, urlencode(query), ""))
 
 
 def has_homologated_appmax_checkout(db: Session) -> bool:
@@ -1357,9 +1388,77 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             eduzz_event_counts = db.execute(select(
                 ProviderEvent.processing_status, func.count()
             ).where(ProviderEvent.provider == "eduzz").group_by(ProviderEvent.processing_status)).all()
+            eduzz_attempt_by_id: dict[str, tuple[str, str]] = {}
+            eduzz_attempt_by_contract: dict[str, tuple[str, str]] = {}
+            attempt_ids: set[uuid.UUID] = set()
+            contract_ids = {
+                str((row.normalized_data or {}).get("contract_id"))
+                for row in unlinked_eduzz_rows
+                if (row.normalized_data or {}).get("contract_id")
+            }
+            for event_row in unlinked_eduzz_rows:
+                reference = (event_row.normalized_data or {}).get("checkout_reference")
+                if isinstance(reference, str) and reference.startswith("vc_") and len(reference) == 35:
+                    try:
+                        attempt_ids.add(uuid.UUID(hex=reference[3:]))
+                    except ValueError:
+                        pass
+            if attempt_ids or contract_ids:
+                matched_attempt_rows = db.execute(
+                    select(CommercialCheckoutAttempt, Account.email_normalized)
+                    .join(Account, Account.id == CommercialCheckoutAttempt.account_id)
+                    .where(
+                        CommercialCheckoutAttempt.provider == "eduzz",
+                        or_(
+                            CommercialCheckoutAttempt.id.in_(attempt_ids) if attempt_ids else False,
+                            CommercialCheckoutAttempt.provider_subscription_id.in_(contract_ids) if contract_ids else False,
+                        ),
+                    )
+                ).all()
+                for attempt_row, email in matched_attempt_rows:
+                    masked_email = (email[:1] + "***@" + email.split("@", 1)[1]) if "@" in email else "***"
+                    details = (masked_email, attempt_row.status)
+                    eduzz_attempt_by_id[str(attempt_row.id)] = details
+                    if attempt_row.provider_subscription_id:
+                        eduzz_attempt_by_contract[attempt_row.provider_subscription_id] = details
+
+            def eduzz_admin_event(row: ProviderEvent) -> dict[str, Any]:
+                data = row.normalized_data or {}
+                reference = data.get("checkout_reference")
+                by_reference = None
+                if isinstance(reference, str) and reference.startswith("vc_") and len(reference) == 35:
+                    try:
+                        by_reference = eduzz_attempt_by_id.get(str(uuid.UUID(hex=reference[3:])))
+                    except ValueError:
+                        by_reference = None
+                by_contract = eduzz_attempt_by_contract.get(str(data.get("contract_id") or ""))
+                match = by_reference or by_contract
+                return {
+                    "event_id": row.provider_event_id,
+                    "event": data.get("event"),
+                    "invoice_id": data.get("invoice_id"),
+                    "contract_id": data.get("contract_id"),
+                    "product_id": data.get("product_id"),
+                    "status": data.get("status"),
+                    "reason": data.get("reason"),
+                    "checkout_match_status": (
+                        data.get("checkout_reference_status")
+                        if data.get("checkout_reference_status") in {"unknown_reference", "contract_conflict", "attempt_not_open"}
+                        else "matched_api_verification_required" if by_reference else
+                        "matched_by_contract_api_verification_required" if by_contract else
+                        data.get("checkout_reference_status", "no_checkout_reference")
+                    ),
+                    "account_email_masked": match[0] if match else None,
+                    "checkout_attempt_status": match[1] if match else None,
+                    "received_at": row.received_at.isoformat() if row.received_at else None,
+                    "processed_at": row.processed_at.isoformat() if row.processed_at else None,
+                    "processing_status": row.processing_status,
+                }
+
             eduzz_receiver_configured = len(os.getenv("CONECTA_EDUZZ_WEBHOOK_SECRET", "").strip()) >= 32
             eduzz_api_configured = bool(os.getenv("CONECTA_EDUZZ_ACCESS_TOKEN", "").strip())
             eduzz_checkout_configured = bool(os.getenv("CONECTA_EDUZZ_CHECKOUT_URL", "").strip())
+            eduzz_checkout_ready, eduzz_checkout_block_reason, _eduzz_checkout_url = eduzz_checkout_configuration()
             checkout_attention = db.execute(
                 select(CommercialCheckoutAttempt, Account.email_normalized)
                 .join(Account, Account.id == CommercialCheckoutAttempt.account_id)
@@ -1463,31 +1562,24 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     "received_at": row.received_at.isoformat() if row.received_at else None,
                 } for row in unlinked_appmax_rows],
                 "unlinked_appmax_count": unlinked_appmax_count,
-                "unlinked_eduzz_events": [{
-                    "event_id": row.provider_event_id,
-                    "event": (row.normalized_data or {}).get("event"),
-                    "invoice_id": (row.normalized_data or {}).get("invoice_id"),
-                    "contract_id": (row.normalized_data or {}).get("contract_id"),
-                    "product_id": (row.normalized_data or {}).get("product_id"),
-                    "status": (row.normalized_data or {}).get("status"),
-                    "reason": (row.normalized_data or {}).get("reason"),
-                    "received_at": row.received_at.isoformat() if row.received_at else None,
-                    "processed_at": row.processed_at.isoformat() if row.processed_at else None,
-                    "processing_status": row.processing_status,
-                } for row in unlinked_eduzz_rows],
+                "unlinked_eduzz_events": [eduzz_admin_event(row) for row in unlinked_eduzz_rows],
                 "unlinked_eduzz_count": unlinked_eduzz_count,
                 "eduzz_event_totals": {str(status): int(count) for status, count in eduzz_event_counts},
                 "eduzz_integration": {
                     "product_id": "3161694",
                     "receiver_configured": eduzz_receiver_configured,
                     "api_read_configured": eduzz_api_configured,
-                    "checkout_configured": eduzz_checkout_configured,
+                    "checkout_configured": eduzz_checkout_ready,
+                    "checkout_url_configured": eduzz_checkout_configured,
+                    "checkout_ready": eduzz_checkout_ready,
+                    "checkout_block_reason": eduzz_checkout_block_reason,
+                    "checkout_homologated": os.getenv("CONECTA_EDUZZ_CHECKOUT_HOMOLOGATED", "").strip().lower() in {"1", "true", "yes"},
                     "events_received": sum(int(count) for _status, count in eduzz_event_counts),
                     "events_pending_review": unlinked_eduzz_count,
                     "status": (
                         "receiver_not_configured" if not eduzz_receiver_configured else
                         "api_read_not_configured" if not eduzz_api_configured else
-                        "checkout_not_configured" if not eduzz_checkout_configured else
+                        "checkout_not_configured" if not eduzz_checkout_ready else
                         "reconciliation_pending" if unlinked_eduzz_count else
                         "awaiting_first_event"
                     ),
@@ -2029,6 +2121,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             eduzz_receiver_configured = len(os.getenv("CONECTA_EDUZZ_WEBHOOK_SECRET", "").strip()) >= 32
             eduzz_api_configured = bool(os.getenv("CONECTA_EDUZZ_ACCESS_TOKEN", "").strip())
             eduzz_checkout_configured = bool(os.getenv("CONECTA_EDUZZ_CHECKOUT_URL", "").strip())
+            eduzz_checkout_ready, eduzz_checkout_block_reason, _eduzz_checkout_url = eduzz_checkout_configuration()
             appmax_receiver_configured = all(os.getenv(key, "").strip() for key in (
                 "APPMAX_SANDBOX_CLIENT_ID", "APPMAX_SANDBOX_CLIENT_SECRET",
                 "APPMAX_SANDBOX_SITE_ID", "APPMAX_SANDBOX_APP_ID",
@@ -2066,14 +2159,18 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     "product_id": "3161694",
                     "receiver_configured": eduzz_receiver_configured,
                     "api_read_configured": eduzz_api_configured,
-                    "checkout_configured": eduzz_checkout_configured,
+                    "checkout_configured": eduzz_checkout_ready,
+                    "checkout_url_configured": eduzz_checkout_configured,
+                    "checkout_ready": eduzz_checkout_ready,
+                    "checkout_block_reason": eduzz_checkout_block_reason,
+                    "checkout_homologated": os.getenv("CONECTA_EDUZZ_CHECKOUT_HOMOLOGATED", "").strip().lower() in {"1", "true", "yes"},
                     "events_received": eduzz_events,
                     "unlinked_events": unlinked_eduzz_count,
                     "entitlements_automated": False,
                     "status": (
                         "receiver_not_configured" if not eduzz_receiver_configured else
                         "api_read_not_configured" if not eduzz_api_configured else
-                        "checkout_not_configured" if not eduzz_checkout_configured else
+                        "checkout_not_configured" if not eduzz_checkout_ready else
                         "reconciliation_pending" if unlinked_eduzz_count else
                         "awaiting_first_event"
                     ),
@@ -3706,6 +3803,28 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 CommercialSubscription.account_id == account.id,
                 CommercialSubscription.status.in_(["active", "paused", "past_due"]),
             ).limit(1)) is not None
+            selected_provider = os.getenv("CONECTA_SUBSCRIPTION_PROVIDER", "appmax").strip().lower()
+            if selected_provider == "eduzz":
+                eduzz_ready, eduzz_reason, _checkout_url = eduzz_checkout_configuration()
+                enabled = bool(eduzz_ready and policy and professional and not active_benefit and not active_subscription)
+                return {
+                    "enabled": enabled,
+                    "provider": "eduzz",
+                    "price_cents": policy.monthly_price_cents if policy else None,
+                    "currency": "BRL",
+                    "billing_interval": "month",
+                    "grace_days": policy.grace_days if policy else 60,
+                    "professional_profile_ready": professional is not None,
+                    "student_benefit_active": active_benefit,
+                    "subscription_already_exists": active_subscription,
+                    "reason": (
+                        "commercial_policy_missing" if policy is None else
+                        "professional_profile_required" if professional is None else
+                        "student_benefit_active" if active_benefit else
+                        "subscription_already_exists" if active_subscription else
+                        eduzz_reason
+                    ),
+                }
             enabled = bool(is_checkout_configured() and policy and profile and account.cpf_fingerprint
                            and professional and not active_benefit and not active_subscription)
             return {
@@ -3729,6 +3848,125 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     "student_benefit_active" if active_benefit else
                     "subscription_already_exists" if active_subscription else None
                 ),
+            }
+
+    @app.post("/api/v1/account/subscription/eduzz-checkout", status_code=201)
+    def start_eduzz_subscription_checkout(data: EduzzCheckoutStartInput, request: Request):
+        if os.getenv("CONECTA_SUBSCRIPTION_PROVIDER", "appmax").strip().lower() != "eduzz":
+            raise HTTPException(404, "Checkout Eduzz não selecionado")
+        ready, reason, configured_url = eduzz_checkout_configuration()
+        if not ready or configured_url is None:
+            raise HTTPException(503, reason or "Checkout Eduzz ainda não homologado")
+        raw_session = request.cookies.get("conecta_session", "")
+        csrf_cookie = request.cookies.get("conecta_csrf", "")
+        csrf_header = request.headers.get("x-csrf-token", "")
+        now = datetime.now(timezone.utc)
+        with session_factory() as db, db.begin():
+            result = get_session(db, raw_session) if raw_session else None
+            if result is None:
+                raise HTTPException(401, "Autenticação necessária")
+            session_row, account = result
+            if account.status != "active":
+                raise HTTPException(403, "Confirme seu e-mail antes de contratar")
+            if not check_csrf(session_row, csrf_cookie, csrf_header):
+                raise HTTPException(403, "Token CSRF inválido")
+            db.scalar(select(Account.id).where(Account.id == account.id).with_for_update())
+            professional = db.scalar(select(ProfessionalProfile).where(
+                ProfessionalProfile.account_id == account.id,
+            ).with_for_update())
+            if professional is None:
+                raise HTTPException(409, "Salve primeiro seu rascunho profissional")
+            policy = db.scalar(select(CommercialSubscriptionPolicy).where(
+                CommercialSubscriptionPolicy.active.is_(True),
+            ).order_by(CommercialSubscriptionPolicy.version.desc()).limit(1).with_for_update())
+            if policy is None:
+                raise HTTPException(503, "Política comercial ainda não configurada")
+            active_benefit = db.scalar(select(CommercialEntitlement.id).where(
+                CommercialEntitlement.professional_id == professional.id,
+                CommercialEntitlement.source == "student_link",
+                CommercialEntitlement.status == "exemption_active",
+                CommercialEntitlement.starts_at <= now,
+                or_(CommercialEntitlement.expires_at.is_(None), CommercialEntitlement.expires_at > now),
+            ).limit(1))
+            if active_benefit is not None:
+                raise HTTPException(409, "Seu benefício Vivaion cobre o período atual; não é necessário iniciar uma cobrança")
+            active_subscription = db.scalar(select(CommercialSubscription.id).where(
+                CommercialSubscription.account_id == account.id,
+                CommercialSubscription.status.in_(["active", "paused", "past_due"]),
+            ).limit(1))
+            if active_subscription is not None:
+                raise HTTPException(409, "Esta conta já possui uma assinatura Conecta")
+            existing = db.scalar(select(CommercialCheckoutAttempt).where(
+                CommercialCheckoutAttempt.account_id == account.id,
+                CommercialCheckoutAttempt.idempotency_key == data.idempotency_key,
+            ).with_for_update())
+            if existing is not None:
+                if existing.provider == "eduzz" and existing.status == "payment_pending":
+                    return {
+                        "attempt_id": str(existing.id), "status": existing.status,
+                        "amount_cents": existing.amount_cents,
+                        "checkout_url": eduzz_checkout_url_for_attempt(configured_url, existing.id),
+                    }
+                raise HTTPException(409, "Esta tentativa de checkout já foi usada; atualize a situação antes de tentar novamente")
+            pending = db.scalar(select(CommercialCheckoutAttempt).where(
+                CommercialCheckoutAttempt.account_id == account.id,
+                CommercialCheckoutAttempt.status.in_(["initiating", "payment_pending", "processing", "authorized", "review"]),
+            ).order_by(CommercialCheckoutAttempt.updated_at.desc()).limit(1).with_for_update())
+            if pending is not None:
+                if pending.provider == "eduzz" and pending.status == "payment_pending":
+                    return {
+                        "attempt_id": str(pending.id), "status": pending.status,
+                        "amount_cents": pending.amount_cents,
+                        "checkout_url": eduzz_checkout_url_for_attempt(configured_url, pending.id),
+                    }
+                raise HTTPException(409, "Já existe um checkout em andamento nesta conta")
+            attempt = CommercialCheckoutAttempt(
+                id=uuid.uuid4(), account_id=account.id, professional_id=professional.id,
+                provider="eduzz", idempotency_key=data.idempotency_key,
+                status="payment_pending", amount_cents=policy.monthly_price_cents,
+                policy_version=policy.version,
+            )
+            db.add(attempt)
+            db.flush()
+            return {
+                "attempt_id": str(attempt.id), "status": attempt.status,
+                "amount_cents": attempt.amount_cents,
+                "checkout_url": eduzz_checkout_url_for_attempt(configured_url, attempt.id),
+            }
+
+    @app.post("/api/v1/account/subscription/eduzz-checkout/{attempt_id}/continue")
+    def continue_eduzz_subscription_checkout(attempt_id: str, request: Request):
+        if os.getenv("CONECTA_SUBSCRIPTION_PROVIDER", "appmax").strip().lower() != "eduzz":
+            raise HTTPException(404, "Checkout Eduzz não selecionado")
+        ready, reason, configured_url = eduzz_checkout_configuration()
+        if not ready or configured_url is None:
+            raise HTTPException(503, reason or "Checkout Eduzz ainda não homologado")
+        raw_session = request.cookies.get("conecta_session", "")
+        csrf_cookie = request.cookies.get("conecta_csrf", "")
+        csrf_header = request.headers.get("x-csrf-token", "")
+        try:
+            parsed_attempt_id = uuid.UUID(attempt_id)
+        except ValueError:
+            raise HTTPException(404, "Checkout não encontrado") from None
+        with session_factory() as db:
+            result = get_session(db, raw_session) if raw_session else None
+            if result is None:
+                raise HTTPException(401, "Autenticação necessária")
+            session_row, account = result
+            if not check_csrf(session_row, csrf_cookie, csrf_header):
+                raise HTTPException(403, "Token CSRF inválido")
+            attempt = db.scalar(select(CommercialCheckoutAttempt).where(
+                CommercialCheckoutAttempt.id == parsed_attempt_id,
+                CommercialCheckoutAttempt.account_id == account.id,
+                CommercialCheckoutAttempt.provider == "eduzz",
+            ))
+            if attempt is None:
+                raise HTTPException(404, "Checkout não encontrado")
+            if attempt.status != "payment_pending":
+                raise HTTPException(409, "Este checkout não está aguardando pagamento")
+            return {
+                "attempt_id": str(attempt.id), "status": attempt.status,
+                "checkout_url": eduzz_checkout_url_for_attempt(configured_url, attempt.id),
             }
 
     @app.post("/api/v1/account/subscription/checkout", status_code=201)

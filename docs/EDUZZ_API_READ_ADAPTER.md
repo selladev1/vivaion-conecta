@@ -5,8 +5,9 @@ Atualizado em 27/11/2026. Preparação isolada; sem credencial e sem consultas r
 ## Implementação no workspace
 
 - Novo módulo: `app/services/eduzz_api.py`.
-- Variável esperada: `CONECTA_EDUZZ_ACCESS_TOKEN`, fornecida por uma aplicação OAuth própria do Conecta. Não reutilizar o token do processo `webhookEduzz`.
+- Variável esperada: `CONECTA_EDUZZ_ACCESS_TOKEN`, emitida para a aplicação OAuth própria do Conecta. Não reutilizar o token do processo `webhookEduzz` nem o token pessoal de testes; a documentação Eduzz reserva o token pessoal para teste e recomenda OAuth para produção.
 - Escopo requerido: `myeduzz_subscriptions_read`; o adaptador não oferece operação de escrita.
+- O módulo só consome um bearer token já emitido: não implementa o fluxo OAuth `client_credentials`, armazenamento/rotação do token nem renovação. Esses itens precisam ser concluídos antes de operação contínua; a presença de variável não comprova que o token esteja válido ou possua o escopo correto.
 - Usa HTTPS, não segue redirecionamentos, desativa proxies herdados do ambiente, limita o tempo da requisição e não inclui resposta bruta ou token em erros.
 - Consulta detalhes de assinatura, próxima data de vencimento, interrupção, cobranças e frequência; confirma igualdade exata do produto 3161694 e permite conferir se a oferta é mensal.
 - Consulta lista de faturas de uma assinatura, confere que a fatura pertence à assinatura e confirma o produto. Retorna somente estado, datas, moeda e valor; descarta dados do cliente.
@@ -24,7 +25,7 @@ A configuração HML observada em 27/11/2026 não contém uma variável de token
 
 ## Contratos oficiais considerados
 
-- A autenticação oficial usa OAuth 2.0 e uma aplicação registrada; o token deve carregar os escopos aprovados.
+- A autenticação oficial de aplicação usa OAuth 2.0 `client_credentials` com `client_id` e `client_secret`; token pessoal é apenas atalho de teste e não deve ser usado em produção. O token deve carregar os escopos aprovados.
 - Detalhes de assinatura exigem `myeduzz_subscriptions_read` e retornam status, interrupção, recorrência, próxima data, produtos e dados do cliente. O adaptador mantém fora do retorno os dados do cliente.
 - Lista de faturas também exige `myeduzz_subscriptions_read` e informa status, vencimento, valor e produtos da fatura.
 

@@ -259,3 +259,10 @@ O titular confirmou o retorno do técnico Eduzz: suspender o contrato preserva o
 - A fila Eduzz no workspace ainda não foi testada. O estado atual deve ser tratado como código candidato, não homologado.
 
 - Confirmei por SSH a partir do ambiente desktop e a autenticação ao host falhou (`Permission denied (publickey,password)`); não há chave privada nem configuração SSH local. O observador Vivaion Direto segue somente leitura, portanto não consigo publicar ou configurar secrets na VPS nesta sessão.
+
+
+## Atualização técnica — correlação opaca Eduzz (27/11/2026)
+
+O receptor HML passou a extrair `data.utm.content` do webhook de fatura paga somente quando o conteúdo corresponde ao formato interno `vc_<UUID hex>`. Uma referência que corresponda a uma tentativa Eduzz associa o contrato como candidato e põe a tentativa em revisão; não cria `CommercialSubscription`, `CommercialPayment`, assinatura ativa ou entitlement. O painel revela apenas estado da associação e e-mail mascarado.
+
+Pendências para completar o fluxo: (1) alterar o relay compartilhado em branch revisada para preservar apenas essa referência opaca e encaminhá-la com a assinatura HMAC Conecta; (2) criar o handoff de checkout Conecta que gera a tentativa e acrescenta a referência como `utm_content`; (3) consultar contrato e invoice pela API com `myeduzz_subscriptions_read`, confirmar produto/oferta/preço e só então reconciliar o ledger; (4) validar eventos reais em HML sem cobrar além de uma compra de teste autorizada. Até esses passos passarem, o checkout fica indisponível e qualquer evento requer revisão.

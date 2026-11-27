@@ -265,17 +265,26 @@ def test_eduzz_readiness_is_reported_separately_from_appmax(api, monkeypatch):
 
 
 def test_eduzz_queue_is_exposed_to_signed_subscription_admin_without_buyer_data(api, monkeypatch):
-    from app.db.models import ProviderEvent
+    from app.db.models import CommercialCheckoutAttempt, ProviderEvent
 
     engine, client, _root = api
     for key in ("CONECTA_EDUZZ_WEBHOOK_SECRET", "CONECTA_EDUZZ_ACCESS_TOKEN", "CONECTA_EDUZZ_CHECKOUT_URL"):
         monkeypatch.delenv(key, raising=False)
+    account_id = uuid.uuid4()
+    attempt_id = uuid.uuid4()
     with Session(engine) as db, db.begin():
+        db.add(Account(id=account_id, email_normalized="conecta-buyer@example.test", status="active"))
+        db.add(CommercialCheckoutAttempt(
+            id=attempt_id, account_id=account_id, provider="eduzz", idempotency_key="synthetic-idempotency",
+            provider_subscription_id="synthetic-contract", status="review", amount_cents=990, policy_version=1,
+        ))
         db.add(ProviderEvent(
             provider="eduzz", provider_event_id="synthetic-eduzz-event", payload_sha256="d" * 64,
             normalized_data={
                 "event": "myeduzz.invoice_paid", "product_id": "3161694",
                 "invoice_id": "synthetic-invoice", "contract_id": "synthetic-contract",
+                "checkout_reference": f"vc_{attempt_id.hex}",
+                "checkout_reference_status": "matched_api_verification_required",
                 "status": "paid", "reason": None,
             },
             processing_status="received", received_at=datetime.now(timezone.utc),
@@ -291,6 +300,11 @@ def test_eduzz_queue_is_exposed_to_signed_subscription_admin_without_buyer_data(
     event = body["unlinked_eduzz_events"][0]
     assert event["event_id"] == "synthetic-eduzz-event"
     assert event["contract_id"] == "synthetic-contract"
+    assert event["checkout_match_status"] == "matched_api_verification_required"
+    assert event["account_email_masked"] == "c***@example.test"
+    assert event["checkout_attempt_status"] == "review"
+    assert f"vc_{attempt_id.hex}" not in str(body)
+    assert "conecta-buyer@example.test" not in str(body)
     assert "cpf" not in str(body).lower()
     assert "buyer" not in str(body).lower()
 

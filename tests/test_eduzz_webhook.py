@@ -2,6 +2,7 @@
 import hashlib
 import hmac
 import json
+import uuid
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -9,7 +10,7 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app.db.models import Base, ProviderEvent
+from app.db.models import Account, Base, CommercialCheckoutAttempt, CommercialPayment, CommercialSubscription, ProviderEvent
 from app.services.eduzz_webhook import EduzzRawBodyCapture, router
 
 
@@ -67,6 +68,80 @@ def test_signed_product_event_is_stored_minimally_and_idempotently(monkeypatch):
         assert events[0].normalized_data["invoice_id"] == "synthetic-invoice-001"
         assert "private@example.test" not in json.dumps(events[0].normalized_data)
         assert "00000000000" not in json.dumps(events[0].normalized_data)
+    engine.dispose()
+
+
+def test_signed_invoice_correlates_opaque_checkout_without_granting_access(monkeypatch):
+    monkeypatch.setenv("CONECTA_EDUZZ_WEBHOOK_SECRET", SECRET)
+    client, factory, engine = make_client()
+    account_id = uuid.uuid4()
+    attempt_id = uuid.uuid4()
+    with factory() as session, session.begin():
+        session.add(Account(id=account_id, email_normalized="buyer@example.test", status="active"))
+        session.add(CommercialCheckoutAttempt(
+            id=attempt_id, account_id=account_id, provider="eduzz",
+            idempotency_key="synthetic-idempotency-key", status="payment_pending",
+            amount_cents=990, policy_version=1,
+        ))
+    payload = {
+        "id": "synthetic-event-correlation-001",
+        "event": "myeduzz.invoice_paid",
+        "data": {
+            "id": "synthetic-invoice-correlation-001",
+            "items": [{"productId": 3161694}],
+            "contract": {"id": "synthetic-contract-correlation-001", "status": "upToDate"},
+            "utm": {"content": f"vc_{attempt_id.hex}"},
+            "buyer": {"email": "private@example.test", "document": "00000000000"},
+        },
+    }
+    body = json.dumps(payload, separators=(",", ":")).encode()
+    response = client.post("/api/v1/integrations/eduzz/webhook", content=body, headers=signed_headers(body))
+    assert response.status_code == 202
+    with factory() as session:
+        event = session.scalar(select(ProviderEvent))
+        attempt = session.get(CommercialCheckoutAttempt, attempt_id)
+        assert event is not None and attempt is not None
+        assert event.normalized_data["checkout_reference_status"] == "matched_api_verification_required"
+        assert event.normalized_data["checkout_reference"] == f"vc_{attempt_id.hex}"
+        assert attempt.provider_subscription_id == "synthetic-contract-correlation-001"
+        assert attempt.status == "review"
+        assert session.scalars(select(CommercialSubscription)).all() == []
+        assert session.scalars(select(CommercialPayment)).all() == []
+        stored = json.dumps(event.normalized_data)
+        assert "private@example.test" not in stored
+        assert "00000000000" not in stored
+    engine.dispose()
+
+
+def test_checkout_reference_conflict_does_not_overwrite_attempt(monkeypatch):
+    monkeypatch.setenv("CONECTA_EDUZZ_WEBHOOK_SECRET", SECRET)
+    client, factory, engine = make_client()
+    account_id = uuid.uuid4()
+    attempt_id = uuid.uuid4()
+    with factory() as session, session.begin():
+        session.add(Account(id=account_id, email_normalized="buyer@example.test", status="active"))
+        session.add(CommercialCheckoutAttempt(
+            id=attempt_id, account_id=account_id, provider="eduzz",
+            idempotency_key="synthetic-idempotency-key", provider_subscription_id="existing-contract",
+            status="review", amount_cents=990, policy_version=1,
+        ))
+    payload = {
+        "id": "synthetic-event-correlation-conflict",
+        "event": "myeduzz.invoice_paid",
+        "data": {
+            "id": "synthetic-invoice-correlation-conflict", "items": [{"productId": "3161694"}],
+            "contract": {"id": "different-contract"}, "utm": {"content": f"vc_{attempt_id.hex}"},
+        },
+    }
+    body = json.dumps(payload, separators=(",", ":")).encode()
+    response = client.post("/api/v1/integrations/eduzz/webhook", content=body, headers=signed_headers(body))
+    assert response.status_code == 202
+    with factory() as session:
+        event = session.scalar(select(ProviderEvent))
+        attempt = session.get(CommercialCheckoutAttempt, attempt_id)
+        assert event is not None and attempt is not None
+        assert event.normalized_data["checkout_reference_status"] == "contract_conflict"
+        assert attempt.provider_subscription_id == "existing-contract"
     engine.dispose()
 
 
