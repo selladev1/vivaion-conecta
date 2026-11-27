@@ -240,6 +240,30 @@ def test_integration_indicators_do_not_mix_student_with_latest_payment_event(api
     assert body["billing_integration"]["unlinked_events"] == 1
 
 
+def test_eduzz_readiness_is_reported_separately_from_appmax(api, monkeypatch):
+    from app.db.models import ProviderEvent
+
+    engine, client, _root = api
+    for key in ("CONECTA_EDUZZ_WEBHOOK_SECRET", "CONECTA_EDUZZ_ACCESS_TOKEN", "CONECTA_EDUZZ_CHECKOUT_URL"):
+        monkeypatch.delenv(key, raising=False)
+    with Session(engine) as db, db.begin():
+        db.add(ProviderEvent(
+            provider="eduzz", provider_event_id="synthetic-eduzz-readiness", payload_sha256="e" * 64,
+            normalized_data={"event": "myeduzz.contract_updated", "product_id": "3161694"},
+            processing_status="received", received_at=datetime.now(timezone.utc),
+        ))
+    path = "/api/v1/admin/events"
+    response = client.get(path, headers=admin_headers("GET", path, permission="conecta:admin:read"))
+    assert response.status_code == 200
+    body = response.json()
+    assert body["eduzz_integration"]["provider"] == "eduzz"
+    assert body["eduzz_integration"]["status"] == "receiver_not_configured"
+    assert body["eduzz_integration"]["events_received"] == 1
+    assert body["eduzz_integration"]["unlinked_events"] == 1
+    assert body["eduzz_integration"]["entitlements_automated"] is False
+    engine.dispose()
+
+
 def test_eduzz_queue_is_exposed_to_signed_subscription_admin_without_buyer_data(api, monkeypatch):
     from app.db.models import ProviderEvent
 

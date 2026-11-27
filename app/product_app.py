@@ -1033,6 +1033,9 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             unlinked_appmax_events = db.scalar(select(func.count()).select_from(ProviderEvent).where(
                 ProviderEvent.provider == "appmax", ProviderEvent.processing_status == "received",
             )) or 0
+            unlinked_eduzz_events = db.scalar(select(func.count()).select_from(ProviderEvent).where(
+                ProviderEvent.provider == "eduzz", ProviderEvent.processing_status == "received",
+            )) or 0
             subscription_operations_attention = db.scalar(select(func.count()).select_from(CommercialSubscriptionOperation).where(
                 CommercialSubscriptionOperation.status.in_(("queued", "retry", "processing", "review")),
             )) or 0
@@ -1058,6 +1061,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 "quarantined_documents": int(pending_documents),
                 "pending_service_reviews": int(pending_service_reviews),
                 "unlinked_appmax_events": int(unlinked_appmax_events),
+                "unlinked_eduzz_events": int(unlinked_eduzz_events),
                 "subscription_operations_attention": int(subscription_operations_attention),
                 "email_outbox_pending": int(email_outbox_pending),
                 "email_outbox_dead": int(email_outbox_dead),
@@ -1366,7 +1370,12 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 CommercialCheckoutAttempt.status.in_(["initiating", "processing", "review"]),
             )) or 0)
             operation_rows = db.execute(
-                select(CommercialSubscriptionOperation, CommercialSubscription.provider_subscription_id)
+                select(
+                    CommercialSubscriptionOperation,
+                    CommercialSubscription.provider_subscription_id,
+                    CommercialSubscription.provider,
+                    CommercialSubscription.next_billing_at,
+                )
                 .join(CommercialSubscription, CommercialSubscription.id == CommercialSubscriptionOperation.subscription_id)
                 .where(CommercialSubscriptionOperation.status.in_(("queued", "retry", "processing", "review")))
                 .order_by(CommercialSubscriptionOperation.created_at.desc()).limit(100)
@@ -1427,6 +1436,8 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 "subscription_operations": [{
                     "id": str(row.id),
                     "provider_subscription_id": provider_id,
+                    "provider": provider,
+                    "next_billing_at": next_billing_at.isoformat() if next_billing_at else None,
                     "action": row.action,
                     "status": row.status,
                     "desired_until": row.desired_until.isoformat() if row.desired_until else None,
@@ -1434,7 +1445,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     "next_attempt_at": row.next_attempt_at.isoformat() if row.next_attempt_at else None,
                     "last_error_code": row.last_error_code,
                     "created_at": row.created_at.isoformat() if row.created_at else None,
-                } for row, provider_id in operation_rows],
+                } for row, provider_id, provider, next_billing_at in operation_rows],
                 "subscription_operation_totals": {str(status): int(count) for status, count in operation_counts},
                 "subscription_sync": {
                     "enabled": os.getenv("CONECTA_APPMAX_BENEFIT_SYNC_ENABLED", "").strip().lower() in {"1", "true", "yes"},
@@ -2008,6 +2019,16 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 ProviderEvent.provider == "appmax",
                 ProviderEvent.processing_status == "received",
             )) or 0)
+            eduzz_events = int(db.scalar(select(func.count()).select_from(ProviderEvent).where(
+                ProviderEvent.provider == "eduzz",
+            )) or 0)
+            unlinked_eduzz_count = int(db.scalar(select(func.count()).select_from(ProviderEvent).where(
+                ProviderEvent.provider == "eduzz",
+                ProviderEvent.processing_status == "received",
+            )) or 0)
+            eduzz_receiver_configured = len(os.getenv("CONECTA_EDUZZ_WEBHOOK_SECRET", "").strip()) >= 32
+            eduzz_api_configured = bool(os.getenv("CONECTA_EDUZZ_ACCESS_TOKEN", "").strip())
+            eduzz_checkout_configured = bool(os.getenv("CONECTA_EDUZZ_CHECKOUT_URL", "").strip())
             appmax_receiver_configured = all(os.getenv(key, "").strip() for key in (
                 "APPMAX_SANDBOX_CLIENT_ID", "APPMAX_SANDBOX_CLIENT_SECRET",
                 "APPMAX_SANDBOX_SITE_ID", "APPMAX_SANDBOX_APP_ID",
@@ -2040,6 +2061,24 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 "totals": {str(status): int(count) for status, count in counts},
                 "student_event_counts": [{"event_type": str(kind or "unknown"), "status": str(status), "count": int(count)} for kind, status, count in student_event_counts],
                 "student_course_completion_count": course_completion_count,
+                "eduzz_integration": {
+                    "provider": "eduzz",
+                    "product_id": "3161694",
+                    "receiver_configured": eduzz_receiver_configured,
+                    "api_read_configured": eduzz_api_configured,
+                    "checkout_configured": eduzz_checkout_configured,
+                    "events_received": eduzz_events,
+                    "unlinked_events": unlinked_eduzz_count,
+                    "entitlements_automated": False,
+                    "status": (
+                        "receiver_not_configured" if not eduzz_receiver_configured else
+                        "api_read_not_configured" if not eduzz_api_configured else
+                        "checkout_not_configured" if not eduzz_checkout_configured else
+                        "reconciliation_pending" if unlinked_eduzz_count else
+                        "awaiting_first_event"
+                    ),
+                    "readiness_scope": "configuration_and_minimized_event_inbox",
+                },
                 "billing_integration": {
                     "provider": "appmax",
                     "receiver_configured": appmax_receiver_configured,

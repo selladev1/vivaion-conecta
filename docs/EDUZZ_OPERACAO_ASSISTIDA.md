@@ -30,7 +30,7 @@ No workspace isolado, `_queue_eduzz_manual_operations` em `app/services/subscrip
 
 Na revisão da implementação foi identificado e removido um comportamento incorreto: a criação da pendência de pausa não deve conciliar nem deslocar créditos pagos enquanto a assinatura Eduzz ainda aparece ativa. O ledger só é recalculado quando a assinatura já consta pausada e marcada como pausa de benefício. Essa conciliação roda em savepoint; uma fonte ambígua não pode deixar alterações parciais confirmadas. A fila continua em revisão e não chama o gateway.
 
-Foram acrescentados testes para impedir a conciliação antes da confirmação e para garantir rollback de alterações parciais. Os testes do receptor assinado cobrem filtragem exclusiva do produto 3161694, idempotência e minimização de dados. A suíte completa do candidato passou em 27/11/2026: 263 aprovados, 2 ignorados; `compileall` e `git diff --check` também passaram. Isso valida o código isolado, mas não substitui homologação com a API Eduzz real.
+Foram acrescentados testes para impedir a conciliação antes da confirmação e para garantir rollback de alterações parciais. Os testes do receptor assinado cobrem filtragem exclusiva do produto 3161694, idempotência e minimização de dados. A suíte completa do candidato passou em 27/11/2026: 264 aprovados, 2 ignorados; `compileall` e `git diff --check` também passaram. Isso valida o código isolado, mas não substitui homologação com a API Eduzz real.
 
 
 ## 3. Confirmação adicional do técnico Eduzz — recebida em 27/11/2026
