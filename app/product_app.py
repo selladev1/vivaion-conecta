@@ -1339,6 +1339,23 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 appmax_attention_condition,
             ).order_by(ProviderEvent.received_at.desc())
                 .limit(page_size).offset((event_page - 1) * page_size)).all()
+            eduzz_attention_condition = and_(
+                ProviderEvent.provider == "eduzz",
+                ProviderEvent.processing_status == "received",
+            )
+            unlinked_eduzz_count = int(db.scalar(select(func.count()).select_from(ProviderEvent).where(
+                eduzz_attention_condition,
+            )) or 0)
+            unlinked_eduzz_rows = db.scalars(select(ProviderEvent).where(
+                eduzz_attention_condition,
+            ).order_by(ProviderEvent.received_at.desc())
+                .limit(page_size).offset((event_page - 1) * page_size)).all()
+            eduzz_event_counts = db.execute(select(
+                ProviderEvent.processing_status, func.count()
+            ).where(ProviderEvent.provider == "eduzz").group_by(ProviderEvent.processing_status)).all()
+            eduzz_receiver_configured = len(os.getenv("CONECTA_EDUZZ_WEBHOOK_SECRET", "").strip()) >= 32
+            eduzz_api_configured = bool(os.getenv("CONECTA_EDUZZ_ACCESS_TOKEN", "").strip())
+            eduzz_checkout_configured = bool(os.getenv("CONECTA_EDUZZ_CHECKOUT_URL", "").strip())
             checkout_attention = db.execute(
                 select(CommercialCheckoutAttempt, Account.email_normalized)
                 .join(Account, Account.id == CommercialCheckoutAttempt.account_id)
@@ -1435,6 +1452,40 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     "received_at": row.received_at.isoformat() if row.received_at else None,
                 } for row in unlinked_appmax_rows],
                 "unlinked_appmax_count": unlinked_appmax_count,
+                "unlinked_eduzz_events": [{
+                    "event_id": row.provider_event_id,
+                    "event": (row.normalized_data or {}).get("event"),
+                    "invoice_id": (row.normalized_data or {}).get("invoice_id"),
+                    "contract_id": (row.normalized_data or {}).get("contract_id"),
+                    "product_id": (row.normalized_data or {}).get("product_id"),
+                    "status": (row.normalized_data or {}).get("status"),
+                    "reason": (row.normalized_data or {}).get("reason"),
+                    "received_at": row.received_at.isoformat() if row.received_at else None,
+                    "processed_at": row.processed_at.isoformat() if row.processed_at else None,
+                    "processing_status": row.processing_status,
+                } for row in unlinked_eduzz_rows],
+                "unlinked_eduzz_count": unlinked_eduzz_count,
+                "eduzz_event_totals": {str(status): int(count) for status, count in eduzz_event_counts},
+                "eduzz_integration": {
+                    "product_id": "3161694",
+                    "receiver_configured": eduzz_receiver_configured,
+                    "api_read_configured": eduzz_api_configured,
+                    "checkout_configured": eduzz_checkout_configured,
+                    "events_received": sum(int(count) for _status, count in eduzz_event_counts),
+                    "events_pending_review": unlinked_eduzz_count,
+                    "status": (
+                        "receiver_not_configured" if not eduzz_receiver_configured else
+                        "api_read_not_configured" if not eduzz_api_configured else
+                        "checkout_not_configured" if not eduzz_checkout_configured else
+                        "reconciliation_pending" if unlinked_eduzz_count else
+                        "awaiting_first_event"
+                    ),
+                    "entitlements_automated": False,
+                },
+                "eduzz_events_pagination": {
+                    "page": event_page, "page_size": page_size, "total": unlinked_eduzz_count,
+                    "pages": max(1, (unlinked_eduzz_count + page_size - 1) // page_size),
+                },
                 "appmax_events_pagination": {
                     "page": event_page, "page_size": page_size, "total": unlinked_appmax_count,
                     "pages": max(1, (unlinked_appmax_count + page_size - 1) // page_size),
