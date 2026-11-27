@@ -777,7 +777,7 @@ def test_student_product_benefits_sum_calendar_months_idempotently_and_revoke(se
             CommercialEntitlement.source == "student_link",
         ))
         assert entitlement is not None
-        assert entitlement.expires_at.replace(tzinfo=timezone.utc) == datetime(2027, 10, 31, 10, 0, tzinfo=timezone.utc)
+        assert entitlement.expires_at.replace(tzinfo=timezone.utc) == datetime(2028, 9, 7, 3, 0, tzinfo=timezone.utc)
         assert db.query(StudentProductBenefit).filter_by(account_id=account_id, status="active").count() == 3
 
     duplicate = signed_student_event(client, product_event_payload(
@@ -790,7 +790,7 @@ def test_student_product_benefits_sum_calendar_months_idempotently_and_revoke(se
         assert db.scalar(select(CommercialEntitlement).where(
             CommercialEntitlement.professional_id == profile_id,
             CommercialEntitlement.source == "student_link",
-        )).expires_at.replace(tzinfo=timezone.utc) == datetime(2027, 10, 31, 10, 0, tzinfo=timezone.utc)
+        )).expires_at.replace(tzinfo=timezone.utc) == datetime(2028, 9, 7, 3, 0, tzinfo=timezone.utc)
 
     revoked_at = changed_at + timedelta(days=1)
     revoke = signed_student_event(client, product_event_payload(
@@ -805,7 +805,7 @@ def test_student_product_benefits_sum_calendar_months_idempotently_and_revoke(se
             CommercialEntitlement.professional_id == profile_id,
             CommercialEntitlement.source == "student_link",
         ))
-        assert remaining.expires_at.replace(tzinfo=timezone.utc) == datetime(2027, 4, 30, 10, 0, tzinfo=timezone.utc)
+        assert remaining.expires_at.replace(tzinfo=timezone.utc) == datetime(2028, 3, 7, 3, 0, tzinfo=timezone.utc)
         assert db.query(StudentProductBenefit).filter_by(account_id=account_id, status="active").count() == 2
 
 
@@ -866,7 +866,7 @@ def test_student_partial_refund_revokes_product_benefit_and_is_auditable(setup_a
         assert product is not None and product.status == "revoked"
         assert entitlement.status == "revoked"
         entry = db.scalar(select(StudentBenefitLedgerEntry).where(StudentBenefitLedgerEntry.action == "revocation"))
-        assert entry is not None and entry.consumed_seconds >= 150 * 86400
+        assert entry is not None and entry.consumed_seconds == 0  # Benefit starts at the future launch cutoff.
         assert entry.new_fraction == 0
         assert entry.effective_duration_seconds == entry.consumed_seconds
 
@@ -882,7 +882,7 @@ def test_student_partial_refund_revokes_product_benefit_and_is_auditable(setup_a
         assert row.status == "revoked"
         entries = db.scalars(select(StudentBenefitLedgerEntry).order_by(StudentBenefitLedgerEntry.recorded_at, StudentBenefitLedgerEntry.action)).all()
         assert [entry.action for entry in entries] == ["grant", "revocation", "revocation"]
-        assert entries[-1].consumed_seconds >= entries[1].consumed_seconds
+        assert entries[-1].consumed_seconds == entries[1].consumed_seconds == 0
         assert entries[-1].effective_duration_seconds == entries[-1].consumed_seconds
         assert db.scalar(select(CommercialEntitlement).where(CommercialEntitlement.source == "student_link")).status == "revoked"
 

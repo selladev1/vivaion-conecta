@@ -30,14 +30,20 @@ def appmax_sync_enabled() -> bool:
 
 
 def queue_benefit_subscription_sync(session: Session, account_id: uuid.UUID,
-                                    expires_at: datetime | None, *, now: datetime | None = None) -> int:
+                                    expires_at: datetime | None, *, starts_at: datetime | None = None,
+                                    now: datetime | None = None) -> int:
     """Reconcile desired state and supersede obsolete work, including no-op transitions."""
     now = _utc(now or datetime.now(timezone.utc))
     expires_at = _utc(expires_at)
+    starts_at = _utc(starts_at)
+    active_benefit_until = (
+        expires_at if expires_at and expires_at > now and (starts_at is None or starts_at <= now)
+        else None
+    )
     policy = session.scalar(select(CommercialSubscriptionPolicy).where(
         CommercialSubscriptionPolicy.active.is_(True)
     ).order_by(CommercialSubscriptionPolicy.version.desc()).limit(1))
-    should_pause = bool(policy and policy.pause_during_student_benefit and expires_at and expires_at > now)
+    should_pause = bool(policy and policy.pause_during_student_benefit and active_benefit_until)
     # Terminal subscriptions must also cancel any queued automation. Ignoring them
     # here would allow a stale request to reactivate or pause a canceled account.
     subscriptions = session.scalars(select(CommercialSubscription).where(
@@ -53,7 +59,7 @@ def queue_benefit_subscription_sync(session: Session, account_id: uuid.UUID,
         ).with_for_update()).all()
 
         try:
-            credit_until = reconcile_paid_credits(session, subscription, expires_at, now=now)
+            credit_until = reconcile_paid_credits(session, subscription, active_benefit_until, now=now)
         except PaidBalanceReviewRequired:
             # A Student event must still be persistable: quarantine the *billing
             # automation* for human financial review, not the signed Student event.
@@ -80,7 +86,7 @@ def queue_benefit_subscription_sync(session: Session, account_id: uuid.UUID,
                 existing.updated_at = now
                 changed = True
             continue
-        desired_until = max((value for value in (expires_at, credit_until) if value and value > now), default=None)
+        desired_until = max((value for value in (active_benefit_until, credit_until) if value and value > now), default=None)
         action = None
         desired = None
         if should_pause or (credit_until is not None and credit_until > now):

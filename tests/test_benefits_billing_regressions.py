@@ -109,7 +109,7 @@ def test_partial_refund_revokes_full_product_benefit_and_full_payment_restores_i
     assert len(entries) == 3
     assert [entry.action for entry in entries] == ["grant", "revocation", "compensation"]
     assert entries[1].new_fraction == 0
-    assert entries[1].consumed_seconds == 180 * 86400
+    assert entries[1].consumed_seconds == 0  # Pre-launch benefit time has not started yet.
     assert entries[2].effective_duration_seconds >= entries[1].effective_duration_seconds
 
 
@@ -250,7 +250,7 @@ def test_duplicate_installment_compensation_removes_only_duplicate_extension(db,
         event_id="duplicate-correction", now=NOW,
     ) == "compensated_duplicate"
     _, after, _ = calculate_student_benefit_period(db, account.id)
-    assert after == benefits.add_calendar_months(product_release, 12)
+    assert after == benefits.add_calendar_months(benefits.LEGACY_STUDENT_BENEFIT_CUTOFF, 12)
     assert compensate_duplicate_student_benefit(
         db, account_id=account.id, source_reference="duplicate-installment",
         event_id="duplicate-correction-retry", now=NOW + timedelta(seconds=1),
@@ -260,4 +260,81 @@ def test_duplicate_installment_compensation_removes_only_duplicate_extension(db,
     ).order_by(StudentBenefitLedgerEntry.source_changed_at)).all()
     assert [entry.action for entry in entries] == ["grant", "revocation", "compensation"]
     assert entries[-1].effective_duration_seconds == 0
-    assert entries[-1].duration_delta_seconds < 0
+    assert entries[-1].duration_delta_seconds <= 0  # Pre-launch duplicate had not consumed or started time.
+
+
+def test_student_benefit_legacy_grants_start_at_december_7_launch_and_new_grants_stack_normally(db, monkeypatch):
+    import app.services.student_benefits as benefits
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOW if tz else NOW.replace(tzinfo=None)
+
+    monkeypatch.setattr(benefits, "datetime", Clock)
+    account = seed_account(db)
+    launch_at = datetime(2026, 12, 7, 3, tzinfo=timezone.utc)
+    old_pos_release = datetime(2025, 8, 11, 12, 43, 8, tzinfo=timezone.utc)
+    old_course_release = datetime(2026, 11, 20, 10, tzinfo=timezone.utc)
+    after_launch_release = datetime(2026, 12, 8, 9, tzinfo=timezone.utc)
+    db.add_all([
+        StudentAffiliation(
+            account_id=account.id, issuer="https://student.example.test", subject="legacy-launch-student",
+            status="active", last_event_id="legacy-launch-link", source_changed_at=old_pos_release,
+        ),
+        BenefitRule(provider="vivaion_student", product_reference="pos_graduacao", benefit_type="exemption", duration_months=12, version=1, active=True),
+        BenefitRule(provider="vivaion_student", product_reference="curso_livre", benefit_type="exemption", duration_months=3, version=1, active=True),
+    ])
+    db.flush()
+
+    for event_id, source, release in [
+        ("legacy-pos", "legacy-pos-source", old_pos_release),
+        ("legacy-course", "legacy-course-source", old_course_release),
+        ("post-launch-course", "post-launch-course-source", after_launch_release),
+    ]:
+        apply_student_product_event(
+            db, account_id=account.id, event_id=event_id, source_reference=source,
+            product_type="pos_graduacao" if event_id == "legacy-pos" else "curso_livre",
+            access_released_at=release, changed_at=release, active=True,
+        )
+
+    starts_at, expires_at, _ = calculate_student_benefit_period(db, account.id)
+    assert starts_at == launch_at
+    assert expires_at == datetime(2028, 6, 7, 3, tzinfo=timezone.utc)
+
+    post_launch_account = Account(id=uuid.uuid4(), email_normalized="post-launch-ledger@example.test", status="active")
+    db.add(post_launch_account)
+    db.flush()
+    db.add(StudentAffiliation(
+        account_id=post_launch_account.id, issuer="https://student.example.test",
+        subject="post-launch-student", status="active", last_event_id="post-launch-link",
+        source_changed_at=after_launch_release,
+    ))
+    db.flush()
+    apply_student_product_event(
+        db, account_id=post_launch_account.id, event_id="post-launch-only",
+        source_reference="post-launch-only-source", product_type="curso_livre",
+        access_released_at=after_launch_release, changed_at=after_launch_release, active=True,
+    )
+    post_start, post_expiry, _ = calculate_student_benefit_period(db, post_launch_account.id)
+    assert post_start == after_launch_release
+    assert post_expiry == datetime(2027, 3, 8, 9, tzinfo=timezone.utc)
+
+
+def test_future_launch_benefit_does_not_pause_subscription_before_launch(db):
+    account, subscription = seed_subscription(db)
+    launch_at = datetime(2026, 12, 7, 3, tzinfo=timezone.utc)
+    expires_at = datetime(2027, 12, 7, 3, tzinfo=timezone.utc)
+
+    assert queue_benefit_subscription_sync(
+        db, account.id, expires_at, starts_at=launch_at, now=NOW,
+    ) == 0
+    assert db.scalar(select(CommercialSubscriptionOperation)) is None
+
+    assert queue_benefit_subscription_sync(
+        db, account.id, expires_at, starts_at=launch_at, now=launch_at,
+    ) == 1
+    operation = db.scalar(select(CommercialSubscriptionOperation))
+    assert operation.action == "pause"
+    assert operation.desired_until.replace(tzinfo=timezone.utc) == expires_at
+    assert subscription.status == "active"

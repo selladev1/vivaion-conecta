@@ -18,6 +18,9 @@ from app.db.models import (
 PRIORITY_PRODUCT_TYPES = {"pos_graduacao", "formacao", "curso_livre"}
 PRODUCT_TYPE_PATTERN = r"^[a-z][a-z0-9_]{1,31}$"
 BUNDLE_REFERENCE_PREFIX = "student-benefits:"
+BENEFIT_TIMEZONE = timezone(timedelta(hours=-3))  # Brazil (America/Sao_Paulo).
+# Product access released before the public launch receives its full grant starting at launch.
+LEGACY_STUDENT_BENEFIT_CUTOFF = datetime(2026, 12, 7, tzinfo=BENEFIT_TIMEZONE)
 
 
 def valid_product_type(value: object) -> bool:
@@ -84,7 +87,12 @@ def _student_benefit_segments(session: Session, account_id: uuid.UUID) -> list[d
             # Legacy reversals before the append-only ledger do not affect new awards.
             continue
         released_at = _utc(purchase.access_released_at)
-        base = released_at if expires_at is None else max(released_at, expires_at)
+        effective_release = (
+            _utc(LEGACY_STUDENT_BENEFIT_CUTOFF)
+            if released_at < _utc(LEGACY_STUDENT_BENEFIT_CUTOFF)
+            else released_at
+        )
+        base = effective_release if expires_at is None else max(effective_release, expires_at)
         full_end = add_calendar_months(base, purchase.benefit_months)
         calendar_seconds = max(0, int((full_end - base).total_seconds()))
         gross_seconds = int(Decimal(calendar_seconds) * Decimal(str(purchase.benefit_fraction)))
@@ -126,7 +134,10 @@ def calculate_student_benefit_period(session: Session, account_id: uuid.UUID) ->
     segments = _student_benefit_segments(session, account_id)
     if not segments:
         return None, None, 0
-    starts_at = min(_utc(purchase.access_released_at) for purchase in active_purchases)
+    starts_at = min(
+        max(_utc(purchase.access_released_at), _utc(LEGACY_STUDENT_BENEFIT_CUTOFF))
+        for purchase in active_purchases
+    )
     expires_at = segments[-1]["end"]
     max_rule_version = max(purchase.rule_version for purchase in active_purchases)
     return starts_at, expires_at, max_rule_version
@@ -198,7 +209,7 @@ def refresh_student_benefit_entitlement(session: Session, account_id: uuid.UUID,
     starts_at, expires_at, max_rule_version = calculate_student_benefit_period(session, account_id)
 
     from app.services.subscription_sync import queue_benefit_subscription_sync
-    queue_benefit_subscription_sync(session, account_id, expires_at, now=now)
+    queue_benefit_subscription_sync(session, account_id, expires_at, starts_at=starts_at, now=now)
 
     if profile is None:
         return expires_at

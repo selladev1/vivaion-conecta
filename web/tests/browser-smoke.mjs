@@ -208,7 +208,7 @@ test('account distinguishes preserved paid days from unverified provider billing
   const page=await localPage((path)=>{
     if(path==='/api/v1/account/overview')return json({
       account:{email:'synthetic-credit@example.test',status:'active'},
-      student:{linked:true,benefit_starts_at:null,benefit_expires_at:'2027-01-05T12:00:00Z',benefit_days_remaining:46},
+      student:{linked:true,benefit_status:'active',benefit_starts_at:null,benefit_days_until_start:null,benefit_expires_at:'2027-01-05T12:00:00Z',benefit_days_remaining:46},
       gamification:{points_total:0,verified_referrals:0,points_history:[],badges:[]},
       student_products:[],course_completions:[],
       paid_balance:[{remaining_seconds:5*86400,protected_until:'2027-01-10T12:00:00Z',state:'held'}]
@@ -220,4 +220,21 @@ test('account distinguishes preserved paid days from unverified provider billing
   await page.getByText('5 dia(s) de tempo restante',{exact:false}).waitFor();
   await page.getByText('Saldo guardado',{exact:true}).waitFor();
   await page.getByText('não comprova um agendamento da Appmax',{exact:false}).waitFor();
+});
+
+
+test('account explains legacy student benefits scheduled for the launch date',async()=>{
+  const page=await localPage((path)=>{
+    if(path==='/api/v1/account/overview')return json({
+      account:{email:'synthetic-legacy@example.test',status:'active'},
+      student:{linked:true,benefit_status:'scheduled',benefit_starts_at:'2026-12-07T03:00:00Z',benefit_days_until_start:10,benefit_expires_at:'2027-12-07T03:00:00Z',benefit_days_remaining:375},
+      gamification:{points_total:0,verified_referrals:0,points_history:[],badges:[]},
+      student_products:[{nature:'pos_graduacao',released_at:'2025-08-11T12:43:08Z',benefit_months:12}],
+      course_completions:[],paid_balance:[]
+    });
+    if(path==='/api/v1/referrals/code')return json({referral_url:''});
+  });
+  await page.goto(origin+'/conta/painel');
+  await page.getByRole('heading',{name:'Começa em 10 dias'}).waitFor();
+  await page.getByText('Seu período gratuito começa em 07/12/2026 e vai até 07/12/2027.',{exact:false}).waitFor();
 });

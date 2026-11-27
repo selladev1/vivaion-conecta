@@ -3,7 +3,7 @@
   import { onMount } from 'svelte';
   type Overview = {
     account: { email: string; status: string };
-    student: { linked: boolean; benefit_starts_at: string | null; benefit_expires_at: string | null; benefit_days_remaining: number | null };
+    student: { linked: boolean; benefit_status: "scheduled" | "active" | "expired" | "none"; benefit_starts_at: string | null; benefit_days_until_start: number | null; benefit_expires_at: string | null; benefit_days_remaining: number | null };
     gamification: { points_total: number; verified_referrals: number; points_history: { event_key: string; points_delta: number; title: string; created_at: string | null }[]; badges: { key: string; title: string; description: string; category: string; created_at: string | null }[] };
     student_products: { nature: string; released_at: string; benefit_months: number }[];
     paid_balance?: { remaining_seconds: number; protected_until: string | null; state: string }[];
@@ -17,7 +17,7 @@
   let loggingOut = $state(false);
   function csrfToken() { const token = document.cookie.split('; ').find((part) => part.startsWith('conecta_csrf='))?.split('=').slice(1).join('='); return token ? decodeURIComponent(token) : ''; }
   function nature(value: string) { return ({ pos_graduacao: 'Pós-graduação', formacao: 'Formação', curso_livre: 'Curso livre', mentoria: 'Mentoria', evento: 'Evento', imersao: 'Imersão', seminario: 'Seminário', outro: 'Outro produto' } as Record<string, string>)[value] ?? 'Produto Vivaion'; }
-  function date(value: string | null) { return value ? new Date(value).toLocaleDateString('pt-BR') : '—'; }
+  function date(value: string | null) { return value ? new Intl.DateTimeFormat('pt-BR', { timeZone: 'America/Sao_Paulo' }).format(new Date(value)) : '—'; }
   onMount(async () => {
     try {
       const response = await fetch('/api/v1/account/overview', { credentials: 'same-origin' });
@@ -49,7 +49,7 @@
 <div class="top-line"></div><header><a class="brand" href="/" aria-label="Vivaion Conecta início"><img src="/vivaion-mark.svg" alt="" width="40" height="40"/><span><small>VIVAION</small><strong>conecta<span>.</span></strong></span></a><nav><a href="/profissional/rascunho">Perfil profissional</a><a href="/conta/avisos">Avisos</a><a href="/conta/cobranca">Cobrança</a><button class="logout" onclick={logout} disabled={loggingOut}>{loggingOut ? 'Saindo…' : 'Sair'}</button></nav></header>
 <main><p class="eyebrow">SUA CONTA CONECTA</p><h1>Seu espaço.</h1>{#if busy}<p>Carregando sua conta…</p>{:else if error}<p class="alert" role="alert">{error}</p>{:else if data}
   <p class="lead">{data.account.email}</p>
-  <section class="cards"><article class="card feature"><span>BENEFÍCIO VIVAION</span><h2>{data.student.benefit_days_remaining !== null ? `${data.student.benefit_days_remaining} dias` : data.student.linked ? 'Sem período ativo' : 'Conta não vinculada'}</h2>{#if data.student.benefit_expires_at}<p>Seu período gratuito vai até <strong>{date(data.student.benefit_expires_at)}</strong>. Acesso e conclusão acadêmica são exibidos separadamente.</p>{:else}<p>{data.student.linked ? 'Não há benefício de produto ativo neste momento.' : 'Vincule sua conta Vivaion pelo cadastro profissional para sincronizar produtos e benefícios.'}</p>{/if}<a href="/profissional/rascunho">Ver vínculo Vivaion e perfil</a></article>
+  <section class="cards"><article class="card feature"><span>BENEFÍCIO VIVAION</span><h2>{data.student.benefit_status === 'scheduled' ? `Começa em ${data.student.benefit_days_until_start} dias` : data.student.benefit_status === 'active' ? `${data.student.benefit_days_remaining ?? 0} dias` : data.student.benefit_status === 'expired' ? 'Período encerrado' : data.student.linked ? 'Sem período ativo' : 'Conta não vinculada'}</h2>{#if data.student.benefit_expires_at}{#if data.student.benefit_status === 'scheduled'}<p>Seu período gratuito começa em <strong>{date(data.student.benefit_starts_at)}</strong> e vai até <strong>{date(data.student.benefit_expires_at)}</strong>. Cursos liberados antes do lançamento começam a contar nessa data.</p>{:else}<p>Seu período gratuito vai até <strong>{date(data.student.benefit_expires_at)}</strong>. Acesso e conclusão acadêmica são exibidos separadamente.</p>{/if}{:else}<p>{data.student.linked ? 'Não há benefício de produto ativo neste momento.' : 'Vincule sua conta Vivaion pelo cadastro profissional para sincronizar produtos e benefícios.'}</p>{/if}<a href="/profissional/rascunho">Ver vínculo Vivaion e perfil</a></article>
   <article class="card score"><span>PONTOS</span><strong>{data.gamification.points_total}</strong><p>{data.gamification.verified_referrals} indicações verificadas</p></article></section>
   {#if data.paid_balance?.length}
     <section class="panel" aria-label="Saldo de mensalidade já paga">

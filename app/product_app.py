@@ -39,7 +39,11 @@ from app.search import search_catalog
 from app.services.profile_drafts import get_profile_draft, save_profile_draft
 from app.services.readiness import database_schema_ready, expected_product_revisions
 from app.services.paid_balance import PaidBalanceReviewRequired, balance_snapshot, reconcile_paid_credits
-from app.services.student_benefits import apply_student_product_event, calculate_student_benefit_period, refresh_student_benefit_entitlement, revoke_student_products_on_consent_withdrawal, valid_product_type
+from app.services.student_benefits import (
+    BENEFIT_TIMEZONE, apply_student_product_event, calculate_student_benefit_period,
+    refresh_student_benefit_entitlement, revoke_student_products_on_consent_withdrawal,
+    valid_product_type,
+)
 from app.services.gamification import award_points_for_event, compensate_points, evaluate_badges_for_event, reconcile_historical_course_completion_badge, reconcile_historical_course_completion_points, revoke_access_badges
 from app.services.email_outbox import derive_password_setup_token, password_setup_secret, process_email_outbox
 from app.services.documents import MAX_DOCUMENT_BYTES, detect_media_type, remove_private_document, scan_private_file, store_private_document
@@ -2826,9 +2830,13 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
 
             now = datetime.now(timezone.utc)
             if event_name in {"subscription_charge_success", "subscription_charge_failed", "subscription_resumed"}:
-                _benefit_start, benefit_until, _rule_version = calculate_student_benefit_period(db, subscription.account_id)
+                benefit_start, benefit_until, _rule_version = calculate_student_benefit_period(db, subscription.account_id)
+                active_benefit_until = (
+                    benefit_until if benefit_start and benefit_start <= now and benefit_until and benefit_until > now
+                    else None
+                )
                 try:
-                    credit_until = reconcile_paid_credits(db, subscription, benefit_until, now=now)
+                    credit_until = reconcile_paid_credits(db, subscription, active_benefit_until, now=now)
                 except PaidBalanceReviewRequired:
                     # Preserve a verified but ambiguous gateway event for human
                     # reconciliation. Never re-bill, auto-extend or erase grants.
@@ -2838,7 +2846,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     normalized["entitlement_applied"] = False
                     provider_event.normalized_data = normalized
                     return {"accepted": True, "outcome": "paid_balance_requires_financial_review"}
-                if ((benefit_until is not None and benefit_until > now)
+                if ((active_benefit_until is not None and active_benefit_until > now)
                         or (credit_until is not None and credit_until > now)):
                     # An unexpected remote resume or charge is a financial fact
                     # requiring reconciliation, never permission to erase held time.
@@ -2856,7 +2864,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                         # verified upstream state is active.
                         subscription.provider_status = str(verification.get("subscription_status") or "")[:32]
                         from app.services.subscription_sync import queue_benefit_subscription_sync
-                        queue_benefit_subscription_sync(db, subscription.account_id, benefit_until, now=now)
+                        queue_benefit_subscription_sync(db, subscription.account_id, benefit_until, starts_at=benefit_start, now=now)
                     return {"accepted": True, "outcome": "protected_balance_requires_reconciliation"}
             upstream_status = verification.get("subscription_status")
             if event_name in {"subscription_charge_success", "subscription_charge_failed"}:
@@ -4507,13 +4515,31 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 .join(CommercialSubscription, CommercialSubscription.id == PaidCycleCredit.subscription_id)
                 .where(CommercialSubscription.account_id == account.id)
                 .order_by(PaidCycleCredit.captured_at.desc()).limit(20)).all()
+            starts = starts_at.astimezone(timezone.utc) if starts_at else None
             expires = expires_at.astimezone(timezone.utc) if expires_at else None
-            days_remaining = max(0, (expires.date() - now.date()).days) if expires else None
+            linked = bool(affiliation and affiliation.status == "active")
+            benefit_status = (
+                "scheduled" if starts and starts > now and expires and expires > starts else
+                "active" if starts and starts <= now and expires and expires > now else
+                "expired" if expires and expires <= now else
+                "none"
+            )
+            local_today = now.astimezone(BENEFIT_TIMEZONE).date()
+            days_until_start = (
+                max(0, (starts.astimezone(BENEFIT_TIMEZONE).date() - local_today).days)
+                if benefit_status == "scheduled" and starts else None
+            )
+            days_remaining = (
+                max(0, (expires.astimezone(BENEFIT_TIMEZONE).date() - local_today).days)
+                if expires else None
+            )
             return {
                 "account": {"email": account.email_normalized, "status": account.status},
                 "student": {
-                    "linked": bool(affiliation and affiliation.status == "active"),
-                    "benefit_starts_at": starts_at.isoformat() if starts_at else None,
+                    "linked": linked,
+                    "benefit_status": benefit_status,
+                    "benefit_starts_at": starts.isoformat() if starts else None,
+                    "benefit_days_until_start": days_until_start,
                     "benefit_expires_at": expires.isoformat() if expires else None,
                     "benefit_days_remaining": days_remaining,
                 },
