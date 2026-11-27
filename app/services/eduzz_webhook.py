@@ -1,0 +1,223 @@
+"""Isolated Eduzz HML event inbox for Vivaion Conecta.
+
+This receiver verifies the original-body HMAC and durably stores only a
+PII-minimized event envelope. It deliberately does not grant subscriptions,
+benefits, or access; those require a verified checkout-to-account mapping and
+provider reconciliation.
+"""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import os
+import re
+import uuid
+from typing import Any
+
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import JSONResponse
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+
+from app.db.models import ProviderEvent
+
+router = APIRouter()
+EDUZZ_CONECTA_PRODUCT_ID = "3161694"
+EDUZZ_WEBHOOK_PATH = "/api/v1/integrations/eduzz/webhook"
+MAX_EDUZZ_BODY_BYTES = 65_536
+_SIGNATURE_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+
+
+class EduzzRawBodyCapture:
+    """Capture/replay only the dedicated webhook body for raw HMAC validation."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if not (
+            scope.get("type") == "http"
+            and scope.get("method") == "POST"
+            and scope.get("path") == EDUZZ_WEBHOOK_PATH
+        ):
+            await self.app(scope, receive, send)
+            return
+
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            message = await receive()
+            if message.get("type") == "http.disconnect":
+                return
+            if message.get("type") != "http.request":
+                continue
+            chunk = message.get("body", b"")
+            total += len(chunk)
+            if total > MAX_EDUZZ_BODY_BYTES:
+                body = b'{"detail":"Corpo muito grande"}'
+                await send({
+                    "type": "http.response.start",
+                    "status": 413,
+                    "headers": [(b"content-type", b"application/json"),
+                                (b"cache-control", b"no-store")],
+                })
+                await send({"type": "http.response.body", "body": body})
+                return
+            chunks.append(chunk)
+            if not message.get("more_body", False):
+                break
+
+        raw_body = b"".join(chunks)
+        scope.setdefault("state", {})["conecta_eduzz_raw_body"] = raw_body
+        replayed = False
+
+        async def replay_receive():
+            nonlocal replayed
+            if not replayed:
+                replayed = True
+                return {"type": "http.request", "body": raw_body, "more_body": False}
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        await self.app(scope, replay_receive, send)
+
+
+def _bounded_text(value: Any, *, limit: int = 160) -> str | None:
+    if not isinstance(value, (str, int)):
+        return None
+    text = str(value).strip()
+    return text[:limit] if text else None
+
+
+def _product_ids(data: dict[str, Any]) -> set[str]:
+    found: set[str] = set()
+    direct = data.get("productId")
+    if direct is not None:
+        value = _bounded_text(direct, limit=64)
+        if value:
+            found.add(value)
+    for key, id_key in (("items", "productId"), ("products", "id")):
+        rows = data.get(key)
+        if isinstance(rows, list):
+            for row in rows[:100]:
+                if isinstance(row, dict):
+                    value = _bounded_text(row.get(id_key), limit=64)
+                    if value:
+                        found.add(value)
+    return found
+
+
+def _normalized_envelope(payload: dict[str, Any], data: dict[str, Any],
+                         product_ids: set[str]) -> dict[str, Any]:
+    contract = data.get("contract")
+    if not isinstance(contract, dict):
+        contract = data.get("contractNullable")
+    if not isinstance(contract, dict):
+        contract = {}
+    event_name = str(payload.get("event", ""))
+    invoice_id = data.get("id") if event_name.startswith("myeduzz.invoice_") else None
+    contract_id = contract.get("id")
+    if contract_id is None and event_name.startswith("myeduzz.contract_"):
+        contract_id = data.get("id")
+    return {
+        "event": _bounded_text(payload.get("event"), limit=100),
+        "product_id": EDUZZ_CONECTA_PRODUCT_ID,
+        "provider_product_ids": [EDUZZ_CONECTA_PRODUCT_ID],
+        "invoice_id": _bounded_text(invoice_id),
+        "contract_id": _bounded_text(contract_id),
+        "status": _bounded_text(contract.get("status") or data.get("status"), limit=80),
+        "reason": _bounded_text(data.get("reason"), limit=80),
+        "sent_date": _bounded_text(payload.get("sentDate"), limit=80),
+        "entitlement_applied": False,
+    }
+
+
+@router.post(EDUZZ_WEBHOOK_PATH)
+async def receive_eduzz_event(request: Request):
+    secret = os.getenv("CONECTA_EDUZZ_WEBHOOK_SECRET", "").strip()
+    if len(secret) < 32:
+        raise HTTPException(status_code=503, detail="Webhook Eduzz do Conecta não configurado")
+
+    raw_body = request.scope.get("state", {}).get("conecta_eduzz_raw_body")
+    if not isinstance(raw_body, bytes) or not raw_body:
+        raise HTTPException(status_code=400, detail="Corpo original do webhook indisponível")
+
+    supplied = request.headers.get("x-signature", "").strip()
+    if not _SIGNATURE_RE.fullmatch(supplied):
+        raise HTTPException(status_code=401, detail="Assinatura do webhook inválida")
+
+    expected = hmac.new(secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(expected, supplied.lower()):
+        raise HTTPException(status_code=401, detail="Assinatura do webhook inválida")
+
+    try:
+        payload = json.loads(raw_body)
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise HTTPException(status_code=400, detail="JSON do webhook inválido") from None
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="Envelope do webhook inválido")
+
+    event_id = _bounded_text(payload.get("id"))
+    event_name = _bounded_text(payload.get("event"), limit=100)
+    data = payload.get("data")
+    if not event_id or not event_name or not isinstance(data, dict):
+        raise HTTPException(status_code=422, detail="Evento Eduzz incompleto")
+
+    supported_events = {
+        "myeduzz.invoice_paid",
+        "myeduzz.invoice_refunded",
+        "myeduzz.invoice_waiting_refund",
+        "myeduzz.invoice_chargeback",
+        "myeduzz.contract_updated",
+    }
+    if event_name not in supported_events:
+        return JSONResponse({"ok": True, "ignored": True}, status_code=200)
+
+    product_ids = _product_ids(data)
+    if product_ids != {EDUZZ_CONECTA_PRODUCT_ID}:
+        # A shared/ambiguous payload must never enter the Conecta database.
+        return JSONResponse({"ok": True, "ignored": True}, status_code=200)
+
+    envelope = _normalized_envelope(payload, data, product_ids)
+    event_hash = hashlib.sha256(raw_body).hexdigest()
+    session_factory = getattr(request.app.state, "session_factory", None)
+    if session_factory is None:
+        raise HTTPException(status_code=503, detail="Banco do Conecta indisponível")
+
+    try:
+        with session_factory() as session:
+            existing = session.scalar(select(ProviderEvent).where(
+                ProviderEvent.provider == "eduzz",
+                ProviderEvent.provider_event_id == event_id,
+            ))
+            if existing is not None:
+                if not hmac.compare_digest(existing.payload_sha256, event_hash):
+                    raise HTTPException(status_code=409, detail="ID de evento Eduzz reutilizado")
+                return JSONResponse({"ok": True, "duplicate": True}, status_code=200)
+
+            session.add(ProviderEvent(
+                id=uuid.uuid4(),
+                provider="eduzz",
+                provider_event_id=event_id,
+                payload_sha256=event_hash,
+                normalized_data=envelope,
+                processing_status="received",
+            ))
+            try:
+                session.commit()
+            except IntegrityError:
+                session.rollback()
+                existing = session.scalar(select(ProviderEvent).where(
+                    ProviderEvent.provider == "eduzz",
+                    ProviderEvent.provider_event_id == event_id,
+                ))
+                if existing is not None and hmac.compare_digest(existing.payload_sha256, event_hash):
+                    return JSONResponse({"ok": True, "duplicate": True}, status_code=200)
+                raise HTTPException(status_code=409, detail="Evento Eduzz em conflito") from None
+    except HTTPException:
+        raise
+    except Exception:
+        # Do not log provider payloads or buyer data. A 503 lets Eduzz retry.
+        raise HTTPException(status_code=503, detail="Não foi possível registrar o evento Eduzz") from None
+
+    return JSONResponse({"ok": True, "status": "received", "entitlement_applied": False}, status_code=202)

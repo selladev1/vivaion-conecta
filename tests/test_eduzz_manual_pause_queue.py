@@ -1,0 +1,135 @@
+"""Eduzz manual-pause queue must not freeze paid time before provider confirmation."""
+from datetime import datetime, timedelta, timezone
+import uuid
+
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from app.db.models import (
+    Account,
+    Base,
+    CommercialSubscription,
+    CommercialSubscriptionOperation,
+    CommercialSubscriptionPolicy,
+)
+from app.services import subscription_sync
+from app.services.paid_balance import PaidBalanceReviewRequired
+
+
+def test_eduzz_manual_pause_does_not_reconcile_paid_ledger_before_confirmation(monkeypatch):
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    now = datetime(2026, 11, 27, 12, tzinfo=timezone.utc)
+    account_id = uuid.uuid4()
+    subscription_id = uuid.uuid4()
+
+    with factory() as session:
+        session.add(Account(
+            id=account_id,
+            email_normalized="eduzz-queue@example.test",
+            status="active",
+        ))
+        session.add(CommercialSubscriptionPolicy(
+            version=1,
+            monthly_price_cents=990,
+            grace_days=60,
+            active=True,
+            pause_during_student_benefit=True,
+            changed_by="test",
+        ))
+        session.add(CommercialSubscription(
+            id=subscription_id,
+            account_id=account_id,
+            provider="eduzz",
+            provider_subscription_id="synthetic-eduzz-123",
+            status="active",
+            monthly_price_cents=990,
+            policy_version=1,
+            benefit_pause_active=False,
+        ))
+        session.flush()
+
+        def fail_if_reconciled(*args, **kwargs):
+            raise AssertionError("paid credits must wait for confirmed Eduzz suspension")
+
+        monkeypatch.setattr(subscription_sync, "reconcile_paid_credits", fail_if_reconciled)
+        queued = subscription_sync.queue_benefit_subscription_sync(
+            session,
+            account_id,
+            now + timedelta(days=90),
+            starts_at=now - timedelta(days=1),
+            now=now,
+        )
+
+        operation = session.scalar(select(CommercialSubscriptionOperation).where(
+            CommercialSubscriptionOperation.subscription_id == subscription_id,
+        ))
+        assert queued == 1
+        assert operation is not None
+        assert operation.action == "pause"
+        assert operation.status == "review"
+        assert operation.last_error_code == "eduzz_manual_pause_required"
+        assert operation.desired_until.replace(tzinfo=timezone.utc) == now + timedelta(days=90)
+
+    engine.dispose()
+
+
+def test_eduzz_balance_review_rolls_back_partial_reconciliation(monkeypatch):
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    now = datetime(2026, 11, 27, 12, tzinfo=timezone.utc)
+    account_id = uuid.uuid4()
+    subscription_id = uuid.uuid4()
+
+    with factory() as session:
+        session.add(Account(
+            id=account_id,
+            email_normalized="eduzz-review@example.test",
+            status="active",
+        ))
+        session.add(CommercialSubscriptionPolicy(
+            version=1,
+            monthly_price_cents=990,
+            grace_days=60,
+            active=True,
+            pause_during_student_benefit=True,
+            changed_by="test",
+        ))
+        subscription = CommercialSubscription(
+            id=subscription_id,
+            account_id=account_id,
+            provider="eduzz",
+            provider_subscription_id="synthetic-eduzz-paused-456",
+            status="paused",
+            monthly_price_cents=990,
+            policy_version=1,
+            benefit_pause_active=True,
+        )
+        session.add(subscription)
+        session.flush()
+
+        def mutate_then_fail(db, current, *args, **kwargs):
+            current.provider_status = "unverified-partial-change"
+            db.flush()
+            raise PaidBalanceReviewRequired("synthetic ambiguous paid source")
+
+        monkeypatch.setattr(subscription_sync, "reconcile_paid_credits", mutate_then_fail)
+        queued = subscription_sync.queue_benefit_subscription_sync(
+            session, account_id, None, now=now,
+        )
+
+        session.refresh(subscription)
+        operation = session.scalar(select(CommercialSubscriptionOperation).where(
+            CommercialSubscriptionOperation.subscription_id == subscription_id,
+        ))
+        assert queued == 1
+        assert subscription.provider_status is None
+        assert operation is not None
+        assert operation.status == "review"
+        assert operation.action == "activate"
+        assert operation.last_error_code == "eduzz_paid_credit_sources_require_review"
+
+    engine.dispose()

@@ -1,7 +1,7 @@
 import pytest
 from sqlalchemy import create_engine
 
-from app.db.models import Base, BenefitRule, ProfessionalProfile, ProfileVersion, StudentProductBenefit
+from app.db.models import Base, BenefitRule, CommercialCheckoutAttempt, ProfessionalProfile, ProfileVersion, StudentProductBenefit
 from app.db.session import create_product_engine
 
 
@@ -42,3 +42,11 @@ def test_database_constraints_encode_version_ownership_and_unconfigured_benefits
     assert "ck_benefit_months" in benefit_constraints
     assert "ck_benefit_single_duration_unit" in benefit_constraints
     assert "uq_student_benefit_source" in {c.name for c in StudentProductBenefit.__table__.constraints}
+
+
+def test_checkout_attempt_provider_constraint_supports_appmax_and_eduzz():
+    constraints = {constraint.name: str(constraint.sqltext)
+                   for constraint in CommercialCheckoutAttempt.__table__.constraints
+                   if getattr(constraint, "sqltext", None) is not None}
+    assert "appmax" in constraints["ck_checkout_attempt_provider"]
+    assert "eduzz" in constraints["ck_checkout_attempt_provider"]

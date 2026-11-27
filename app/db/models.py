@@ -627,7 +627,7 @@ class PaidCycleCreditEvent(Base):
 
 
 class CommercialCheckoutAttempt(Base):
-    """Minimal server-side link from a Conecta account to a pending Appmax order."""
+    """Minimal server-side link from a Conecta account to a provider checkout."""
     __tablename__ = "commercial_checkout_attempts"
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
@@ -646,7 +646,7 @@ class CommercialCheckoutAttempt(Base):
 
     __table_args__ = (
         UniqueConstraint("account_id", "idempotency_key", name="uq_checkout_attempt_account_key"),
-        CheckConstraint("provider = 'appmax'", name="ck_checkout_attempt_provider"),
+        CheckConstraint("provider IN ('appmax','eduzz')", name="ck_checkout_attempt_provider"),
         CheckConstraint("status IN ('initiating','payment_pending','processing','authorized','active','failed','canceled','review')", name="ck_checkout_attempt_status"),
         CheckConstraint("amount_cents BETWEEN 100 AND 1000000", name="ck_checkout_attempt_amount"),
         CheckConstraint("policy_version > 0", name="ck_checkout_attempt_policy_version"),

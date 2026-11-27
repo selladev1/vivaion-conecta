@@ -29,6 +29,94 @@ def appmax_sync_enabled() -> bool:
     return os.getenv("CONECTA_APPMAX_BENEFIT_SYNC_ENABLED", "").strip().lower() in {"1", "true", "yes"}
 
 
+def _queue_eduzz_manual_operations(session: Session, account_id: uuid.UUID,
+                                      active_benefit_until: datetime | None,
+                                      should_pause: bool, now: datetime) -> tuple[int, bool]:
+    """Queue Eduzz work without changing paid credits before pause is verified."""
+    subscriptions = session.scalars(select(CommercialSubscription).where(
+        CommercialSubscription.account_id == account_id,
+        CommercialSubscription.provider == "eduzz",
+    ).with_for_update()).all()
+    queued = 0
+    changed = False
+    for subscription in subscriptions:
+        pending = session.scalars(select(CommercialSubscriptionOperation).where(
+            CommercialSubscriptionOperation.subscription_id == subscription.id,
+            CommercialSubscriptionOperation.status.in_(("queued", "retry", "processing", "review")),
+        ).with_for_update()).all()
+
+        action = None
+        error_code = ""
+        desired_until = active_benefit_until
+
+        if subscription.status == "active" and should_pause:
+            # Do not shift or consume the paid-cycle ledger until a later
+            # provider reconciliation confirms that the manual pause happened.
+            action = "pause"
+            error_code = "eduzz_manual_pause_required"
+        elif subscription.status == "paused" and subscription.benefit_pause_active:
+            # Only a provider-confirmed benefit pause may reconcile paid time.
+            try:
+                # Keep a review exception from committing partial ledger edits.
+                with session.begin_nested():
+                    credit_until = reconcile_paid_credits(
+                        session, subscription, active_benefit_until, now=now,
+                    )
+            except PaidBalanceReviewRequired:
+                # Keep a visible review item, but never call the gateway or
+                # automatically reactivate when the source ledger is ambiguous.
+                action = "activate"
+                error_code = "eduzz_paid_credit_sources_require_review"
+            else:
+                desired_until = max(
+                    (value for value in (active_benefit_until, credit_until) if value and value > now),
+                    default=None,
+                )
+                if desired_until is None:
+                    action = "activate"
+                    error_code = "eduzz_activation_api_requires_homologation"
+
+        same = next((
+            row for row in pending
+            if action is not None and row.action == action
+            and row.last_error_code == error_code
+            and _utc(row.desired_until) == desired_until
+        ), None)
+        for row in pending:
+            if row is not same:
+                row.status = "superseded"
+                row.last_error_code = "eduzz_benefit_state_changed"
+                row.updated_at = now
+                changed = True
+        if action is None or same is not None:
+            continue
+
+        suffix = desired_until.isoformat() if desired_until else "now"
+        operation_key = f"eduzz:{subscription.id}:{action}:{suffix}"
+        existing = session.scalar(select(CommercialSubscriptionOperation).where(
+            CommercialSubscriptionOperation.operation_key == operation_key,
+        ).limit(1))
+        if existing is not None:
+            if existing.status != "review" or existing.last_error_code != error_code:
+                existing.status = "review"
+                existing.last_error_code = error_code
+                existing.updated_at = now
+                changed = True
+            continue
+        session.add(CommercialSubscriptionOperation(
+            id=uuid.uuid4(),
+            subscription_id=subscription.id,
+            operation_key=operation_key,
+            action=action,
+            status="review",
+            desired_until=desired_until,
+            attempts=0,
+            next_attempt_at=now,
+            last_error_code=error_code,
+        ))
+        queued += 1
+    return queued, changed
+
 def queue_benefit_subscription_sync(session: Session, account_id: uuid.UUID,
                                     expires_at: datetime | None, *, starts_at: datetime | None = None,
                                     now: datetime | None = None) -> int:
@@ -127,6 +215,11 @@ def queue_benefit_subscription_sync(session: Session, account_id: uuid.UUID,
             desired_until=desired, attempts=0, next_attempt_at=now,
         ))
         queued += 1
+    eduzz_queued, eduzz_changed = _queue_eduzz_manual_operations(
+        session, account_id, active_benefit_until, should_pause, now,
+    )
+    queued += eduzz_queued
+    changed = changed or eduzz_changed
     if queued or changed:
         session.flush()
     return queued
