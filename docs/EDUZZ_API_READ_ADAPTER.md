@@ -11,6 +11,12 @@ Atualizado em 28/11/2026. Código candidato em workspaces isolados; integração
 - Nenhum endpoint Eduzz de suspensão é chamado pelo Conecta. A retomada continua como pendência humana; a chamada de reativação não foi habilitada.
 - O serviço webhook compartilhado tem uma ponte candidata em branch isolada. Ela filtra o produto 3161694, envia envelope minimizado por HMAC ao endpoint exato HML e retorna erro temporário para retry em falha. Eventos do produto Conecta não caem no fluxo legado de venda Student. A ponte depende de URL e segredo próprios e não está configurada no processo ativo.
 
+## Regra da pausa informada pela Eduzz
+
+Em conversa com o suporte técnico, foi informado que suspender uma assinatura preserva o intervalo restante até o próximo vencimento e que a suspensão precisa ser feita manualmente no MyEduzz. O candidato registra esse saldo pago somente depois que a API confirmar a suspensão e o vencimento preservado coincidir com o ledger local. Essa informação ainda precisa ser comprovada em uma assinatura de teste antes de habilitar cobrança/retomada no lançamento.
+
+Ainda aguardamos confirmação da Eduzz sobre limite máximo de duração da suspensão e sobre faturas já geradas antes da pausa. Até essa validação, divergências de datas/saldo ficam em revisão e nenhuma reativação ou cobrança é disparada automaticamente.
+
 ## Autenticação e limites
 
 O adaptador HML aceita um Bearer de leitura em `CONECTA_EDUZZ_ACCESS_TOKEN`, sem imprimir ou persistir o token. Não reutilizar variáveis do processo `webhookEduzz` nem token pessoal de teste. A documentação pública atualmente descreve autorização de usuário OAuth2 com troca de `code` por token; a autorização precisa ocorrer no Console Eduzz e conceder `myeduzz_subscriptions_read`. A resposta documentada não demonstra renovação automática disponível para este fluxo. Por isso, o Conecta não presume `client_credentials`, refresh token ou validade permanente. A credencial precisa ser provisionada e sua expiração/rotação operacional definida antes de habilitar uso contínuo.
