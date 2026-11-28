@@ -1470,7 +1470,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     "reason": data.get("reason"),
                     "checkout_match_status": (
                         data.get("checkout_reference_status")
-                        if data.get("checkout_reference_status") in {"unknown_reference", "contract_conflict", "attempt_not_open"}
+                        if data.get("checkout_reference_status") in {"unknown_reference", "contract_conflict"}
                         else "matched_api_verification_required" if by_reference else
                         "matched_by_contract_api_verification_required" if by_contract else
                         data.get("checkout_reference_status", "no_checkout_reference")
@@ -2040,24 +2040,35 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             contract_id = str(source.get("contract_id") or "")
             invoice_id = str(source.get("invoice_id") or "")
             paid_at_raw = source.get("paid_at")
-            if (source.get("event") != "myeduzz.invoice_paid"
-                    or source.get("checkout_reference_status") != "matched_api_verification_required"
-                    or not re.fullmatch(r"vc_[0-9a-f]{32}", reference)
-                    or not contract_id or not invoice_id or not isinstance(paid_at_raw, str)):
-                raise HTTPException(409, "É necessária uma fatura paga com tentativa, contrato e data de pagamento correspondentes")
-            try:
-                attempt_uuid = uuid.UUID(hex=reference[3:])
-            except ValueError:
-                raise HTTPException(409, "Referência da tentativa inválida") from None
-            attempt = db.scalar(select(CommercialCheckoutAttempt).where(
-                CommercialCheckoutAttempt.id == attempt_uuid,
-                CommercialCheckoutAttempt.provider == "eduzz",
-                CommercialCheckoutAttempt.provider_subscription_id == contract_id,
-                CommercialCheckoutAttempt.status == "review",
+            reference_status = str(source.get("checkout_reference_status") or "")
+            if (source.get("event") != "myeduzz.invoice_paid" or not contract_id or not invoice_id
+                    or not isinstance(paid_at_raw, str)):
+                raise HTTPException(409, "É necessária uma fatura paga com contrato e data de pagamento correspondentes")
+            attempt_uuid = None
+            attempt = None
+            if reference_status == "matched_api_verification_required" and re.fullmatch(r"vc_[0-9a-f]{32}", reference):
+                try:
+                    attempt_uuid = uuid.UUID(hex=reference[3:])
+                except ValueError:
+                    raise HTTPException(409, "Referência da tentativa inválida") from None
+                attempt = db.scalar(select(CommercialCheckoutAttempt).where(
+                    CommercialCheckoutAttempt.id == attempt_uuid,
+                    CommercialCheckoutAttempt.provider == "eduzz",
+                    CommercialCheckoutAttempt.provider_subscription_id == contract_id,
+                    CommercialCheckoutAttempt.status == "review",
+                ))
+            renewal_subscription = db.scalar(select(CommercialSubscription).where(
+                CommercialSubscription.provider == "eduzz",
+                CommercialSubscription.provider_subscription_id == contract_id,
             ))
-            if attempt is None:
-                raise HTTPException(409, "Tentativa Conecta não corresponde ao contrato recebido")
-            snapshot = {key: source.get(key) for key in ("event", "checkout_reference", "contract_id", "invoice_id", "paid_at")}
+            renewal_mode = attempt is None and renewal_subscription is not None and reference_status in {
+                "matched_by_contract_api_verification_required", "attempt_not_open",
+            }
+            if attempt is None and not renewal_mode:
+                raise HTTPException(409, "Tentativa inicial ou assinatura Eduzz existente não corresponde ao contrato recebido")
+            snapshot = {key: source.get(key) for key in (
+                "event", "checkout_reference", "checkout_reference_status", "contract_id", "invoice_id", "paid_at",
+            )}
 
         from app.services import eduzz_api
         if not eduzz_api.is_configured():
@@ -2094,6 +2105,136 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             raise HTTPException(409, "As datas de pagamento e próxima cobrança não comprovam um período futuro")
         verified_amount_cents = int(verified_invoice.amount * 100)
         verified_monthly_cents = int(verified_subscription.price_value * 100)
+
+        if renewal_mode:
+            now = datetime.now(timezone.utc)
+            if paid_at > now + timedelta(minutes=5) or paid_at < now - timedelta(days=90):
+                raise HTTPException(409, "A data de pagamento Eduzz está fora do período aceito para conciliação")
+            with session_factory() as db, db.begin():
+                actor, request_id = require_admin_actor(db, request, identity)
+                if request_id:
+                    record_dashboard_admin_request(db, (actor, request_id), permission)
+                if db.bind is not None and db.bind.dialect.name == "postgresql":
+                    db.execute(select(func.pg_advisory_xact_lock(func.hashtext(f"eduzz:subscription:{contract_id}"))))
+                event = db.scalar(select(ProviderEvent).where(
+                    ProviderEvent.provider == "eduzz", ProviderEvent.provider_event_id == data.event_id,
+                    ProviderEvent.processing_status == "received",
+                ).with_for_update())
+                subscription = db.scalar(select(CommercialSubscription).where(
+                    CommercialSubscription.provider == "eduzz",
+                    CommercialSubscription.provider_subscription_id == contract_id,
+                ).with_for_update())
+                if event is None or subscription is None:
+                    raise HTTPException(409, "Evento Eduzz ou assinatura já conciliado; atualize a fila")
+                current = dict(event.normalized_data or {})
+                if any(current.get(key) != value for key, value in snapshot.items()):
+                    raise HTTPException(409, "Os dados do evento mudaram durante a consulta")
+                if (subscription.status not in {"active", "past_due"}
+                        or subscription.professional_id is None
+                        or verified_amount_cents != subscription.monthly_price_cents
+                        or verified_monthly_cents != subscription.monthly_price_cents):
+                    raise HTTPException(409, "Assinatura, situação ou valor diverge do ledger local")
+                payment = db.scalar(select(CommercialPayment).where(
+                    CommercialPayment.provider == "eduzz",
+                    CommercialPayment.provider_order_id == invoice_id,
+                ).with_for_update())
+                if payment is not None:
+                    if (payment.subscription_id != subscription.id or payment.status != "paid"
+                            or payment.amount_cents != verified_amount_cents
+                            or payment.refunded_amount_cents != 0):
+                        raise HTTPException(409, "Fatura já registrada com assinatura, estado ou valor divergente")
+                    current.update({
+                        "reason": "duplicate_invoice_reconciled", "reverified_at": now.isoformat(),
+                        "resolution": {"outcome": "duplicate_paid_invoice", "dashboard_actor_id": actor,
+                                       "resolved_at": now.isoformat(), "payment_id": str(payment.id),
+                                       "subscription_id": str(subscription.id), "access_changed": False},
+                    })
+                    event.normalized_data = current
+                    event.processing_status = "processed"
+                    event.processed_at = now
+                    db.add(AuditEvent(
+                        action="eduzz.invoice_duplicate_reconciled", target_type="provider_event",
+                        target_id=data.event_id, details={"dashboard_actor_id": actor, "request_id": request_id,
+                            "reason": data.reason, "payment_id": str(payment.id), "access_changed": False},
+                    ))
+                    return {"event_id": data.event_id, "status": "processed", "duplicate": True,
+                            "payment_id": str(payment.id), "access_changed": False}
+
+                benefit_active = db.scalar(select(CommercialEntitlement.id).where(
+                    CommercialEntitlement.professional_id == subscription.professional_id,
+                    CommercialEntitlement.source == "student_link",
+                    CommercialEntitlement.status == "exemption_active",
+                    CommercialEntitlement.starts_at <= now,
+                    or_(CommercialEntitlement.expires_at.is_(None), CommercialEntitlement.expires_at > now),
+                ).limit(1)) is not None
+                held_credit = db.scalar(select(PaidCycleCredit.id).where(
+                    PaidCycleCredit.subscription_id == subscription.id,
+                    PaidCycleCredit.state.in_(("held", "consuming")),
+                    PaidCycleCredit.remaining_seconds > 0,
+                    PaidCycleCredit.release_at > now,
+                ).limit(1)) is not None
+                if subscription.benefit_pause_active or benefit_active or held_credit:
+                    raise HTTPException(409, "Há benefício ou saldo protegido ativo; não concilie uma cobrança recorrente sem revisão financeira")
+
+                period_start = paid_at
+                previous_period_end = subscription.current_period_ends_at or subscription.next_billing_at
+                if previous_period_end is not None:
+                    previous_period_end = previous_period_end.replace(tzinfo=timezone.utc) if previous_period_end.tzinfo is None else previous_period_end.astimezone(timezone.utc)
+                    period_start = max(period_start, previous_period_end)
+                if next_due_at <= period_start or next_due_at <= now:
+                    raise HTTPException(409, "A próxima cobrança não comprova um novo período futuro após a fatura paga")
+                payment = CommercialPayment(
+                    id=uuid.uuid4(), subscription_id=subscription.id, provider="eduzz",
+                    provider_order_id=invoice_id, amount_cents=verified_amount_cents,
+                    refunded_amount_cents=0, currency="BRL", status="paid", paid_at=paid_at,
+                    settled_at=paid_at, period_starts_at=period_start, period_ends_at=next_due_at,
+                )
+                db.add(payment)
+                subscription.status = "active"
+                subscription.provider_status = "upToDate"
+                subscription.current_period_starts_at = period_start
+                subscription.current_period_ends_at = next_due_at
+                subscription.next_billing_at = next_due_at
+                subscription.last_verified_at = now
+                entitlement = db.scalar(select(CommercialEntitlement).where(
+                    CommercialEntitlement.professional_id == subscription.professional_id,
+                    CommercialEntitlement.source == "subscription",
+                    CommercialEntitlement.source_reference == contract_id,
+                ).with_for_update())
+                if entitlement is None:
+                    entitlement = CommercialEntitlement(
+                        id=uuid.uuid4(), professional_id=subscription.professional_id,
+                        status="subscription_active", source="subscription", source_reference=contract_id,
+                        starts_at=period_start, expires_at=next_due_at, rule_version=subscription.policy_version,
+                    )
+                    db.add(entitlement)
+                else:
+                    entitlement.status = "subscription_active"
+                    entitlement.expires_at = next_due_at
+                    entitlement.rule_version = subscription.policy_version
+                current.update({
+                    "reason": "admin_reconciled_renewal", "reverified_at": now.isoformat(),
+                    "verified_invoice_status": verified_invoice.status,
+                    "verified_amount_cents": verified_amount_cents,
+                    "verified_subscription_status": verified_subscription.status,
+                    "verified_product_ids": list(verified_subscription.product_ids),
+                    "resolution": {"outcome": "paid_renewal_linked", "dashboard_actor_id": actor,
+                                   "resolved_at": now.isoformat(), "payment_id": str(payment.id),
+                                   "subscription_id": str(subscription.id), "access_changed": False},
+                })
+                event.normalized_data = current
+                event.processing_status = "processed"
+                event.processed_at = now
+                db.add(AuditEvent(
+                    action="eduzz.invoice_renewal_reconciled", target_type="provider_event",
+                    target_id=data.event_id, details={"dashboard_actor_id": actor, "request_id": request_id,
+                        "reason": data.reason, "subscription_id": str(subscription.id),
+                        "payment_id": str(payment.id), "amount_cents": verified_amount_cents,
+                        "access_changed": False},
+                ))
+                return {"event_id": data.event_id, "status": "processed", "renewal": True,
+                        "subscription_id": str(subscription.id), "payment_id": str(payment.id),
+                        "access_changed": False}
 
         with session_factory() as db, db.begin():
             actor, request_id = require_admin_actor(db, request, identity)

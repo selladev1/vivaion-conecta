@@ -156,3 +156,139 @@ def test_reconciliation_rejects_without_dashboard_signature_before_provider_call
     assert response.status_code == 403
     with Session(engine) as db:
         assert db.scalars(select(CommercialSubscription)).all() == []
+
+
+def seed_paid_renewal(engine, *, event_id="event-renewal-001", invoice_id="invoice-renewal-001"):
+    account_id, professional_id, subscription_id, attempt_id = [uuid.uuid4() for _ in range(4)]
+    contract_id = "contract-renewal-001"
+    now = datetime.now(timezone.utc)
+    previous_start = now - timedelta(days=31)
+    previous_end = now - timedelta(days=1)
+    paid_at = now - timedelta(minutes=5)
+    with Session(engine) as db, db.begin():
+        db.add(Account(id=account_id, email_normalized="renewal@example.test", status="active"))
+        db.add(ProfessionalProfile(
+            id=professional_id, account_id=account_id, profession_code="psi",
+            professional_status="pending", suspended=False,
+        ))
+        db.add(CommercialSubscriptionPolicy(
+            id=uuid.uuid4(), version=1, monthly_price_cents=990, grace_days=60,
+            pause_during_student_benefit=True, active=True, changed_by="test",
+        ))
+        db.add(CommercialCheckoutAttempt(
+            id=attempt_id, account_id=account_id, professional_id=professional_id,
+            provider="eduzz", provider_subscription_id=contract_id,
+            idempotency_key=str(uuid.uuid4()), status="active", amount_cents=990, policy_version=1,
+        ))
+        db.add(CommercialSubscription(
+            id=subscription_id, account_id=account_id, professional_id=professional_id,
+            provider="eduzz", provider_subscription_id=contract_id, status="active",
+            provider_status="upToDate", monthly_price_cents=990, policy_version=1,
+            current_period_starts_at=previous_start, current_period_ends_at=previous_end,
+            next_billing_at=previous_end, benefit_pause_active=False,
+        ))
+        db.add(CommercialPayment(
+            id=uuid.uuid4(), subscription_id=subscription_id, provider="eduzz",
+            provider_order_id="invoice-original-001", amount_cents=990, refunded_amount_cents=0,
+            currency="BRL", status="paid", paid_at=previous_start, settled_at=previous_start,
+            period_starts_at=previous_start, period_ends_at=previous_end,
+        ))
+        db.add(CommercialEntitlement(
+            id=uuid.uuid4(), professional_id=professional_id, status="subscription_active",
+            source="subscription", source_reference=contract_id, starts_at=previous_start,
+            expires_at=previous_end, rule_version=1,
+        ))
+        db.add(ProviderEvent(
+            id=uuid.uuid4(), provider="eduzz", provider_event_id=event_id,
+            payload_sha256="b" * 64, processing_status="received",
+            normalized_data={
+                "event": "myeduzz.invoice_paid", "invoice_id": invoice_id,
+                "contract_id": contract_id, "checkout_reference": f"vc_{attempt_id.hex}",
+                "checkout_reference_status": "attempt_not_open", "paid_at": paid_at.isoformat(),
+                "product_id": "3161694", "entitlement_applied": False,
+            },
+        ))
+    return account_id, professional_id, subscription_id, attempt_id, invoice_id, contract_id, event_id, paid_at
+
+
+def test_reconciliation_links_verified_paid_renewal_to_existing_subscription(reconciliation_api, monkeypatch):
+    from app.services import eduzz_api
+    engine, client = reconciliation_api
+    account_id, professional_id, subscription_id, _attempt_id, invoice_id, contract_id, event_id, paid_at = seed_paid_renewal(engine)
+    verify_sub, verify_invoice = verified_api(contract_id, invoice_id, paid_at)
+    monkeypatch.setattr(eduzz_api, "verify_subscription", verify_sub)
+    monkeypatch.setattr(eduzz_api, "verify_invoice", verify_invoice)
+
+    response = sign_request(client, event_id)
+    assert response.status_code == 200, response.text
+    assert response.json()["renewal"] is True
+    assert response.json()["access_changed"] is False
+    with Session(engine) as db:
+        subscription = db.get(CommercialSubscription, subscription_id)
+        payment = db.scalar(select(CommercialPayment).where(
+            CommercialPayment.provider == "eduzz", CommercialPayment.provider_order_id == invoice_id,
+        ))
+        entitlement = db.scalar(select(CommercialEntitlement).where(
+            CommercialEntitlement.professional_id == professional_id,
+            CommercialEntitlement.source == "subscription",
+        ))
+        event = db.scalar(select(ProviderEvent).where(ProviderEvent.provider_event_id == event_id))
+        assert subscription.account_id == account_id and subscription.status == "active"
+        assert payment is not None and payment.status == "paid" and payment.amount_cents == 990
+        assert payment.period_starts_at == subscription.current_period_starts_at
+        assert payment.period_ends_at == subscription.next_billing_at
+        assert entitlement.expires_at == subscription.next_billing_at
+        assert event.processing_status == "processed"
+        assert db.scalar(select(AuditEvent).where(AuditEvent.action == "eduzz.invoice_renewal_reconciled")) is not None
+
+
+def test_paid_renewal_during_student_benefit_stays_in_review(reconciliation_api, monkeypatch):
+    from app.services import eduzz_api
+    engine, client = reconciliation_api
+    _account_id, professional_id, subscription_id, _attempt_id, invoice_id, contract_id, event_id, paid_at = seed_paid_renewal(engine)
+    now = datetime.now(timezone.utc)
+    with Session(engine) as db, db.begin():
+        db.add(CommercialEntitlement(
+            id=uuid.uuid4(), professional_id=professional_id, status="exemption_active",
+            source="student_link", source_reference="student-benefit-test",
+            starts_at=now - timedelta(days=1), expires_at=now + timedelta(days=30), rule_version=1,
+        ))
+    verify_sub, verify_invoice = verified_api(contract_id, invoice_id, paid_at)
+    monkeypatch.setattr(eduzz_api, "verify_subscription", verify_sub)
+    monkeypatch.setattr(eduzz_api, "verify_invoice", verify_invoice)
+
+    response = sign_request(client, event_id)
+    assert response.status_code == 409
+    with Session(engine) as db:
+        assert db.get(CommercialSubscription, subscription_id).status == "active"
+        assert db.scalar(select(CommercialPayment).where(
+            CommercialPayment.provider_order_id == invoice_id,
+        )) is None
+        assert db.scalar(select(ProviderEvent).where(ProviderEvent.provider_event_id == event_id)).processing_status == "received"
+
+
+def test_duplicate_paid_renewal_is_audited_without_duplicate_payment(reconciliation_api, monkeypatch):
+    from app.services import eduzz_api
+    engine, client = reconciliation_api
+    _account_id, _professional_id, subscription_id, _attempt_id, invoice_id, contract_id, event_id, paid_at = seed_paid_renewal(engine)
+    now = datetime.now(timezone.utc)
+    with Session(engine) as db, db.begin():
+        db.add(CommercialPayment(
+            id=uuid.uuid4(), subscription_id=subscription_id, provider="eduzz",
+            provider_order_id=invoice_id, amount_cents=990, refunded_amount_cents=0,
+            currency="BRL", status="paid", paid_at=paid_at, settled_at=paid_at,
+            period_starts_at=now - timedelta(days=1), period_ends_at=now + timedelta(days=25),
+        ))
+    verify_sub, verify_invoice = verified_api(contract_id, invoice_id, paid_at)
+    monkeypatch.setattr(eduzz_api, "verify_subscription", verify_sub)
+    monkeypatch.setattr(eduzz_api, "verify_invoice", verify_invoice)
+
+    response = sign_request(client, event_id)
+    assert response.status_code == 200, response.text
+    assert response.json()["duplicate"] is True
+    with Session(engine) as db:
+        assert len(db.scalars(select(CommercialPayment).where(
+            CommercialPayment.provider == "eduzz", CommercialPayment.provider_order_id == invoice_id,
+        )).all()) == 1
+        assert db.scalar(select(ProviderEvent).where(ProviderEvent.provider_event_id == event_id)).processing_status == "processed"
+        assert db.scalar(select(AuditEvent).where(AuditEvent.action == "eduzz.invoice_duplicate_reconciled")) is not None
