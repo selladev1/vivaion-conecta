@@ -266,3 +266,16 @@ O titular confirmou o retorno do técnico Eduzz: suspender o contrato preserva o
 O receptor HML passou a extrair `data.utm.content` do webhook de fatura paga somente quando o conteúdo corresponde ao formato interno `vc_<UUID hex>`. Uma referência que corresponda a uma tentativa Eduzz associa o contrato como candidato e põe a tentativa em revisão; não cria `CommercialSubscription`, `CommercialPayment`, assinatura ativa ou entitlement. O painel revela apenas estado da associação e e-mail mascarado.
 
 Pendências para completar o fluxo: (1) alterar o relay compartilhado em branch revisada para preservar apenas essa referência opaca e encaminhá-la com a assinatura HMAC Conecta; (2) criar o handoff de checkout Conecta que gera a tentativa e acrescenta a referência como `utm_content`; (3) consultar contrato e invoice pela API com `myeduzz_subscriptions_read`, confirmar produto/oferta/preço e só então reconciliar o ledger; (4) validar eventos reais em HML sem cobrar além de uma compra de teste autorizada. Até esses passos passarem, o checkout fica indisponível e qualquer evento requer revisão.
+
+## Verificação HML e catálogo Eduzz — 28/11/2026
+
+A verificação atual substitui afirmações anteriores deste histórico que diziam que o checkout ainda não podia ser consultado:
+
+- A release HML ativa tem `source_commit=699f314092fcdee08439120061cdec7f1e357d12`; `/api/v1/healthz` responde `ok` e `/api/v1/readyz` confirma `schema_current=true`.
+- Uma consulta GET usando em memória a credencial já existente no serviço `webhookEduzz` confirmou o produto `3161694` ativo, do tipo assinatura, por R$ 9,90 em BRL. A resposta trouxe uma única oferta: `2406162` (“Oferta Base”), também por R$ 9,90. O valor da credencial não foi exibido nem copiado para o Conecta.
+- A API da Eduzz associa essa oferta ao checkout canônico `https://chk.eduzz.com/u2px72ll`. O link fornecido pelo titular (`https://chk.eduzz.com/6W4GK7Z30Z`) também abre a página do mesmo produto `3161694`, mas não é o URL retornado pela oferta na API. O arquivo HML foi alinhado ao URL canônico da oferta.
+- A flag `CONECTA_EDUZZ_CHECKOUT_HOMOLOGATED` continua falsa; portanto, o checkout permanece indisponível no Conecta. Nenhuma compra ou cobrança foi iniciada.
+- O segredo do webhook HML está configurado, mas as credenciais OAuth dedicadas para consulta e escrita ainda não estão configuradas. A confirmação do produto/oferta acima usou apenas uma consulta pontual de leitura; ela não habilita o fluxo autenticado contínuo no serviço.
+- Timers HML de fila de e-mail, sincronização e lembretes estão ativos; API, web, BFF, relay Eduzz e sidecar Student reportaram `active`.
+
+**Próximo gate:** provisionar um aplicativo OAuth exclusivo do Conecta com leitura de produtos e assinaturas; validar a oferta pela tela administrativa; realizar uma compra controlada e autorizada para provar webhook, conciliação e acesso. A reativação requer credencial de escrita separada e teste controlado da data da próxima cobrança. Não habilitar checkout por apenas validar o catálogo.
