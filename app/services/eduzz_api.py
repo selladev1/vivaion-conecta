@@ -6,25 +6,20 @@ This module never logs or returns buyer PII.
 """
 from __future__ import annotations
 
-import asyncio
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 import os
-import time
 import re
+import time
 from typing import Any
 from urllib.parse import quote
 
 import httpx
 
 API_BASE = "https://api.eduzz.com/myeduzz/v1"
-TOKEN_URL = "https://accounts-api.eduzz.com/oauth/token"
 CONECTA_PRODUCT_ID = "3161694"
 REACTIVATION_VERIFICATION_ATTEMPTS = 12
 REACTIVATION_VERIFICATION_INTERVAL_SECONDS = 1.5
-_oauth_token_cache: str | None = None
-_oauth_token_expires_at: float | None = None
-_oauth_token_lock = asyncio.Lock()
 _SUBSCRIPTION_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,96}$")
 _ALLOWED_SUBSCRIPTION_STATUSES = frozenset({
     "upToDate", "awaitingPayment", "late", "canceled", "defaulter",
@@ -75,15 +70,18 @@ class VerifiedInvoice:
     amount: Decimal | None
 
 
-def _oauth_client_credentials() -> tuple[str, str] | None:
-    client_id = os.getenv("CONECTA_EDUZZ_OAUTH_CLIENT_ID", "").strip()
-    client_secret = os.getenv("CONECTA_EDUZZ_OAUTH_CLIENT_SECRET", "").strip()
-    return (client_id, client_secret) if client_id and client_secret else None
-
-
 def is_configured() -> bool:
-    return bool(os.getenv("CONECTA_EDUZZ_ACCESS_TOKEN", "").strip()) or _oauth_client_credentials() is not None
-
+    """A current token must be explicitly provisioned after an owner OAuth grant."""
+    token = os.getenv("CONECTA_EDUZZ_ACCESS_TOKEN", "").strip()
+    if not token or len(token) > 8192 or any(ch.isspace() for ch in token):
+        return False
+    expiry = os.getenv("CONECTA_EDUZZ_TOKEN_EXPIRES_AT", "").strip()
+    if not expiry:
+        return True
+    try:
+        return time.time() < int(expiry)
+    except ValueError:
+        return False
 
 def reactivation_enabled() -> bool:
     enabled = os.getenv("CONECTA_EDUZZ_REACTIVATION_ENABLED", "").strip().lower() in {"1", "true", "yes"}
@@ -104,75 +102,25 @@ def _identifier(value: str, label: str) -> str:
     return normalized
 
 
-async def _token(*, force_refresh: bool = False, rejected_token: str | None = None) -> str:
-    """Get a read token; cache the dedicated app token in this single API process.
+async def _token() -> str:
+    """Return the explicitly provisioned, read-only OAuth access token.
 
-    Eduzz allows one active token per application. Do not share the HML app with
-    production or another process, and never request a token for every API call.
+    Eduzz documents an owner authorization-code flow, not client_credentials.
+    Token exchange is performed once by the root-only provisioning utility.
     """
-    global _oauth_token_cache, _oauth_token_expires_at
-    static_token = os.getenv("CONECTA_EDUZZ_ACCESS_TOKEN", "").strip()
-    if static_token:
-        return static_token
-    credentials = _oauth_client_credentials()
-    if credentials is None:
+    token = os.getenv("CONECTA_EDUZZ_ACCESS_TOKEN", "").strip()
+    if not token:
         raise EduzzApiError("Credencial de leitura Eduzz do Conecta não configurada")
-
-    now = time.monotonic()
-    if rejected_token and _oauth_token_cache != rejected_token and _oauth_token_cache:
-        return _oauth_token_cache
-    if not force_refresh and _oauth_token_cache and (
-        _oauth_token_expires_at is None or now < _oauth_token_expires_at
-    ):
-        return _oauth_token_cache
-
-    async with _oauth_token_lock:
-        now = time.monotonic()
-        if rejected_token and _oauth_token_cache != rejected_token and _oauth_token_cache:
-            return _oauth_token_cache
-        if not force_refresh and _oauth_token_cache and (
-            _oauth_token_expires_at is None or now < _oauth_token_expires_at
-        ):
-            return _oauth_token_cache
-        client_id, client_secret = credentials
+    if len(token) > 8192 or any(ch.isspace() for ch in token):
+        raise EduzzApiError("Credencial de leitura Eduzz inválida")
+    expiry = os.getenv("CONECTA_EDUZZ_TOKEN_EXPIRES_AT", "").strip()
+    if expiry:
         try:
-            async with httpx.AsyncClient(
-                timeout=httpx.Timeout(5.0, connect=1.0),
-                trust_env=False,
-                follow_redirects=False,
-            ) as client:
-                response = await client.post(
-                    TOKEN_URL,
-                    headers={"Accept": "application/json"},
-                    json={"grant_type": "client_credentials", "client_id": client_id, "client_secret": client_secret},
-                )
-            if response.status_code in {401, 403}:
-                raise EduzzApiError("Aplicativo Eduzz sem autorização para emitir token")
-            if response.status_code < 200 or response.status_code >= 300:
-                raise EduzzApiError(f"Autenticação Eduzz falhou (HTTP {response.status_code})")
-            payload = response.json()
-        except EduzzApiError:
-            raise
-        except httpx.TimeoutException:
-            raise EduzzApiError("Tempo esgotado ao autenticar na Eduzz") from None
-        except (httpx.HTTPError, ValueError):
-            raise EduzzApiError("Não foi possível autenticar na Eduzz") from None
-
-        token = payload.get("access_token") if isinstance(payload, dict) else None
-        token_type = payload.get("token_type") if isinstance(payload, dict) else None
-        if (not isinstance(token, str) or not token.strip() or len(token) > 8192
-                or (token_type is not None and str(token_type).lower() != "bearer")):
-            raise EduzzApiError("A Eduzz retornou uma credencial inválida")
-        try:
-            ttl = max(0, int(payload.get("expires_in", 0)))
-        except (TypeError, ValueError, OverflowError):
-            ttl = 0
-        _oauth_token_cache = token.strip()
-        # The docs show expires_in=0/null for non-expiring tokens. Cache them
-        # until rejected; a 401 causes exactly one coordinated refresh and retry.
-        _oauth_token_expires_at = time.monotonic() + max(1, ttl - min(60, max(5, ttl * 0.1))) if ttl else None
-        return _oauth_token_cache
-
+            if time.time() >= int(expiry):
+                raise EduzzApiError("Credencial de leitura Eduzz expirada; requer nova autorização")
+        except ValueError:
+            raise EduzzApiError("Validade configurada para a credencial Eduzz é inválida") from None
+    return token
 
 async def _get_json(path: str) -> Any:
     url = f"{API_BASE}/{path.lstrip('/')}"
@@ -187,12 +135,6 @@ async def _get_json(path: str) -> Any:
                 url,
                 headers={"Accept": "application/json", "Authorization": f"Bearer {token}"},
             )
-            if response.status_code == 401 and _oauth_client_credentials() is not None:
-                token = await _token(force_refresh=True, rejected_token=token)
-                response = await client.get(
-                    url,
-                    headers={"Accept": "application/json", "Authorization": f"Bearer {token}"},
-                )
         if response.status_code in {401, 403}:
             raise EduzzApiError("Token Eduzz sem autenticação ou escopo de leitura necessário")
         if response.status_code == 404:
@@ -314,7 +256,6 @@ async def reactivate_subscription(subscription_id: str, *, expected_monthly_pric
     Any ambiguous write result raises a distinct exception so a worker will not
     submit the potentially charge-triggering request twice.
     """
-    import asyncio
 
     sub_id = _identifier(subscription_id, "da assinatura")
     if not reactivation_enabled():

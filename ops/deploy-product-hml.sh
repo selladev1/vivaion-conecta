@@ -116,10 +116,14 @@ install -o root -g root -m 0644 "$TARGET/ops/conecta-product-hml-benefit-reminde
 install -o root -g root -m 0644 "$TARGET/ops/conecta-product-hml-benefit-reminders.timer" /etc/systemd/system/conecta-product-hml-benefit-reminders.timer
 install -o root -g root -m 0644 "$TARGET/ops/conecta-product-hml-subscription-sync.service" /etc/systemd/system/conecta-product-hml-subscription-sync.service
 install -o root -g root -m 0644 "$TARGET/ops/conecta-product-hml-subscription-sync.timer" /etc/systemd/system/conecta-product-hml-subscription-sync.timer
+install -o root -g root -m 0644 "$TARGET/ops/vivaion-conecta-product-hml-eduzz-egress.service" /etc/systemd/system/vivaion-conecta-product-hml-eduzz-egress.service
+install -o root -g root -m 0644 "$TARGET/ops/vivaion-conecta-product-hml-eduzz-egress.timer" /etc/systemd/system/vivaion-conecta-product-hml-eduzz-egress.timer
 systemctl daemon-reload
 ln -s "$TARGET" "$REPO/current.next"
 mv -Tf "$REPO/current.next" "$CURRENT"
 SWITCHED=1
+systemctl enable --now vivaion-conecta-product-hml-eduzz-egress.timer
+systemctl start vivaion-conecta-product-hml-eduzz-egress.service
 systemctl restart vivaion-conecta-product-hml-api.service vivaion-conecta-product-hml-web.service
 systemctl enable --now conecta-product-hml-email-outbox.timer conecta-product-hml-benefit-reminders.timer conecta-product-hml-subscription-sync.timer
 for attempt in $(seq 1 30); do
@@ -138,6 +142,7 @@ fi
 systemctl start conecta-product-hml-email-outbox.service
 systemctl is-active --quiet vivaion-conecta-product-hml-api.service
 systemctl is-active --quiet vivaion-conecta-product-hml-web.service
+systemctl is-active --quiet vivaion-conecta-product-hml-eduzz-egress.timer
 printf 'HML release %s active; migration and health checks passed.\n' "$SHORT_SHA"
 trap - EXIT
 if [[ "$LINKED_DEPS" -eq 1 ]]; then sudo -u vscdev rm -f "$SOURCE_DIR/web/node_modules"; fi

@@ -94,94 +94,31 @@ def test_invoice_verification_checks_invoice_subscription_and_product(monkeypatc
         asyncio.run(eduzz_api.verify_invoice("sub-123", "inv-1"))
 
 
-class _FakeEduzzResponse:
-    def __init__(self, status_code, body):
-        self.status_code = status_code
-        self._body = body
 
-    def json(self):
-        return self._body
-
-
-def test_oauth_client_credentials_are_cached_for_api_reads(monkeypatch):
-    calls = {"tokens": 0, "reads": 0}
+def test_read_api_requires_explicitly_provisioned_owner_token(monkeypatch):
     monkeypatch.delenv("CONECTA_EDUZZ_ACCESS_TOKEN", raising=False)
-    monkeypatch.setenv("CONECTA_EDUZZ_OAUTH_CLIENT_ID", "hml-client-id")
-    monkeypatch.setenv("CONECTA_EDUZZ_OAUTH_CLIENT_SECRET", "hml-client-secret")
-    monkeypatch.setattr(eduzz_api, "_oauth_token_cache", None)
-    monkeypatch.setattr(eduzz_api, "_oauth_token_expires_at", None)
-    monkeypatch.setattr(eduzz_api, "_oauth_token_lock", asyncio.Lock())
-
-    class FakeAsyncClient:
-        def __init__(self, **_kwargs): pass
-        async def __aenter__(self): return self
-        async def __aexit__(self, *_args): return False
-        async def post(self, url, *, headers, json):
-            assert url == eduzz_api.TOKEN_URL
-            assert headers["Accept"] == "application/json"
-            assert json == {
-                "grant_type": "client_credentials",
-                "client_id": "hml-client-id",
-                "client_secret": "hml-client-secret",
-            }
-            calls["tokens"] += 1
-            return _FakeEduzzResponse(200, {"access_token": "oauth-read-token", "token_type": "bearer", "expires_in": 0})
-        async def get(self, url, *, headers):
-            assert url.endswith("/subscriptions/sub-123")
-            assert headers["Authorization"] == "Bearer oauth-read-token"
-            calls["reads"] += 1
-            return _FakeEduzzResponse(200, {"id": "sub-123"})
-
-    monkeypatch.setattr(eduzz_api.httpx, "AsyncClient", FakeAsyncClient)
-    assert eduzz_api.is_configured()
-    assert asyncio.run(eduzz_api._get_json("subscriptions/sub-123")) == {"id": "sub-123"}
-    assert asyncio.run(eduzz_api._get_json("subscriptions/sub-123")) == {"id": "sub-123"}
-    assert calls == {"tokens": 1, "reads": 2}
-
-
-def test_oauth_client_credentials_refresh_once_after_unauthorized_read(monkeypatch):
-    calls = {"tokens": 0, "reads": 0}
-    monkeypatch.delenv("CONECTA_EDUZZ_ACCESS_TOKEN", raising=False)
-    monkeypatch.setenv("CONECTA_EDUZZ_OAUTH_CLIENT_ID", "hml-client-id")
-    monkeypatch.setenv("CONECTA_EDUZZ_OAUTH_CLIENT_SECRET", "hml-client-secret")
-    monkeypatch.setattr(eduzz_api, "_oauth_token_cache", None)
-    monkeypatch.setattr(eduzz_api, "_oauth_token_expires_at", None)
-    monkeypatch.setattr(eduzz_api, "_oauth_token_lock", asyncio.Lock())
-
-    class FakeAsyncClient:
-        def __init__(self, **_kwargs): pass
-        async def __aenter__(self): return self
-        async def __aexit__(self, *_args): return False
-        async def post(self, _url, **_kwargs):
-            calls["tokens"] += 1
-            return _FakeEduzzResponse(200, {"access_token": f"oauth-token-{calls['tokens']}", "expires_in": 0})
-        async def get(self, _url, *, headers):
-            calls["reads"] += 1
-            if headers["Authorization"] == "Bearer oauth-token-1":
-                return _FakeEduzzResponse(401, {})
-            return _FakeEduzzResponse(200, {"id": "sub-123"})
-
-    monkeypatch.setattr(eduzz_api.httpx, "AsyncClient", FakeAsyncClient)
-    assert asyncio.run(eduzz_api._get_json("subscriptions/sub-123")) == {"id": "sub-123"}
-    assert calls == {"tokens": 2, "reads": 2}
-
-
-def test_oauth_authentication_errors_never_include_client_secret(monkeypatch):
-    secret = "synthetic-never-echo-this-secret"
-    monkeypatch.delenv("CONECTA_EDUZZ_ACCESS_TOKEN", raising=False)
-    monkeypatch.setenv("CONECTA_EDUZZ_OAUTH_CLIENT_ID", "hml-client-id")
-    monkeypatch.setenv("CONECTA_EDUZZ_OAUTH_CLIENT_SECRET", secret)
-    monkeypatch.setattr(eduzz_api, "_oauth_token_cache", None)
-    monkeypatch.setattr(eduzz_api, "_oauth_token_expires_at", None)
-    monkeypatch.setattr(eduzz_api, "_oauth_token_lock", asyncio.Lock())
-
-    class FakeAsyncClient:
-        def __init__(self, **_kwargs): pass
-        async def __aenter__(self): return self
-        async def __aexit__(self, *_args): return False
-        async def post(self, *_args, **_kwargs): return _FakeEduzzResponse(403, {"detail": secret})
-
-    monkeypatch.setattr(eduzz_api.httpx, "AsyncClient", FakeAsyncClient)
-    with pytest.raises(eduzz_api.EduzzApiError) as error:
+    monkeypatch.setenv("CONECTA_EDUZZ_OAUTH_CLIENT_ID", "unused-client-id")
+    monkeypatch.setenv("CONECTA_EDUZZ_OAUTH_CLIENT_SECRET", "unused-client-secret")
+    assert not eduzz_api.is_configured()
+    with pytest.raises(eduzz_api.EduzzApiError, match="não configurada"):
         asyncio.run(eduzz_api._token())
-    assert secret not in str(error.value)
+
+
+def test_read_api_uses_only_explicitly_provisioned_token(monkeypatch):
+    monkeypatch.setenv("CONECTA_EDUZZ_ACCESS_TOKEN", "authorized-read-token")
+    assert eduzz_api.is_configured()
+    assert asyncio.run(eduzz_api._token()) == "authorized-read-token"
+
+
+def test_read_api_rejects_malformed_explicit_token(monkeypatch):
+    monkeypatch.setenv("CONECTA_EDUZZ_ACCESS_TOKEN", "token with whitespace")
+    with pytest.raises(eduzz_api.EduzzApiError, match="inválida"):
+        asyncio.run(eduzz_api._token())
+
+
+def test_read_api_refuses_expired_provisioned_token(monkeypatch):
+    monkeypatch.setenv("CONECTA_EDUZZ_ACCESS_TOKEN", "expired-read-token")
+    monkeypatch.setenv("CONECTA_EDUZZ_TOKEN_EXPIRES_AT", "1")
+    assert not eduzz_api.is_configured()
+    with pytest.raises(eduzz_api.EduzzApiError, match="expirada"):
+        asyncio.run(eduzz_api._token())

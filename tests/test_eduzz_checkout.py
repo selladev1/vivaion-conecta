@@ -53,7 +53,7 @@ def test_eduzz_checkout_stays_disabled_until_offer_is_homologated(monkeypatch, e
     assert response.json()["reason"] == "eduzz_offer_homologation_required"
 
 
-def test_eduzz_checkout_readiness_accepts_dedicated_oauth_credentials(monkeypatch, eduzz_user):
+def test_eduzz_checkout_readiness_rejects_unexchanged_oauth_credentials(monkeypatch, eduzz_user):
     _engine, client, _csrf = eduzz_user
     configure_eduzz(monkeypatch)
     monkeypatch.delenv("CONECTA_EDUZZ_ACCESS_TOKEN", raising=False)
@@ -61,8 +61,8 @@ def test_eduzz_checkout_readiness_accepts_dedicated_oauth_credentials(monkeypatc
     monkeypatch.setenv("CONECTA_EDUZZ_OAUTH_CLIENT_SECRET", "synthetic-hml-client-secret")
     response = client.get("/api/v1/account/subscription/checkout-config")
     assert response.status_code == 200
-    assert response.json()["enabled"] is True
-    assert response.json()["reason"] is None
+    assert response.json()["enabled"] is False
+    assert response.json()["reason"] == "eduzz_api_read_not_configured"
 
 
 def test_eduzz_checkout_attempt_is_idempotent_and_does_not_grant_access(monkeypatch, eduzz_user):

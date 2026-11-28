@@ -1,0 +1,11 @@
+[Unit]
+Description=Refresh Conecta HML Eduzz API egress addresses
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=15min
+Persistent=true
+Unit=vivaion-conecta-product-hml-eduzz-egress.service
+
+[Install]
+WantedBy=timers.target
