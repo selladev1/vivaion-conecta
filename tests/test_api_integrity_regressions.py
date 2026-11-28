@@ -446,3 +446,27 @@ def test_admin_review_queue_filters_pending_versions_without_sending_private_ide
     assert client.get(bad_path, headers=admin_headers(
         "GET", bad_path, permission="conecta:reviews:read",
     )).status_code == 422
+
+
+def test_admin_profession_filters_follow_database_catalog_including_inactive_categories(api):
+    engine, client, _ = api
+    with Session(engine) as db, db.begin():
+        db.add(ProfessionalRequirement(
+            profession_code="sanitarista", version=1, label="Sanitarista · Saúde Coletiva",
+            classification="regulated_profession", requirements={}, source_urls=[],
+            active=False, created_by="synthetic-retired-catalog-entry",
+        ))
+
+    for base in ("/api/v1/admin/reviews", "/api/v1/admin/professionals"):
+        path = base + "?profession=sanitarista"
+        response = client.get(path, headers=admin_headers("GET", path))
+        assert response.status_code == 200, response.text
+        assert response.json()["total"] == 0
+
+        unknown = base + "?profession=valid_but_unconfigured"
+        rejected = client.get(unknown, headers=admin_headers("GET", unknown))
+        assert rejected.status_code == 422
+
+        malformed = base + "?profession=not-a-code"
+        rejected = client.get(malformed, headers=admin_headers("GET", malformed))
+        assert rejected.status_code == 422

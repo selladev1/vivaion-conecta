@@ -910,6 +910,24 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             raise HTTPException(409, "Comando administrativo repetido") from None
         return actor_id
 
+    def validate_profession_filter(db: Session, profession: str | None) -> None:
+        if profession is None:
+            return
+        # The administrative catalog is database-driven. Accept current and historical
+        # codes so existing profiles remain filterable after a category is retired.
+        if not re.fullmatch(r"[a-z][a-z0-9_]{1,31}", profession):
+            raise HTTPException(422, "Profissão de filtro inválida")
+        known = db.scalar(select(ProfessionalRequirement.id).where(
+            ProfessionalRequirement.profession_code == profession
+        ).limit(1))
+        # Retain filters for legacy profile categories that predate the catalog.
+        if known is None:
+            known = db.scalar(select(ProfessionalProfile.id).where(
+                ProfessionalProfile.profession_code == profession
+            ).limit(1))
+        if known is None:
+            raise HTTPException(422, "Profissão de filtro inválida")
+
     def require_admin_actor(db: Session, request: Request, identity: tuple[str, str] | None) -> tuple[str, str | None]:
         if identity is not None:
             return identity[0], identity[1]
@@ -5690,10 +5708,9 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
         identity = verify_dashboard_admin_request(request, "conecta:reviews:read")
         if page < 1 or page > 10000 or page_size < 1 or page_size > 100:
             raise HTTPException(422, "Página ou tamanho inválido")
-        if profession is not None and profession not in PROFESSIONS:
-            raise HTTPException(422, "Profissão de filtro inválida")
         raw_session = request.cookies.get("conecta_session", "")
         with session_factory() as db:
+            validate_profession_filter(db, profession)
             if identity is None:
                 result = get_session(db, raw_session) if raw_session else None
                 if result is None:
@@ -5761,13 +5778,12 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
         identity = verify_dashboard_admin_request(request, "conecta:reviews:read")
         if page < 1 or page > 10000 or page_size < 1 or page_size > 100:
             raise HTTPException(422, "Página ou tamanho inválido")
-        if profession is not None and profession not in PROFESSIONS:
-            raise HTTPException(422, "Profissão de filtro inválida")
         if status is not None and status not in {"approved", "suspended"}:
             raise HTTPException(422, "Situação profissional inválida")
         if publication is not None and publication not in {"visible", "hidden"}:
             raise HTTPException(422, "Visibilidade inválida")
         with session_factory() as db:
+            validate_profession_filter(db, profession)
             require_admin_actor(db, request, identity)
             eligible = ProfessionalProfile.professional_status.in_(["approved", "suspended"])
             commercially_eligible = select(CommercialEntitlement.id).where(
