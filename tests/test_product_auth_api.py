@@ -12,8 +12,8 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from app.db.models import (
-    Account, AccountCredential, AccountSession, Base, BenefitRule, CommercialEntitlement, EmailOutbox, EmailVerificationToken,
-    ExternalIdentity, PasswordSetupToken, ProfessionalProfile, ProfileVersion,
+    Account, AccountContact, AccountCredential, AccountSession, Base, BenefitRule, CommercialEntitlement, EmailOutbox, EmailVerificationToken,
+    ExternalIdentity, PasswordSetupToken, ProfessionalProfile, ProfileVersion, ServiceReview, ServiceReviewInvitation,
     ProviderEvent, StudentAffiliation, StudentCourseCompletion, StudentProductBenefit, StudentBenefitLedgerEntry, ProfessionalDocument,
     StaffMembership, AuditEvent, GamificationConfig, GamificationPointEntry, ProfessionalRequirement,
 )
@@ -80,6 +80,68 @@ def setup_api():
     with TestClient(app, base_url=ORIGIN) as client:
         yield engine, mailer, client
     engine.dispose()
+
+
+def test_customer_service_review_creates_quick_account_after_double_confirmation(setup_api, monkeypatch):
+    engine, mailer, client = setup_api
+    monkeypatch.setenv("VIVAION_WEBHOOK_SECRET", "unit-test-student-webhook-secret-32-bytes")
+    owner_id, profile_id, version_id, invitation_id = [uuid.uuid4() for _ in range(4)]
+    now = datetime.now(timezone.utc)
+    raw_token = "synthetic-service-review-token-32-bytes"
+    with Session(engine) as db, db.begin():
+        db.add(Account(id=owner_id, email_normalized="synthetic-professional@example.test", status="active"))
+        profile = ProfessionalProfile(
+            id=profile_id, account_id=owner_id, profession_code="fono",
+            professional_status="approved", suspended=False,
+        )
+        db.add(profile)
+        db.flush()
+        db.add(ProfileVersion(
+            id=version_id, professional_id=profile_id, version_number=1,
+            content={"display_name": "Profissional Teste"}, status="approved",
+        ))
+        profile.approved_version_id = version_id
+        db.add(ServiceReviewInvitation(
+            id=invitation_id, professional_id=profile_id, issuer_account_id=owner_id,
+            token_hash=hashlib.sha256(raw_token.encode()).hexdigest(),
+            service_completed_at=now, status="active", expires_at=now + timedelta(days=1),
+        ))
+
+    payload = {
+        "token": raw_token, "stars": 5, "full_name": "Cliente Teste",
+        "email": "cliente-review@example.test", "phone": "41999998888",
+        "cpf": "52998224725", "password": "senha-de-teste-123",
+        "privacy_consent": True,
+    }
+    missing_confirmation = client.post("/api/v1/public/service-reviews", json=payload, headers=WRITE_HEADERS)
+    assert missing_confirmation.status_code == 422
+    with Session(engine) as db:
+        assert db.scalar(select(Account).where(Account.email_normalized == payload["email"])) is None
+
+    submitted = client.post("/api/v1/public/service-reviews", json={
+        **payload, "confirm_service_received": True,
+    }, headers=WRITE_HEADERS)
+    assert submitted.status_code == 202, submitted.text
+    assert submitted.json()["status"] == "email_verification_required"
+    assert mailer.sent and mailer.sent[0][0] == payload["email"]
+    with Session(engine) as db:
+        account = db.scalar(select(Account).where(Account.email_normalized == payload["email"]))
+        contact = db.get(AccountContact, account.id)
+        review = db.scalar(select(ServiceReview).where(ServiceReview.reviewer_account_id == account.id))
+        invitation = db.get(ServiceReviewInvitation, invitation_id)
+        assert account.status == "pending_verification" and account.cpf_fingerprint != payload["cpf"]
+        assert (contact.full_name, contact.phone_e164) == ("Cliente Teste", "+5541999998888")
+        assert review.status == "pending_email" and review.service_recipient_confirmed is True
+        assert invitation.status == "claimed" and invitation.claimed_account_id == account.id
+
+    verified = client.post("/api/v1/auth/verify-email", json={"token": mailer.sent[0][1]}, headers=WRITE_HEADERS)
+    assert verified.status_code == 200
+    with Session(engine) as db:
+        review = db.scalar(select(ServiceReview).where(ServiceReview.reviewer_account_id == account.id))
+        invitation = db.get(ServiceReviewInvitation, invitation_id)
+        assert review.status == "pending_review" and review.email_verified_at is not None
+        assert review.service_recipient_confirmed is True
+        assert invitation.status == "used" and invitation.used_at is not None
 
 
 def test_registration_requires_email_confirmation_then_uses_secure_opaque_session(setup_api):
