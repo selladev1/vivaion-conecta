@@ -1,37 +1,35 @@
-# Adaptador de leitura da API Eduzz
+# Integração Eduzz do Vivaion Conecta
 
-Atualizado em 27/11/2026. Preparação isolada; sem credencial e sem consultas reais nesta etapa.
+Atualizado em 28/11/2026. Código candidato em workspaces isolados; integração externa ainda não ativada no HML.
 
-## Implementação no workspace
+## Fluxo implementado no candidato
 
-- Novo módulo: `app/services/eduzz_api.py`.
-- Variável esperada: `CONECTA_EDUZZ_ACCESS_TOKEN`, emitida para a aplicação OAuth própria do Conecta. Não reutilizar o token do processo `webhookEduzz` nem o token pessoal de testes; a documentação Eduzz reserva o token pessoal para teste e recomenda OAuth para produção.
-- Escopo requerido: `myeduzz_subscriptions_read`; o adaptador não oferece operação de escrita.
-- O módulo só consome um bearer token já emitido: não implementa o fluxo OAuth `client_credentials`, armazenamento/rotação do token nem renovação. Esses itens precisam ser concluídos antes de operação contínua; a presença de variável não comprova que o token esteja válido ou possua o escopo correto.
-- Usa HTTPS, não segue redirecionamentos, desativa proxies herdados do ambiente, limita o tempo da requisição e não inclui resposta bruta ou token em erros.
-- Consulta detalhes de assinatura, próxima data de vencimento, interrupção, cobranças e frequência; confirma igualdade exata do produto 3161694 e permite conferir se a oferta é mensal.
-- Consulta lista de faturas de uma assinatura, confere que a fatura pertence à assinatura e confirma o produto. Retorna somente estado, datas, moeda e valor; descarta dados do cliente.
-- Não cancela, pausa, reativa, cobra, cria produto ou altera checkout.
-- A migration `0037_eduzz_checkout_provider` e o modelo aceitam provider Eduzz em tentativas de checkout, mantendo intactas as tentativas Appmax. O fluxo HTTP de checkout ainda não foi criado.
-- Testes isolados estão em `tests/test_eduzz_api.py` e `tests/test_db_schema.py`; ainda precisam ser executados.
+- Checkout de assinatura profissional usa o produto Eduzz 3161694 e uma referência opaca `vc_<UUID>` em `utm_content`; a URL de checkout só é liberada quando URL, webhook próprio e aprovação explícita da oferta estão configurados.
+- O receptor HML valida HMAC sobre o corpo original e guarda somente evento minimizado; não concede acesso ao receber webhook.
+- O painel restringe a conciliação a faturas pagas correlacionadas. O operador com permissão comercial e MFA recente solicita uma verificação independente do contrato e da fatura na API; produto, contrato, valor, moeda, recorrência e datas precisam coincidir antes de escrever no ledger.
+- A equipe suspende manualmente no MyEduzz. O botão do Dashboard consulta a API de leitura e só registra a pausa se contrato/produto/status `suspended`, tipo de interrupção `suspend`, horário efetivo, próxima cobrança preservada e período pago local coincidirem. O saldo de um ciclo pago é capturado e escalonado depois do benefício; divergências ficam em revisão.
+- Nenhum endpoint Eduzz de suspensão é chamado pelo Conecta. A retomada continua como pendência humana; a chamada de reativação não foi habilitada.
+- O serviço webhook compartilhado tem uma ponte candidata em branch isolada. Ela filtra o produto 3161694, envia envelope minimizado por HMAC ao endpoint exato HML e retorna erro temporário para retry em falha. Eventos do produto Conecta não caem no fluxo legado de venda Student. A ponte depende de URL e segredo próprios e não está configurada no processo ativo.
 
-## Ligação ainda necessária
+## Autenticação e limites
 
-O receptor webhook existente persiste eventos em `ProviderEvent` com estado `received`, mas ainda não há worker que use esse adaptador para reconciliar eventos com `CommercialSubscription` e `CommercialPayment`. O adaptador também ainda não está ligado à fila do Dashboard. Não tratar o evento recebido como pagamento confirmado até consultar a API e validar fatura, assinatura e produto.
+O adaptador HML aceita um Bearer de leitura em `CONECTA_EDUZZ_ACCESS_TOKEN`, sem imprimir ou persistir o token. Não reutilizar variáveis do processo `webhookEduzz` nem token pessoal de teste. A documentação pública atualmente descreve autorização de usuário OAuth2 com troca de `code` por token; a autorização precisa ocorrer no Console Eduzz e conceder `myeduzz_subscriptions_read`. A resposta documentada não demonstra renovação automática disponível para este fluxo. Por isso, o Conecta não presume `client_credentials`, refresh token ou validade permanente. A credencial precisa ser provisionada e sua expiração/rotação operacional definida antes de habilitar uso contínuo.
 
-Antes de produzir qualquer efeito no ledger ou no acesso, também é necessário provar o fluxo de correspondência entre checkout 6W4GK7Z30Z, uma tentativa Conecta autenticada, assinatura Eduzz e conta do profissional. O preço R$ 9,90 e a recorrência mensal ainda precisam ser conferidos na oferta efetiva.
+O adaptador usa HTTPS, não segue redirecionamentos, desativa proxies herdados do ambiente, limita timeout, sanitiza erros e descarta PII da resposta. Não cria produtos/ofertas, não altera checkout, não cobra, não suspende e não reativa contratos.
 
-A configuração HML observada em 27/11/2026 não contém uma variável de token de leitura Eduzz. Nenhuma credencial foi copiada ou adicionada.
+## Verificação feita em workspace
 
-## Contratos oficiais considerados
+- Regressões de API Eduzz, webhook de entrada, conciliação e fila assistida: cobertas pela suíte Python do Conecta.
+- A ponte tem testes Node para HMAC, filtro de produto/evento, minimização de dados, URL exata e falha de entrega.
+- Estes resultados são testes sintéticos locais; não provam configuração real do produto/oferta, OAuth, entrega da Eduzz ou comportamento após uma suspensão na conta real.
 
-- A autenticação oficial de aplicação usa OAuth 2.0 `client_credentials` com `client_id` e `client_secret`; token pessoal é apenas atalho de teste e não deve ser usado em produção. O token deve carregar os escopos aprovados.
-- Detalhes de assinatura exigem `myeduzz_subscriptions_read` e retornam status, interrupção, recorrência, próxima data, produtos e dados do cliente. O adaptador mantém fora do retorno os dados do cliente.
-- Lista de faturas também exige `myeduzz_subscriptions_read` e informa status, vencimento, valor e produtos da fatura.
+## Pendências para ativar no HML
 
-Fontes: [Autenticação de usuário Eduzz](https://developers.eduzz.com/docs/api/user-token), [detalhes da assinatura](https://developers.eduzz.com/reference/api/get-myeduzz-v1-subscriptions-id), [faturas da assinatura](https://developers.eduzz.com/reference/api/get-myeduzz-v1-subscriptions-id-invoices).
+1. Proprietário autorizar o aplicativo Eduzz e provisionar segredo de webhook exclusivo + token/credencial OAuth somente leitura no cofre HML.
+2. Confirmar na API o produto 3161694, oferta, checkout `6W4GK7Z30Z`, preço de R$ 9,90, BRL e recorrência mensal.
+3. Configurar o evento Eduzz para a URL da ponte e provisionar `CONECTA_EDUZZ_WEBHOOK_URL` e `CONECTA_EDUZZ_WEBHOOK_SECRET` no processo HML de webhook; nunca no serviço ativo até a mudança revisada.
+4. Fazer compra sintética autorizada ou cobrança de teste expressamente aprovada, confirmar evento, conciliação e acesso no HML.
+5. Suspender assinatura de teste no MyEduzz, confirmar API/tempo pago restante e, após vencimento do benefício, homologar a reativação sem efetuar cobrança não autorizada.
+6. Revisar, publicar e monitorar releases HML; manter plano de rollback.
 
-
-## Esquema de checkout preparado
-
-A migração `0037_eduzz_checkout_provider` e o modelo agora aceitam `eduzz` em tentativas de checkout, além de Appmax. A migration mantém tentativas atuais intactas e o downgrade recusa apagar registros Eduzz. Isso remove uma incompatibilidade do schema; não implementa a criação do checkout nem associa pagamento à conta. A API existente continua sem fluxo Eduzz de checkout até a integração e os testes serem concluídos.
+Fontes oficiais: [autorização OAuth2 e troca de código](https://developers.eduzz.com/docs/api/user-token), [token pessoal somente para teste](https://developers.eduzz.com/docs/api/personal-token), [detalhes da assinatura](https://developers.eduzz.com/reference/api/get-myeduzz-v1-subscriptions-id) e [faturas da assinatura](https://developers.eduzz.com/reference/api/get-myeduzz-v1-subscriptions-id-invoices).

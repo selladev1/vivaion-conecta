@@ -140,6 +140,7 @@ def _normalized_envelope(payload: dict[str, Any], data: dict[str, Any],
         "status": _bounded_text(contract.get("status") or data.get("status"), limit=80),
         "reason": _bounded_text(data.get("reason"), limit=80),
         "sent_date": _bounded_text(payload.get("sentDate"), limit=80),
+        "paid_at": _bounded_text(data.get("paidAt") or data.get("paidAtNullable"), limit=80),
         "entitlement_applied": False,
     }
 

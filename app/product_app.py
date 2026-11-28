@@ -434,6 +434,32 @@ class AppmaxSubscriptionEventResolutionInput(AppmaxEventResolutionInput):
     decision: str = Field(pattern=r"^(record_verified_payment_without_access|acknowledge_no_financial_change)$")
 
 
+class EduzzEventReconciliationInput(StrictModel):
+    event_id: str = Field(min_length=1, max_length=160, pattern=r"^[A-Za-z0-9._:-]+$")
+    reason: str = Field(min_length=12, max_length=500)
+
+    @field_validator("reason")
+    @classmethod
+    def normalize_resolution_reason(cls, value: str) -> str:
+        normalized = " ".join(value.split())
+        if len(normalized) < 12:
+            raise ValueError("Registre um motivo de conciliação com pelo menos 12 caracteres")
+        return normalized
+
+
+class EduzzPauseVerificationInput(StrictModel):
+    operation_id: uuid.UUID
+    reason: str = Field(min_length=12, max_length=500)
+
+    @field_validator("reason")
+    @classmethod
+    def normalize_pause_reason(cls, value: str) -> str:
+        normalized = " ".join(value.split())
+        if len(normalized) < 12:
+            raise ValueError("Registre um motivo de confirmação com pelo menos 12 caracteres")
+        return normalized
+
+
 class SubscriptionPolicyInput(StrictModel):
     monthly_price_cents: int = Field(ge=100, le=1_000_000)
     grace_days: int = Field(default=60, ge=60, le=60)
@@ -1992,6 +2018,308 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 "event_id": data.event_id, "status": "processed", "outcome": outcome,
                 "payment_id": str(payment.id), "access_changed": False, "subscription_state_changed": False,
             }
+
+    @app.post("/api/v1/admin/subscriptions/eduzz-events/reconcile", status_code=200)
+    async def dashboard_admin_reconcile_eduzz_invoice(data: EduzzEventReconciliationInput, request: Request):
+        permission = "conecta:subscriptions:write"
+        identity = verify_dashboard_admin_request(request, permission)
+        if identity is None:
+            raise HTTPException(403, "Acesso administrativo assinado pelo Dashboard necessário")
+
+        with session_factory() as db:
+            event = db.scalar(select(ProviderEvent).where(
+                ProviderEvent.provider == "eduzz",
+                ProviderEvent.provider_event_id == data.event_id,
+                ProviderEvent.processing_status == "received",
+            ))
+            if event is None:
+                raise HTTPException(409, "Evento Eduzz inexistente ou já conciliado")
+            source = dict(event.normalized_data or {})
+            reference = str(source.get("checkout_reference") or "")
+            contract_id = str(source.get("contract_id") or "")
+            invoice_id = str(source.get("invoice_id") or "")
+            paid_at_raw = source.get("paid_at")
+            if (source.get("event") != "myeduzz.invoice_paid"
+                    or source.get("checkout_reference_status") != "matched_api_verification_required"
+                    or not re.fullmatch(r"vc_[0-9a-f]{32}", reference)
+                    or not contract_id or not invoice_id or not isinstance(paid_at_raw, str)):
+                raise HTTPException(409, "É necessária uma fatura paga com tentativa, contrato e data de pagamento correspondentes")
+            try:
+                attempt_uuid = uuid.UUID(hex=reference[3:])
+            except ValueError:
+                raise HTTPException(409, "Referência da tentativa inválida") from None
+            attempt = db.scalar(select(CommercialCheckoutAttempt).where(
+                CommercialCheckoutAttempt.id == attempt_uuid,
+                CommercialCheckoutAttempt.provider == "eduzz",
+                CommercialCheckoutAttempt.provider_subscription_id == contract_id,
+                CommercialCheckoutAttempt.status == "review",
+            ))
+            if attempt is None:
+                raise HTTPException(409, "Tentativa Conecta não corresponde ao contrato recebido")
+            snapshot = {key: source.get(key) for key in ("event", "checkout_reference", "contract_id", "invoice_id", "paid_at")}
+
+        from app.services import eduzz_api
+        if not eduzz_api.is_configured():
+            raise HTTPException(503, "Credencial OAuth de leitura Eduzz do Conecta não configurada")
+        try:
+            verified_subscription = await eduzz_api.verify_subscription(contract_id)
+            verified_invoice = await eduzz_api.verify_invoice(contract_id, invoice_id)
+        except eduzz_api.EduzzApiError:
+            raise HTTPException(503, "Não foi possível confirmar contrato e fatura na API Eduzz") from None
+
+        if (verified_subscription.subscription_id != contract_id
+                or verified_invoice.subscription_id != contract_id
+                or verified_invoice.invoice_id != invoice_id
+                or not verified_subscription.product_verified
+                or not verified_invoice.product_verified
+                or verified_invoice.status != "paid"):
+            raise HTTPException(409, "A API Eduzz não confirma contrato, produto 3161694 e fatura paga")
+        if (verified_subscription.status != "upToDate"
+                or verified_subscription.frequency_type != "monthly"
+                or verified_subscription.frequency_value != 1
+                or verified_subscription.price_currency != "BRL"
+                or verified_invoice.currency != "BRL"
+                or verified_subscription.price_value is None
+                or verified_invoice.amount is None):
+            raise HTTPException(409, "A API Eduzz não confirma uma assinatura mensal em reais")
+        try:
+            paid_at = datetime.fromisoformat(paid_at_raw.replace("Z", "+00:00"))
+            next_due_at = datetime.fromisoformat((verified_subscription.next_due_at or "").replace("Z", "+00:00"))
+        except ValueError:
+            raise HTTPException(409, "A API ou o evento não forneceu datas de cobrança válidas") from None
+        if (paid_at.tzinfo is None or paid_at.utcoffset() is None
+                or next_due_at.tzinfo is None or next_due_at.utcoffset() is None
+                or next_due_at <= paid_at):
+            raise HTTPException(409, "As datas de pagamento e próxima cobrança não comprovam um período futuro")
+        verified_amount_cents = int(verified_invoice.amount * 100)
+        verified_monthly_cents = int(verified_subscription.price_value * 100)
+
+        with session_factory() as db, db.begin():
+            actor, request_id = require_admin_actor(db, request, identity)
+            if request_id:
+                record_dashboard_admin_request(db, (actor, request_id), permission)
+            if db.bind is not None and db.bind.dialect.name == "postgresql":
+                db.execute(select(func.pg_advisory_xact_lock(func.hashtext(f"eduzz:subscription:{contract_id}"))))
+            event = db.scalar(select(ProviderEvent).where(
+                ProviderEvent.provider == "eduzz",
+                ProviderEvent.provider_event_id == data.event_id,
+                ProviderEvent.processing_status == "received",
+            ).with_for_update())
+            attempt = db.scalar(select(CommercialCheckoutAttempt).where(
+                CommercialCheckoutAttempt.id == attempt_uuid,
+                CommercialCheckoutAttempt.provider == "eduzz",
+            ).with_for_update())
+            if event is None or attempt is None:
+                raise HTTPException(409, "Evento ou tentativa já foi conciliado")
+            current = dict(event.normalized_data or {})
+            if any(current.get(key) != value for key, value in snapshot.items()):
+                raise HTTPException(409, "A referência da compra mudou durante a consulta")
+            if (attempt.provider_subscription_id != contract_id or attempt.status != "review"
+                    or verified_amount_cents != attempt.amount_cents
+                    or verified_monthly_cents != attempt.amount_cents):
+                raise HTTPException(409, "Valor ou estado do contrato diverge da tentativa e da política congelada")
+            other_active = db.scalar(select(CommercialSubscription.id).where(
+                CommercialSubscription.account_id == attempt.account_id,
+                CommercialSubscription.status.in_(["active", "paused", "past_due"]),
+                CommercialSubscription.provider_subscription_id != contract_id,
+            ).limit(1))
+            if other_active is not None:
+                raise HTTPException(409, "A conta já possui outra assinatura ativa; mantenha o caso em revisão")
+
+            subscription = db.scalar(select(CommercialSubscription).where(
+                CommercialSubscription.provider == "eduzz",
+                CommercialSubscription.provider_subscription_id == contract_id,
+            ).with_for_update())
+            if subscription is not None and subscription.account_id != attempt.account_id:
+                raise HTTPException(409, "Contrato Eduzz já está associado a outra conta Conecta")
+            if subscription is None:
+                subscription = CommercialSubscription(
+                    id=uuid.uuid4(), account_id=attempt.account_id,
+                    professional_id=attempt.professional_id, provider="eduzz",
+                    provider_subscription_id=contract_id, status="active", provider_status="upToDate",
+                    monthly_price_cents=attempt.amount_cents, policy_version=attempt.policy_version,
+                    current_period_starts_at=paid_at, current_period_ends_at=next_due_at,
+                    next_billing_at=next_due_at, last_verified_at=datetime.now(timezone.utc),
+                )
+                db.add(subscription)
+                db.flush()
+            payment = db.scalar(select(CommercialPayment).where(
+                CommercialPayment.provider == "eduzz",
+                CommercialPayment.provider_order_id == invoice_id,
+            ).with_for_update())
+            if payment is not None and payment.subscription_id != subscription.id:
+                raise HTTPException(409, "Fatura Eduzz já está associada a outra assinatura")
+            if payment is None:
+                payment = CommercialPayment(
+                    id=uuid.uuid4(), subscription_id=subscription.id, provider="eduzz",
+                    provider_order_id=invoice_id, amount_cents=verified_amount_cents,
+                    refunded_amount_cents=0, currency="BRL", status="paid",
+                    paid_at=paid_at, settled_at=paid_at,
+                    period_starts_at=paid_at, period_ends_at=next_due_at,
+                )
+                db.add(payment)
+            elif (payment.status != "paid" or payment.amount_cents != verified_amount_cents
+                    or payment.refunded_amount_cents != 0):
+                raise HTTPException(409, "Fatura já registrada com estado ou valor divergente")
+
+            entitlement = db.scalar(select(CommercialEntitlement).where(
+                CommercialEntitlement.professional_id == attempt.professional_id,
+                CommercialEntitlement.source == "subscription",
+                CommercialEntitlement.source_reference == contract_id,
+            ).with_for_update())
+            if entitlement is None:
+                db.add(CommercialEntitlement(
+                    id=uuid.uuid4(), professional_id=attempt.professional_id,
+                    status="subscription_active", source="subscription",
+                    source_reference=contract_id, starts_at=paid_at,
+                    expires_at=next_due_at, rule_version=attempt.policy_version,
+                ))
+            else:
+                entitlement.status = "subscription_active"
+                entitlement.starts_at = paid_at
+                entitlement.expires_at = next_due_at
+                entitlement.rule_version = attempt.policy_version
+            attempt.status = "active"
+            attempt.updated_at = datetime.now(timezone.utc)
+            current.update({
+                "reason": "admin_reconciled",
+                "reverified_at": datetime.now(timezone.utc).isoformat(),
+                "verified_invoice_status": verified_invoice.status,
+                "verified_amount_cents": verified_amount_cents,
+                "verified_subscription_status": verified_subscription.status,
+                "verified_product_ids": list(verified_subscription.product_ids),
+                "resolution": {
+                    "outcome": "subscription_and_paid_invoice_linked",
+                    "dashboard_actor_id": actor, "resolved_at": datetime.now(timezone.utc).isoformat(),
+                    "payment_id": str(payment.id), "subscription_id": str(subscription.id),
+                    "access_changed": True,
+                },
+            })
+            event.normalized_data = current
+            event.processing_status = "processed"
+            event.processed_at = datetime.now(timezone.utc)
+            db.add(AuditEvent(
+                action="eduzz.invoice_reconciled", target_type="provider_event", target_id=data.event_id,
+                details={"dashboard_actor_id": actor, "request_id": request_id,
+                         "reason": data.reason, "subscription_id": str(subscription.id),
+                         "payment_id": str(payment.id), "amount_cents": verified_amount_cents,
+                         "access_changed": True},
+            ))
+            from app.services.subscription_sync import queue_benefit_subscription_sync
+            benefit_start, benefit_until, _rule_version = calculate_student_benefit_period(db, attempt.account_id)
+            queue_benefit_subscription_sync(
+                db, attempt.account_id, benefit_until, starts_at=benefit_start,
+                now=datetime.now(timezone.utc),
+            )
+            return {
+                "event_id": data.event_id, "status": "processed",
+                "subscription_id": str(subscription.id), "payment_id": str(payment.id),
+                "access_changed": True,
+            }
+
+    @app.post("/api/v1/admin/subscriptions/eduzz-operations/verify-pause", status_code=200)
+    async def dashboard_admin_verify_eduzz_pause(data: EduzzPauseVerificationInput, request: Request):
+        permission = "conecta:subscriptions:write"
+        identity = verify_dashboard_admin_request(request, permission)
+        if identity is None:
+            raise HTTPException(403, "Acesso administrativo assinado pelo Dashboard necessário")
+
+        with session_factory() as db:
+            operation = db.get(CommercialSubscriptionOperation, data.operation_id)
+            if (operation is None or operation.action != "pause" or operation.status != "review"
+                    or operation.last_error_code != "eduzz_manual_pause_required"):
+                raise HTTPException(409, "Pendência de suspensão Eduzz não encontrada ou já resolvida")
+            subscription = db.get(CommercialSubscription, operation.subscription_id)
+            if subscription is None or subscription.provider != "eduzz" or not subscription.provider_subscription_id:
+                raise HTTPException(409, "Assinatura Eduzz não corresponde à pendência")
+            subscription_id = subscription.provider_subscription_id
+
+        from app.services import eduzz_api
+        if not eduzz_api.is_configured():
+            raise HTTPException(503, "Credencial OAuth de leitura Eduzz do Conecta não configurada")
+        try:
+            verified = await eduzz_api.verify_subscription(subscription_id)
+        except eduzz_api.EduzzApiError:
+            raise HTTPException(503, "Não foi possível confirmar a suspensão na API Eduzz") from None
+        if (verified.subscription_id != subscription_id or not verified.product_verified
+                or verified.status != "suspended" or verified.interruption_type != "suspend"):
+            raise HTTPException(409, "A API Eduzz não confirma suspensão deste contrato do Conecta")
+
+        try:
+            due_raw = verified.next_due_at or verified.current_due_at
+            provider_due = datetime.fromisoformat((due_raw or "").replace("Z", "+00:00"))
+            pause_raw = verified.interruption_at
+            provider_paused_at = datetime.fromisoformat((pause_raw or "").replace("Z", "+00:00"))
+        except ValueError:
+            raise HTTPException(409, "A API Eduzz não forneceu o vencimento ou o horário de suspensão") from None
+        if (provider_due.tzinfo is None or provider_due.utcoffset() is None
+                or provider_paused_at.tzinfo is None or provider_paused_at.utcoffset() is None):
+            raise HTTPException(409, "A API Eduzz não forneceu fuso horário para as datas da suspensão")
+        provider_due = provider_due.astimezone(timezone.utc)
+        provider_paused_at = provider_paused_at.astimezone(timezone.utc)
+        now = datetime.now(timezone.utc)
+        if provider_paused_at > now + timedelta(minutes=5) or provider_paused_at < now - timedelta(days=90):
+            raise HTTPException(409, "A data de suspensão informada pela Eduzz é inválida ou antiga demais para congelar saldo")
+
+        with session_factory() as db, db.begin():
+            actor, request_id = require_admin_actor(db, request, identity)
+            if request_id:
+                record_dashboard_admin_request(db, (actor, request_id), permission)
+            if db.bind is not None and db.bind.dialect.name == "postgresql":
+                db.execute(select(func.pg_advisory_xact_lock(func.hashtext(f"eduzz:subscription:{subscription_id}"))))
+            operation = db.get(CommercialSubscriptionOperation, data.operation_id, with_for_update=True)
+            subscription = db.get(CommercialSubscription, operation.subscription_id, with_for_update=True) if operation else None
+            if (operation is None or subscription is None or operation.status != "review"
+                    or operation.last_error_code != "eduzz_manual_pause_required"
+                    or subscription.provider != "eduzz" or subscription.provider_subscription_id != subscription_id
+                    or subscription.status != "active"):
+                raise HTTPException(409, "A pendência mudou durante a confirmação; atualize o painel")
+
+            expected_due = subscription.next_billing_at or subscription.current_period_ends_at
+            if expected_due is None:
+                raise HTTPException(409, "O ledger não possui vencimento anterior para comparar; encaminhe para revisão financeira")
+            expected_due = expected_due.replace(tzinfo=timezone.utc) if expected_due.tzinfo is None else expected_due.astimezone(timezone.utc)
+            if abs((provider_due - expected_due).total_seconds()) > 5 * 60:
+                raise HTTPException(409, "O vencimento preservado diverge do ledger local; encaminhe para revisão financeira")
+            if provider_due <= provider_paused_at:
+                raise HTTPException(409, "A API não confirma tempo pago restante após a suspensão")
+
+            from app.services.paid_balance import (
+                PaidBalanceReviewRequired, capture_paid_cycle_credit, reconcile_paid_credits,
+            )
+            try:
+                with db.begin_nested():
+                    capture_paid_cycle_credit(db, subscription, operation.desired_until, now=provider_paused_at)
+                    subscription.status = "paused"
+                    subscription.provider_status = verified.status
+                    subscription.paused_at = provider_paused_at
+                    subscription.paused_until = provider_due
+                    subscription.next_billing_at = provider_due
+                    subscription.benefit_pause_active = True
+                    subscription.benefit_pause_until = operation.desired_until
+                    subscription.last_verified_at = now
+                    reconcile_paid_credits(
+                        db, subscription, operation.desired_until, now=now,
+                    )
+            except PaidBalanceReviewRequired:
+                raise HTTPException(409, "O saldo pago não pode ser congelado com segurança; mantenha em revisão financeira") from None
+
+            operation.status = "completed"
+            operation.last_error_code = None
+            operation.completed_at = now
+            operation.updated_at = now
+            db.add(AuditEvent(
+                action="eduzz.manual_pause_verified", target_type="subscription_operation",
+                target_id=str(operation.id),
+                details={"dashboard_actor_id": actor, "request_id": request_id,
+                         "reason": data.reason, "provider_subscription_id": subscription_id,
+                         "provider_status": verified.status, "provider_paused_at": provider_paused_at.isoformat(),
+                         "provider_due_at": provider_due.isoformat(),
+                         "benefit_until": operation.desired_until.isoformat() if operation.desired_until else None},
+            ))
+            return {"operation_id": str(operation.id), "status": "completed",
+                    "provider_status": verified.status, "preserved_due_at": provider_due.isoformat(),
+                    "access_changed": False}
 
     @app.post("/api/v1/admin/subscriptions/policy", status_code=201)
     def dashboard_admin_create_subscription_policy(data: SubscriptionPolicyInput, request: Request):
