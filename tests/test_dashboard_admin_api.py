@@ -37,6 +37,26 @@ def sign(method, path, body, permission, actor, request_id, *, reviewer_conecta_
     }
 
 
+def test_eduzz_offer_validation_reports_credentials_pending_without_opening_checkout(monkeypatch):
+    from app.services import eduzz_api
+
+    monkeypatch.setenv("CONECTA_ADMIN_HMAC_SECRET", SECRET)
+    monkeypatch.setattr(eduzz_api, "is_configured", lambda: False)
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    app = create_product_app(engine=engine, allowed_origins={ORIGIN}, environment="test")
+    actor = str(uuid.uuid4())
+    path = "/api/v1/admin/integrations/eduzz/offer-validation"
+    with TestClient(app, base_url=ORIGIN) as client:
+        response = client.get(path, headers=sign(
+            "GET", path, b"", "conecta:subscriptions:read", actor, str(uuid.uuid4())
+        ))
+        assert response.status_code == 200
+        assert response.json()["status"] == "oauth_credentials_pending"
+        assert response.json()["catalog_validation"] is None
+    engine.dispose()
+
+
 def test_dashboard_bff_can_read_and_publish_immutable_rule_versions(monkeypatch):
     monkeypatch.setenv("CONECTA_ADMIN_HMAC_SECRET", SECRET)
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)

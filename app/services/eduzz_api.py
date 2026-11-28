@@ -6,20 +6,25 @@ This module never logs or returns buyer PII.
 """
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 import os
-import re
 import time
+import re
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import httpx
 
 API_BASE = "https://api.eduzz.com/myeduzz/v1"
+TOKEN_URL = "https://accounts-api.eduzz.com/oauth/token"
 CONECTA_PRODUCT_ID = "3161694"
 REACTIVATION_VERIFICATION_ATTEMPTS = 12
 REACTIVATION_VERIFICATION_INTERVAL_SECONDS = 1.5
+_oauth_token_cache: str | None = None
+_oauth_token_expires_at: float | None = None
+_oauth_token_lock = asyncio.Lock()
 _SUBSCRIPTION_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,96}$")
 _ALLOWED_SUBSCRIPTION_STATUSES = frozenset({
     "upToDate", "awaitingPayment", "late", "canceled", "defaulter",
@@ -70,18 +75,15 @@ class VerifiedInvoice:
     amount: Decimal | None
 
 
+def _oauth_client_credentials() -> tuple[str, str] | None:
+    client_id = os.getenv("CONECTA_EDUZZ_OAUTH_CLIENT_ID", "").strip()
+    client_secret = os.getenv("CONECTA_EDUZZ_OAUTH_CLIENT_SECRET", "").strip()
+    return (client_id, client_secret) if client_id and client_secret else None
+
+
 def is_configured() -> bool:
-    """A current token must be explicitly provisioned after an owner OAuth grant."""
-    token = os.getenv("CONECTA_EDUZZ_ACCESS_TOKEN", "").strip()
-    if not token or len(token) > 8192 or any(ch.isspace() for ch in token):
-        return False
-    expiry = os.getenv("CONECTA_EDUZZ_TOKEN_EXPIRES_AT", "").strip()
-    if not expiry:
-        return True
-    try:
-        return time.time() < int(expiry)
-    except ValueError:
-        return False
+    return _oauth_client_credentials() is not None
+
 
 def reactivation_enabled() -> bool:
     enabled = os.getenv("CONECTA_EDUZZ_REACTIVATION_ENABLED", "").strip().lower() in {"1", "true", "yes"}
@@ -102,25 +104,72 @@ def _identifier(value: str, label: str) -> str:
     return normalized
 
 
-async def _token() -> str:
-    """Return the explicitly provisioned, read-only OAuth access token.
+async def _token(*, force_refresh: bool = False, rejected_token: str | None = None) -> str:
+    """Get a read token; cache the dedicated app token in this single API process.
 
-    Eduzz documents an owner authorization-code flow, not client_credentials.
-    Token exchange is performed once by the root-only provisioning utility.
+    Eduzz allows one active token per application. Do not share the HML app with
+    production or another process, and never request a token for every API call.
     """
-    token = os.getenv("CONECTA_EDUZZ_ACCESS_TOKEN", "").strip()
-    if not token:
+    global _oauth_token_cache, _oauth_token_expires_at
+    credentials = _oauth_client_credentials()
+    if credentials is None:
         raise EduzzApiError("Credencial de leitura Eduzz do Conecta não configurada")
-    if len(token) > 8192 or any(ch.isspace() for ch in token):
-        raise EduzzApiError("Credencial de leitura Eduzz inválida")
-    expiry = os.getenv("CONECTA_EDUZZ_TOKEN_EXPIRES_AT", "").strip()
-    if expiry:
+
+    now = time.monotonic()
+    if rejected_token and _oauth_token_cache != rejected_token and _oauth_token_cache:
+        return _oauth_token_cache
+    if not force_refresh and _oauth_token_cache and (
+        _oauth_token_expires_at is None or now < _oauth_token_expires_at
+    ):
+        return _oauth_token_cache
+
+    async with _oauth_token_lock:
+        now = time.monotonic()
+        if rejected_token and _oauth_token_cache != rejected_token and _oauth_token_cache:
+            return _oauth_token_cache
+        if not force_refresh and _oauth_token_cache and (
+            _oauth_token_expires_at is None or now < _oauth_token_expires_at
+        ):
+            return _oauth_token_cache
+        client_id, client_secret = credentials
         try:
-            if time.time() >= int(expiry):
-                raise EduzzApiError("Credencial de leitura Eduzz expirada; requer nova autorização")
-        except ValueError:
-            raise EduzzApiError("Validade configurada para a credencial Eduzz é inválida") from None
-    return token
+            async with httpx.AsyncClient(
+                timeout=httpx.Timeout(5.0, connect=1.0),
+                trust_env=False,
+                follow_redirects=False,
+            ) as client:
+                response = await client.post(
+                    TOKEN_URL,
+                    headers={"Accept": "application/json"},
+                    json={"grant_type": "client_credentials", "client_id": client_id, "client_secret": client_secret},
+                )
+            if response.status_code in {401, 403}:
+                raise EduzzApiError("Aplicativo Eduzz sem autorização para emitir token")
+            if response.status_code < 200 or response.status_code >= 300:
+                raise EduzzApiError(f"Autenticação Eduzz falhou (HTTP {response.status_code})")
+            payload = response.json()
+        except EduzzApiError:
+            raise
+        except httpx.TimeoutException:
+            raise EduzzApiError("Tempo esgotado ao autenticar na Eduzz") from None
+        except (httpx.HTTPError, ValueError):
+            raise EduzzApiError("Não foi possível autenticar na Eduzz") from None
+
+        token = payload.get("access_token") if isinstance(payload, dict) else None
+        token_type = payload.get("token_type") if isinstance(payload, dict) else None
+        if (not isinstance(token, str) or not token.strip() or len(token) > 8192
+                or (token_type is not None and str(token_type).lower() != "bearer")):
+            raise EduzzApiError("A Eduzz retornou uma credencial inválida")
+        try:
+            ttl = max(0, int(payload.get("expires_in", 0)))
+        except (TypeError, ValueError, OverflowError):
+            ttl = 0
+        _oauth_token_cache = token.strip()
+        # The docs show expires_in=0/null for non-expiring tokens. Cache them
+        # until rejected; a 401 causes exactly one coordinated refresh and retry.
+        _oauth_token_expires_at = time.monotonic() + max(1, ttl - min(60, max(5, ttl * 0.1))) if ttl else None
+        return _oauth_token_cache
+
 
 async def _get_json(path: str) -> Any:
     url = f"{API_BASE}/{path.lstrip('/')}"
@@ -135,6 +184,12 @@ async def _get_json(path: str) -> Any:
                 url,
                 headers={"Accept": "application/json", "Authorization": f"Bearer {token}"},
             )
+            if response.status_code == 401 and _oauth_client_credentials() is not None:
+                token = await _token(force_refresh=True, rejected_token=token)
+                response = await client.get(
+                    url,
+                    headers={"Accept": "application/json", "Authorization": f"Bearer {token}"},
+                )
         if response.status_code in {401, 403}:
             raise EduzzApiError("Token Eduzz sem autenticação ou escopo de leitura necessário")
         if response.status_code == 404:
@@ -201,6 +256,89 @@ def _money(value: Any) -> Decimal | None:
     return amount.quantize(Decimal("0.01"))
 
 
+
+async def verify_product_offer() -> dict[str, Any]:
+    """Read product 3161694 and the configured checkout offer without PII."""
+    product = _document(await _get_json(f"products/{CONECTA_PRODUCT_ID}"))
+    if str(product.get("id", "")).strip() != CONECTA_PRODUCT_ID:
+        raise EduzzApiError("A Eduzz retornou outro produto para o identificador Conecta")
+    raw_offers = await _get_json(f"products/{CONECTA_PRODUCT_ID}/offers")
+    if isinstance(raw_offers, dict) and isinstance(raw_offers.get("data"), list):
+        offers = raw_offers["data"]
+    elif isinstance(raw_offers, dict) and isinstance(raw_offers.get("items"), list):
+        offers = raw_offers["items"]
+    else:
+        offers = raw_offers
+    if not isinstance(offers, list) or len(offers) > 1000:
+        raise EduzzApiError("Formato da lista de ofertas Eduzz inválido")
+
+    payment = product.get("payment") if isinstance(product.get("payment"), dict) else {}
+    product_price = payment.get("price") if isinstance(payment.get("price"), dict) else {}
+    product_currency = product_price.get("currency")
+    product_currency = product_currency.upper() if isinstance(product_currency, str) else None
+    product_amount = _money(product_price.get("value"))
+    expected_checkout = os.getenv("CONECTA_EDUZZ_CHECKOUT_URL", "").strip()
+    matched_offer = None
+    expected_parts = urlsplit(expected_checkout) if expected_checkout else None
+    for candidate in offers:
+        if not isinstance(candidate, dict):
+            continue
+        candidate_url = candidate.get("checkoutUrl") or candidate.get("checkout_url")
+        if not isinstance(candidate_url, str):
+            continue
+        candidate_parts = urlsplit(candidate_url.strip())
+        if expected_parts and (
+            candidate_parts.scheme == expected_parts.scheme == "https"
+            and candidate_parts.hostname == expected_parts.hostname == "chk.eduzz.com"
+            and candidate_parts.path.rstrip("/") == expected_parts.path.rstrip("/")
+            and not candidate_parts.username and not candidate_parts.password
+        ):
+            matched_offer = candidate
+            break
+
+    offer_price = matched_offer.get("defaultPrice") if isinstance(matched_offer, dict) else None
+    if not isinstance(offer_price, dict) and isinstance(matched_offer, dict):
+        offer_price = matched_offer.get("default_price")
+    if not isinstance(offer_price, dict):
+        offer_price = {}
+    offer_currency = offer_price.get("currency")
+    offer_currency = offer_currency.upper() if isinstance(offer_currency, str) else None
+    offer_amount = _money(offer_price.get("value"))
+    offer_recurrence = matched_offer.get("recurrence") if isinstance(matched_offer, dict) else None
+    if not isinstance(offer_recurrence, dict):
+        offer_recurrence = payment.get("recurrence") if isinstance(payment.get("recurrence"), dict) else {}
+    frequency = offer_recurrence.get("frequency") if isinstance(offer_recurrence.get("frequency"), dict) else offer_recurrence
+    frequency_type = frequency.get("type") if isinstance(frequency, dict) else None
+    frequency_value = _safe_int(frequency.get("value")) if isinstance(frequency, dict) else None
+    monthly_verified = frequency_type == "monthly" and frequency_value in {None, 1}
+    offer_checkout = matched_offer.get("checkoutUrl") or matched_offer.get("checkout_url") if matched_offer else None
+    catalog_match = bool(
+        product.get("status") == "active"
+        and payment.get("type") == "subscription"
+        and product_currency == "BRL"
+        and product_amount == Decimal("9.90")
+        and matched_offer is not None
+        and offer_currency == "BRL"
+        and offer_amount == Decimal("9.90")
+        and monthly_verified
+    )
+    return {
+        "product_id": CONECTA_PRODUCT_ID,
+        "product_name": str(product.get("name") or "")[:160],
+        "product_status": str(product.get("status") or "unknown")[:40],
+        "payment_type": str(payment.get("type") or "unknown")[:40],
+        "product_currency": product_currency,
+        "product_price": str(product_amount) if product_amount is not None else None,
+        "offer_id": str(matched_offer.get("id"))[:96] if matched_offer and matched_offer.get("id") is not None else None,
+        "offer_name": str(matched_offer.get("name") or "")[:160] if matched_offer else None,
+        "offer_currency": offer_currency,
+        "offer_price": str(offer_amount) if offer_amount is not None else None,
+        "checkout_url_matches": matched_offer is not None,
+        "monthly_recurrence_verified": monthly_verified,
+        "catalog_validation_passed": catalog_match,
+        "checkout_released": False,
+    }
+
 async def verify_subscription(subscription_id: str) -> VerifiedSubscription:
     """Read a subscription and return only the fields needed by Conecta."""
     sub_id = _identifier(subscription_id, "da assinatura")
@@ -256,6 +394,7 @@ async def reactivate_subscription(subscription_id: str, *, expected_monthly_pric
     Any ambiguous write result raises a distinct exception so a worker will not
     submit the potentially charge-triggering request twice.
     """
+    import asyncio
 
     sub_id = _identifier(subscription_id, "da assinatura")
     if not reactivation_enabled():

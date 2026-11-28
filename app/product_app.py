@@ -2547,6 +2547,31 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 "pages": (total + page_size - 1) // page_size,
             }
 
+    @app.get("/api/v1/admin/integrations/eduzz/offer-validation")
+    async def dashboard_admin_eduzz_offer_validation(request: Request):
+        identity = verify_dashboard_admin_request(request, "conecta:subscriptions:read")
+        with session_factory() as db:
+            require_admin_actor(db, request, identity)
+        if not eduzz_api.is_configured():
+            return {
+                "status": "oauth_credentials_pending",
+                "message": "Crie um aplicativo Eduzz dedicado com escopos de leitura de assinaturas e produtos.",
+                "catalog_validation": None,
+            }
+        try:
+            result = await eduzz_api.verify_product_offer()
+        except eduzz_api.EduzzApiError:
+            return {
+                "status": "provider_read_failed",
+                "message": "A consulta Eduzz falhou ou o aplicativo não tem os escopos de leitura necessários.",
+                "catalog_validation": None,
+            }
+        return {
+            "status": "catalog_validated" if result["catalog_validation_passed"] else "catalog_mismatch",
+            "message": "Produto e oferta conferidos pela API; a recorrência mensal ainda depende de confirmação.",
+            "catalog_validation": result,
+        }
+
     @app.get("/api/v1/admin/events")
     def dashboard_admin_events(request: Request):
         identity = verify_dashboard_admin_request(request, "conecta:admin:read")

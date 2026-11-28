@@ -23,7 +23,8 @@ PATH = "/api/v1/admin/subscriptions/eduzz-operations/verify-pause"
 @pytest.fixture
 def pause_api(monkeypatch):
     monkeypatch.setenv("CONECTA_ADMIN_HMAC_SECRET", ADMIN_TEST_KEY)
-    monkeypatch.setenv("CONECTA_EDUZZ_ACCESS_TOKEN", "synthetic-oauth-access-token")
+    monkeypatch.setenv("CONECTA_EDUZZ_OAUTH_CLIENT_ID", "synthetic-hml-client-id")
+    monkeypatch.setenv("CONECTA_EDUZZ_OAUTH_CLIENT_SECRET", "synthetic-hml-client-secret")
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(engine)
     app = create_product_app(engine=engine, allowed_origins={ORIGIN}, environment="test")
