@@ -1669,7 +1669,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     "product_id": "3161694",
                     "receiver_configured": eduzz_receiver_configured,
                     "api_read_configured": eduzz_api_configured,
-                    "checkout_configured": eduzz_checkout_ready,
+                    "checkout_configured": eduzz_checkout_configured,
                     "checkout_url_configured": eduzz_checkout_configured,
                     "checkout_ready": eduzz_checkout_ready,
                     "checkout_block_reason": eduzz_checkout_block_reason,
@@ -1679,7 +1679,8 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     "status": (
                         "receiver_not_configured" if not eduzz_receiver_configured else
                         "api_read_not_configured" if not eduzz_api_configured else
-                        "checkout_not_configured" if not eduzz_checkout_ready else
+                        "checkout_not_configured" if not eduzz_checkout_configured else
+                        eduzz_checkout_block_reason if not eduzz_checkout_ready and eduzz_checkout_block_reason else
                         "reconciliation_pending" if unlinked_eduzz_count else
                         "awaiting_first_event"
                     ),
@@ -2749,10 +2750,11 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 "student_course_completion_count": course_completion_count,
                 "eduzz_integration": {
                     "provider": "eduzz",
+                    "selected_provider": os.getenv("CONECTA_SUBSCRIPTION_PROVIDER", "appmax").strip().lower(),
                     "product_id": "3161694",
                     "receiver_configured": eduzz_receiver_configured,
                     "api_read_configured": eduzz_api_configured,
-                    "checkout_configured": eduzz_checkout_ready,
+                    "checkout_configured": eduzz_checkout_configured,
                     "checkout_url_configured": eduzz_checkout_configured,
                     "checkout_ready": eduzz_checkout_ready,
                     "checkout_block_reason": eduzz_checkout_block_reason,
@@ -2763,7 +2765,8 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     "status": (
                         "receiver_not_configured" if not eduzz_receiver_configured else
                         "api_read_not_configured" if not eduzz_api_configured else
-                        "checkout_not_configured" if not eduzz_checkout_ready else
+                        "checkout_not_configured" if not eduzz_checkout_configured else
+                        eduzz_checkout_block_reason if not eduzz_checkout_ready and eduzz_checkout_block_reason else
                         "reconciliation_pending" if unlinked_eduzz_count else
                         "awaiting_first_event"
                     ),
@@ -4403,6 +4406,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 return {
                     "enabled": enabled,
                     "provider": "eduzz",
+                    "selected_provider": os.getenv("CONECTA_SUBSCRIPTION_PROVIDER", "appmax").strip().lower(),
                     "price_cents": policy.monthly_price_cents if policy else None,
                     "currency": "BRL",
                     "billing_interval": "month",
