@@ -1666,6 +1666,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 "unlinked_eduzz_count": unlinked_eduzz_count,
                 "eduzz_event_totals": {str(status): int(count) for status, count in eduzz_event_counts},
                 "eduzz_integration": {
+                    "selected_provider": os.getenv("CONECTA_SUBSCRIPTION_PROVIDER", "appmax").strip().lower(),
                     "product_id": "3161694",
                     "receiver_configured": eduzz_receiver_configured,
                     "api_read_configured": eduzz_api_configured,

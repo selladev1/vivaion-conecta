@@ -271,6 +271,7 @@ def test_eduzz_queue_is_exposed_to_signed_subscription_admin_without_buyer_data(
     engine, client, _root = api
     for key in ("CONECTA_EDUZZ_WEBHOOK_SECRET", "CONECTA_EDUZZ_ACCESS_TOKEN", "CONECTA_EDUZZ_CHECKOUT_URL"):
         monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("CONECTA_SUBSCRIPTION_PROVIDER", "eduzz")
     account_id = uuid.uuid4()
     attempt_id = uuid.uuid4()
     with Session(engine) as db, db.begin():
@@ -295,6 +296,7 @@ def test_eduzz_queue_is_exposed_to_signed_subscription_admin_without_buyer_data(
     assert response.status_code == 200
     body = response.json()
     assert body["eduzz_integration"]["status"] == "receiver_not_configured"
+    assert body["eduzz_integration"]["selected_provider"] == "eduzz"
     assert body["eduzz_integration"]["product_id"] == "3161694"
     assert body["eduzz_integration"]["entitlements_automated"] is False
     assert body["unlinked_eduzz_count"] == 1
