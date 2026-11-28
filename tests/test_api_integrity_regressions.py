@@ -245,6 +245,7 @@ def test_eduzz_readiness_is_reported_separately_from_appmax(api, monkeypatch):
     from app.db.models import ProviderEvent
 
     engine, client, _root = api
+    monkeypatch.setattr("app.product_app.eduzz_relay_health_status", lambda: "healthy")
     for key in ("CONECTA_EDUZZ_WEBHOOK_SECRET", "CONECTA_EDUZZ_ACCESS_TOKEN", "CONECTA_EDUZZ_CHECKOUT_URL"):
         monkeypatch.delenv(key, raising=False)
     with Session(engine) as db, db.begin():
@@ -260,6 +261,7 @@ def test_eduzz_readiness_is_reported_separately_from_appmax(api, monkeypatch):
     assert body["eduzz_integration"]["provider"] == "eduzz"
     assert body["eduzz_integration"]["status"] == "receiver_not_configured"
     assert body["eduzz_integration"]["events_received"] == 1
+    assert body["eduzz_integration"]["relay_status"] == "healthy"
     assert body["eduzz_integration"]["unlinked_events"] == 1
     assert body["eduzz_integration"]["entitlements_automated"] is False
     engine.dispose()
@@ -269,6 +271,7 @@ def test_eduzz_queue_is_exposed_to_signed_subscription_admin_without_buyer_data(
     from app.db.models import CommercialCheckoutAttempt, ProviderEvent
 
     engine, client, _root = api
+    monkeypatch.setattr("app.product_app.eduzz_relay_health_status", lambda: "unavailable")
     for key in ("CONECTA_EDUZZ_WEBHOOK_SECRET", "CONECTA_EDUZZ_ACCESS_TOKEN", "CONECTA_EDUZZ_CHECKOUT_URL"):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("CONECTA_SUBSCRIPTION_PROVIDER", "eduzz")
@@ -298,6 +301,7 @@ def test_eduzz_queue_is_exposed_to_signed_subscription_admin_without_buyer_data(
     assert body["eduzz_integration"]["status"] == "receiver_not_configured"
     assert body["eduzz_integration"]["selected_provider"] == "eduzz"
     assert body["eduzz_integration"]["product_id"] == "3161694"
+    assert body["eduzz_integration"]["relay_status"] == "unavailable"
     assert body["eduzz_integration"]["entitlements_automated"] is False
     assert body["unlinked_eduzz_count"] == 1
     event = body["unlinked_eduzz_events"][0]

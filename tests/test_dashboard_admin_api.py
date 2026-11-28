@@ -496,3 +496,20 @@ def test_dashboard_reviewer_link_is_self_service_scoped_active_unique_and_audite
         audit_actions = {row.action for row in db.query(AuditEvent).all()}
         assert audit_actions == {"dashboard.reviewer_link.created", "dashboard.reviewer_link.removed"}
     engine.dispose()
+
+
+def test_eduzz_relay_health_status_is_sanitized(monkeypatch):
+    import httpx
+    from app import product_app
+
+    request = httpx.Request("GET", "http://127.0.0.1:8094/healthz")
+    monkeypatch.setattr(product_app.httpx, "get", lambda *args, **kwargs: httpx.Response(200, json={"status": "ok"}, request=request))
+    assert product_app.eduzz_relay_health_status() == "healthy"
+
+    monkeypatch.setattr(product_app.httpx, "get", lambda *args, **kwargs: httpx.Response(503, json={"status": "down"}, request=request))
+    assert product_app.eduzz_relay_health_status() == "unavailable"
+
+    def fail(*args, **kwargs):
+        raise httpx.ConnectError("not available", request=request)
+    monkeypatch.setattr(product_app.httpx, "get", fail)
+    assert product_app.eduzz_relay_health_status() == "unavailable"

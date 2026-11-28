@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 import hashlib
 import hmac
+import httpx
 import ipaddress
 import json
 import os
@@ -832,6 +833,21 @@ def has_homologated_appmax_paid_webhook(db: Session) -> bool:
         .limit(1)
     )
     return verified is not None
+
+
+def eduzz_relay_health_status() -> str:
+    """Return only whether the local HML Eduzz relay responds to its health probe."""
+    try:
+        response = httpx.get(
+            "http://127.0.0.1:8094/healthz", timeout=httpx.Timeout(0.5, connect=0.2),
+            trust_env=False, follow_redirects=False,
+        )
+        if response.status_code != 200:
+            return "unavailable"
+        payload = response.json()
+        return "healthy" if isinstance(payload, dict) and payload.get("status") == "ok" else "unavailable"
+    except (httpx.HTTPError, ValueError):
+        return "unavailable"
 
 
 def create_product_app(*, engine: Engine | None = None, mailer: VerificationMailer | None = None,
@@ -1669,6 +1685,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     "selected_provider": os.getenv("CONECTA_SUBSCRIPTION_PROVIDER", "appmax").strip().lower(),
                     "product_id": "3161694",
                     "receiver_configured": eduzz_receiver_configured,
+                    "relay_status": eduzz_relay_health_status(),
                     "api_read_configured": eduzz_api_configured,
                     "checkout_configured": eduzz_checkout_configured,
                     "checkout_url_configured": eduzz_checkout_configured,
@@ -2754,6 +2771,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     "selected_provider": os.getenv("CONECTA_SUBSCRIPTION_PROVIDER", "appmax").strip().lower(),
                     "product_id": "3161694",
                     "receiver_configured": eduzz_receiver_configured,
+                    "relay_status": eduzz_relay_health_status(),
                     "api_read_configured": eduzz_api_configured,
                     "checkout_configured": eduzz_checkout_configured,
                     "checkout_url_configured": eduzz_checkout_configured,
