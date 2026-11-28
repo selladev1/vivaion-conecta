@@ -74,12 +74,33 @@ def _queue_eduzz_manual_operations(session: Session, account_id: uuid.UUID,
                 )
                 if desired_until is None:
                     action = "activate"
-                    error_code = "eduzz_activation_api_requires_homologation"
+                    from app.services import eduzz_api
+                    error_code = "" if eduzz_api.reactivation_enabled() else "eduzz_activation_api_requires_homologation"
+
+        suffix = desired_until.isoformat() if desired_until else "now"
+        operation_key = f"eduzz:{subscription.id}:{action}:{suffix}" if action is not None else None
+        blocked_review = next((
+            row for row in pending
+            if action == "activate" and row.operation_key == operation_key
+            and row.status == "review"
+            and row.last_error_code in {
+                "eduzz_reactivation_pending_confirmation",
+                "eduzz_reactivation_requires_provider_review",
+            }
+        ), None)
+        if blocked_review is not None:
+            for row in pending:
+                if row is not blocked_review:
+                    row.status = "superseded"
+                    row.last_error_code = "eduzz_benefit_state_changed"
+                    row.updated_at = now
+                    changed = True
+            continue
 
         same = next((
             row for row in pending
             if action is not None and row.action == action
-            and row.last_error_code == error_code
+            and (row.last_error_code or "") == error_code
             and _utc(row.desired_until) == desired_until
         ), None)
         for row in pending:
@@ -91,15 +112,20 @@ def _queue_eduzz_manual_operations(session: Session, account_id: uuid.UUID,
         if action is None or same is not None:
             continue
 
-        suffix = desired_until.isoformat() if desired_until else "now"
-        operation_key = f"eduzz:{subscription.id}:{action}:{suffix}"
         existing = session.scalar(select(CommercialSubscriptionOperation).where(
             CommercialSubscriptionOperation.operation_key == operation_key,
         ).limit(1))
+        target_status = "queued" if action == "activate" and not error_code else "review"
         if existing is not None:
-            if existing.status != "review" or existing.last_error_code != error_code:
-                existing.status = "review"
-                existing.last_error_code = error_code
+            if existing.status == "completed":
+                continue
+            if (target_status == "queued" and existing.status == "review"
+                    and existing.last_error_code != "eduzz_activation_api_requires_homologation"):
+                continue
+            if existing.status != target_status or existing.last_error_code != (error_code or None):
+                existing.status = target_status
+                existing.last_error_code = error_code or None
+                existing.next_attempt_at = now
                 existing.updated_at = now
                 changed = True
             continue
@@ -108,11 +134,11 @@ def _queue_eduzz_manual_operations(session: Session, account_id: uuid.UUID,
             subscription_id=subscription.id,
             operation_key=operation_key,
             action=action,
-            status="review",
+            status=target_status,
             desired_until=desired_until,
             attempts=0,
             next_attempt_at=now,
-            last_error_code=error_code,
+            last_error_code=error_code or None,
         ))
         queued += 1
     return queued, changed

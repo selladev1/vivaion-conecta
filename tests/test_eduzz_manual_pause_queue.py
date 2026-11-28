@@ -133,3 +133,62 @@ def test_eduzz_balance_review_rolls_back_partial_reconciliation(monkeypatch):
         assert operation.last_error_code == "eduzz_paid_credit_sources_require_review"
 
     engine.dispose()
+
+
+def test_eduzz_reactivation_stays_review_when_write_gate_is_off(monkeypatch):
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    now = datetime(2026, 11, 27, 12, tzinfo=timezone.utc)
+    account_id, subscription_id = uuid.uuid4(), uuid.uuid4()
+    monkeypatch.delenv("CONECTA_EDUZZ_REACTIVATION_ENABLED", raising=False)
+    monkeypatch.delenv("CONECTA_EDUZZ_WRITE_ACCESS_TOKEN", raising=False)
+    with factory() as session:
+        session.add(Account(id=account_id, email_normalized="eduzz-off@example.test", status="active"))
+        session.add(CommercialSubscription(
+            id=subscription_id, account_id=account_id, provider="eduzz",
+            provider_subscription_id="synthetic-eduzz-off", status="paused",
+            monthly_price_cents=990, policy_version=1, benefit_pause_active=True,
+        ))
+        session.flush()
+        queued = subscription_sync.queue_benefit_subscription_sync(session, account_id, None, now=now)
+        operation = session.scalar(select(CommercialSubscriptionOperation).where(
+            CommercialSubscriptionOperation.subscription_id == subscription_id,
+        ))
+        assert queued == 1
+        assert operation is not None and operation.status == "review"
+        assert operation.last_error_code == "eduzz_activation_api_requires_homologation"
+    engine.dispose()
+
+
+def test_eduzz_reactivation_queues_only_with_write_gate_and_advances_existing_review(monkeypatch):
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    now = datetime(2026, 11, 27, 12, tzinfo=timezone.utc)
+    account_id, subscription_id = uuid.uuid4(), uuid.uuid4()
+    monkeypatch.setenv("CONECTA_EDUZZ_REACTIVATION_ENABLED", "true")
+    monkeypatch.setenv("CONECTA_EDUZZ_WRITE_ACCESS_TOKEN", "synthetic-write-token")
+    with factory() as session:
+        session.add(Account(id=account_id, email_normalized="eduzz-on@example.test", status="active"))
+        session.add(CommercialSubscription(
+            id=subscription_id, account_id=account_id, provider="eduzz",
+            provider_subscription_id="synthetic-eduzz-on", status="paused",
+            monthly_price_cents=990, policy_version=1, benefit_pause_active=True,
+        ))
+        session.flush()
+        first = subscription_sync.queue_benefit_subscription_sync(session, account_id, None, now=now)
+        operation = session.scalar(select(CommercialSubscriptionOperation).where(
+            CommercialSubscriptionOperation.subscription_id == subscription_id,
+        ))
+        assert first == 1 and operation is not None
+        assert operation.status == "queued" and operation.action == "activate"
+        session.commit()
+        operation.status = "review"
+        operation.last_error_code = "eduzz_activation_api_requires_homologation"
+        session.commit()
+        promoted = subscription_sync.queue_benefit_subscription_sync(session, account_id, None, now=now + timedelta(minutes=1))
+        session.refresh(operation)
+        assert promoted == 0
+        assert operation.status == "queued" and operation.last_error_code is None
+    engine.dispose()

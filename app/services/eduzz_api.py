@@ -1,7 +1,8 @@
-"""Read-only Eduzz MyEduzz API client for Conecta HML reconciliation.
+"""Conecta HML Eduzz client with read verification and gated reactivation.
 
-Requires a Conecta-specific OAuth user token with myeduzz_subscriptions_read.
-This module never changes a contract and never logs or returns buyer PII.
+Read operations require myeduzz_subscriptions_read. Reactivation additionally
+requires a separate write token and an explicit disabled-by-default feature flag.
+This module never logs or returns buyer PII.
 """
 from __future__ import annotations
 
@@ -16,6 +17,8 @@ import httpx
 
 API_BASE = "https://api.eduzz.com/myeduzz/v1"
 CONECTA_PRODUCT_ID = "3161694"
+REACTIVATION_VERIFICATION_ATTEMPTS = 12
+REACTIVATION_VERIFICATION_INTERVAL_SECONDS = 1.5
 _SUBSCRIPTION_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,96}$")
 _ALLOWED_SUBSCRIPTION_STATUSES = frozenset({
     "upToDate", "awaitingPayment", "late", "canceled", "defaulter",
@@ -25,6 +28,14 @@ _ALLOWED_SUBSCRIPTION_STATUSES = frozenset({
 
 class EduzzApiError(RuntimeError):
     """Safe-to-display provider API error without response payload or token."""
+
+
+class EduzzReactivationUncertain(EduzzApiError):
+    """The write may have reached Eduzz; never retry it automatically."""
+
+
+class EduzzReactivationPending(EduzzApiError):
+    """Eduzz accepted reactivation, but a read has not confirmed the new state."""
 
 
 @dataclass(frozen=True)
@@ -60,6 +71,18 @@ class VerifiedInvoice:
 
 def is_configured() -> bool:
     return bool(os.getenv("CONECTA_EDUZZ_ACCESS_TOKEN", "").strip())
+
+
+def reactivation_enabled() -> bool:
+    enabled = os.getenv("CONECTA_EDUZZ_REACTIVATION_ENABLED", "").strip().lower() in {"1", "true", "yes"}
+    return enabled and bool(os.getenv("CONECTA_EDUZZ_WRITE_ACCESS_TOKEN", "").strip())
+
+
+def _write_token() -> str:
+    value = os.getenv("CONECTA_EDUZZ_WRITE_ACCESS_TOKEN", "").strip()
+    if not value:
+        raise EduzzApiError("Credencial OAuth de escrita Eduzz não configurada")
+    return value
 
 
 def _identifier(value: str, label: str) -> str:
@@ -200,6 +223,78 @@ async def verify_subscription(subscription_id: str) -> VerifiedSubscription:
         price_currency=currency,
         price_value=_money(price.get("value")),
     )
+
+
+async def reactivate_subscription(subscription_id: str, *, expected_monthly_price_cents: int) -> VerifiedSubscription:
+    """Request Eduzz reactivation only after strict local and provider checks.
+
+    A successful POST is asynchronous. The function returns only after a GET
+    confirms an active monthly Conecta subscription with a future due date.
+    Any ambiguous write result raises a distinct exception so a worker will not
+    submit the potentially charge-triggering request twice.
+    """
+    import asyncio
+
+    sub_id = _identifier(subscription_id, "da assinatura")
+    if not reactivation_enabled():
+        raise EduzzApiError("Reativação Eduzz desabilitada ou sem credencial OAuth de escrita")
+    if isinstance(expected_monthly_price_cents, bool) or not isinstance(expected_monthly_price_cents, int) or not 100 <= expected_monthly_price_cents <= 1_000_000:
+        raise EduzzApiError("Valor mensal esperado inválido")
+
+    before = await verify_subscription(sub_id)
+    if (before.subscription_id != sub_id or not before.product_verified
+            or before.status != "suspended" or before.interruption_type != "suspend"):
+        raise EduzzApiError("Contrato não está suspenso pelo Conecta ou não corresponde ao produto")
+    if (before.frequency_type != "monthly" or before.frequency_value != 1
+            or before.price_currency != "BRL" or before.price_value is None
+            or int(before.price_value * 100) != expected_monthly_price_cents):
+        raise EduzzApiError("Contrato suspenso diverge do preço ou da recorrência aprovada")
+    if before.pending_charges != 0:
+        raise EduzzApiError("Contrato possui cobrança pendente ou estado de cobranças não verificável")
+
+    url = f"{API_BASE}/subscriptions/{quote(sub_id, safe='')}/reactivate"
+    try:
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(6.0, connect=1.0),
+            trust_env=False,
+            follow_redirects=False,
+        ) as client:
+            response = await client.post(
+                url,
+                headers={"Accept": "application/json", "Authorization": f"Bearer {_write_token()}"},
+            )
+        if response.status_code in {401, 403}:
+            raise EduzzApiError("Token Eduzz sem autenticação ou escopo de escrita necessário")
+        if response.status_code < 200 or response.status_code >= 300:
+            raise EduzzApiError(f"Solicitação de reativação Eduzz recusada (HTTP {response.status_code})")
+    except EduzzApiError:
+        raise
+    except (httpx.TimeoutException, httpx.HTTPError):
+        # The provider may have accepted the request before the connection failed.
+        raise EduzzReactivationUncertain("Resultado da solicitação de reativação é incerto; não repetir automaticamente") from None
+
+    for attempt in range(REACTIVATION_VERIFICATION_ATTEMPTS):
+        if attempt:
+            await asyncio.sleep(REACTIVATION_VERIFICATION_INTERVAL_SECONDS)
+        verified = await verify_subscription(sub_id)
+        if verified.status == "upToDate":
+            from datetime import datetime, timezone
+            due_raw = verified.next_due_at or verified.current_due_at
+            try:
+                due = datetime.fromisoformat((due_raw or "").replace("Z", "+00:00"))
+            except ValueError:
+                due = None
+            if (verified.product_verified and verified.frequency_type == "monthly"
+                    and verified.frequency_value == 1 and verified.price_currency == "BRL"
+                    and verified.price_value is not None
+                    and int(verified.price_value * 100) == expected_monthly_price_cents
+                    and verified.pending_charges == 0
+                    and due is not None and due.tzinfo is not None and due > datetime.now(timezone.utc)):
+                return verified
+            raise EduzzReactivationUncertain("Contrato reativado, mas produto, preço ou próxima cobrança diverge do ledger")
+        if verified.status != "suspended":
+            raise EduzzReactivationUncertain("Estado da assinatura mudou sem confirmação segura")
+    raise EduzzReactivationPending("Eduzz aceitou a solicitação, mas ainda não confirmou a reativação")
 
 
 async def verify_invoice(subscription_id: str, invoice_id: str) -> VerifiedInvoice:
