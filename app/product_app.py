@@ -324,6 +324,14 @@ class ServiceReviewSubmissionInput(StrictModel):
     cpf: str = Field(min_length=11, max_length=20)
     password: str | None = Field(default=None, min_length=12, max_length=128)
     privacy_consent: bool
+    confirm_service_received: bool
+
+    @field_validator("confirm_service_received")
+    @classmethod
+    def require_completed_service_confirmation(cls, value: bool) -> bool:
+        if value is not True:
+            raise ValueError("Confirme que você recebeu o atendimento informado")
+        return value
 
     @field_validator("full_name")
     @classmethod
@@ -5133,12 +5141,13 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                         id=uuid.uuid4(), invitation_id=invitation.id, professional_id=profile.id,
                         reviewer_account_id=account.id, stars=data.stars, status="pending_email",
                         email_verified_at=None, submitted_at=now, created_at=now,
+                        service_recipient_confirmed=data.confirm_service_received,
                     )
                     db.add(review)
                     db.add(AuditEvent(
                         id=uuid.uuid4(), actor_account_id=account.id,
                         action="service_review.submitted_pending_email", target_type="service_review",
-                        target_id=str(review.id), details={"professional_id": str(profile.id), "stars": data.stars, "raw_cpf_stored": False},
+                        target_id=str(review.id), details={"professional_id": str(profile.id), "stars": data.stars, "raw_cpf_stored": False, "service_recipient_confirmed": data.confirm_service_received},
                     ))
             else:
                 session_row = db.get(AccountSession, session_result[0].id, with_for_update=True)
@@ -5188,12 +5197,13 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     id=uuid.uuid4(), invitation_id=invitation.id, professional_id=profile.id,
                     reviewer_account_id=reviewer.id, stars=data.stars, status="pending_review",
                     email_verified_at=now, submitted_at=now, created_at=now,
+                    service_recipient_confirmed=data.confirm_service_received,
                 )
                 db.add(review)
                 db.add(AuditEvent(
                     id=uuid.uuid4(), actor_account_id=reviewer.id,
                     action="service_review.submitted", target_type="service_review",
-                    target_id=str(review.id), details={"professional_id": str(profile.id), "stars": data.stars},
+                    target_id=str(review.id), details={"professional_id": str(profile.id), "stars": data.stars, "service_recipient_confirmed": data.confirm_service_received},
                 ))
 
             if mail_token is not None:
@@ -6060,6 +6070,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     "profession_code": profile.profession_code,
                     "reviewer_email_masked": masked,
                     "service_completed_at": service_completed_at.isoformat(),
+                    "service_recipient_confirmed": bool(review.service_recipient_confirmed),
                     "submitted_at": review.submitted_at.isoformat(),
                 })
             return {"items": items, "page": page, "page_size": page_size, "total": total, "pages": max(1, (total + page_size - 1) // page_size), "public_visibility": "private_until_professional_policy_approval"}
@@ -6106,6 +6117,8 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     raise HTTPException(403, "Conflito de interesse na moderação")
             elif reviewer_id in {target.account_id, review.reviewer_account_id}:
                 raise HTTPException(403, "Conflito de interesse na moderação")
+            if data.decision == "approved" and not review.service_recipient_confirmed:
+                raise HTTPException(409, "O avaliador precisa confirmar que recebeu o atendimento")
             if data.decision == "approved":
                 try:
                     award_points_for_event(db, account_id=review.reviewer_account_id, event_key="review.submitted", source_reference=str(review.id), at=datetime.now(timezone.utc))

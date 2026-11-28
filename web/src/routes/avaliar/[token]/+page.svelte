@@ -14,6 +14,7 @@
   let password = $state('');
   let stars = $state(0);
   let consent = $state(false);
+  let confirmServiceReceived = $state(false);
   let sending = $state(false);
   let error = $state('');
   let notice = $state('');
@@ -68,7 +69,7 @@
       const response = await fetch('/api/v1/public/service-reviews', {
         method: 'POST', credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json', 'X-Conecta-Request': 'product', ...(signedIn ? { 'X-CSRF-Token': csrfToken() } : {}) },
-        body: JSON.stringify({ token, stars, full_name: fullName, email, phone, cpf, password: signedIn ? null : password, privacy_consent: consent })
+        body: JSON.stringify({ token, stars, full_name: fullName, email, phone, cpf, password: signedIn ? null : password, privacy_consent: consent, confirm_service_received: confirmServiceReceived })
       });
       const result = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(apiErrorMessage(result, 'Não foi possível enviar. Confira os dados e tente novamente.'));
@@ -104,6 +105,7 @@
       <label>Telefone com DDD<input bind:value={phone} required type="tel" minlength="10" maxlength="24" autocomplete="tel" /></label>
       <label>CPF<input bind:value={cpf} required inputmode="numeric" minlength="11" maxlength="20" autocomplete="off" /></label>
       {#if !signedIn}<label>Crie uma senha<input bind:value={password} required type="password" minlength="12" maxlength="128" autocomplete="new-password" /><small>Use ao menos 12 caracteres. Você poderá entrar no Conecta com esta conta.</small></label>{/if}
+      <label class="consent"><input bind:checked={confirmServiceReceived} type="checkbox" required /><span>Confirmo que recebi e concluí o atendimento com este profissional. Não inclua informações clínicas ou detalhes confidenciais.</span></label>
       <label class="consent"><input bind:checked={consent} type="checkbox" required /><span>Li o aviso de privacidade. Usaremos estes dados para criar/acessar minha conta, validar e moderar esta avaliação. Minha identidade e nota não serão exibidas publicamente.</span></label>
       {#if error}<p class="alert" role="alert">{error}</p>{/if}{#if notice}<p class="success" role="status">{notice}</p>{/if}
       <button class="submit" type="submit" disabled={sending}>{sending ? 'Enviando…' : 'Enviar avaliação privada'}</button>

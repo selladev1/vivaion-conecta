@@ -10,6 +10,7 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     BigInteger,
+    Boolean,
     ForeignKey,
     ForeignKeyConstraint,
     Index,
@@ -116,6 +117,7 @@ class ServiceReview(Base):
     professional_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("professional_profiles.id", ondelete="RESTRICT"), nullable=False)
     reviewer_account_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("accounts.id", ondelete="RESTRICT"), nullable=False)
     stars: Mapped[int] = mapped_column(Integer, nullable=False)
+    service_recipient_confirmed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     status: Mapped[str] = mapped_column(String(24), nullable=False, default="pending_email")
     email_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     submitted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)

@@ -513,3 +513,22 @@ def test_eduzz_relay_health_status_is_sanitized(monkeypatch):
         raise httpx.ConnectError("not available", request=request)
     monkeypatch.setattr(product_app.httpx, "get", fail)
     assert product_app.eduzz_relay_health_status() == "unavailable"
+
+
+def test_service_review_submission_requires_recipient_confirmation():
+    import pytest
+    from pydantic import ValidationError
+    from app.product_app import ServiceReviewSubmissionInput
+
+    payload = {
+        "token": "a" * 32, "stars": 5, "full_name": "Pessoa Teste",
+        "email": "pessoa@example.test", "phone": "41999998888",
+        "cpf": "52998224725", "password": "senha-de-teste-123",
+        "privacy_consent": True,
+    }
+    with pytest.raises(ValidationError):
+        ServiceReviewSubmissionInput.model_validate(payload)
+    with pytest.raises(ValidationError):
+        ServiceReviewSubmissionInput.model_validate({**payload, "confirm_service_received": False})
+    accepted = ServiceReviewSubmissionInput.model_validate({**payload, "confirm_service_received": True})
+    assert accepted.confirm_service_received is True

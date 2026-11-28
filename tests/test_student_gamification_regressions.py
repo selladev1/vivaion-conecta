@@ -249,6 +249,7 @@ def test_moderated_review_awards_both_sides_once_and_stays_private(setup_api, mo
             id=review_id, invitation_id=invitation_id, professional_id=profile_id,
             reviewer_account_id=reviewer_id, stars=4, status="pending_review",
             email_verified_at=now, submitted_at=now,
+            service_recipient_confirmed=True,
         ))
         point_rule(db, "review.submitted", points=2)
         point_rule(db, "review.received", points=1)
@@ -269,6 +270,43 @@ def test_moderated_review_awards_both_sides_once_and_stays_private(setup_api, mo
         assert db.get(ServiceReview, review_id).status == "approved"
         awards = db.scalars(select(GamificationPointEntry).order_by(GamificationPointEntry.points_delta)).all()
         assert [(row.account_id, row.points_delta) for row in awards] == [(reviewer_id, 2), (owner_id, 4)]
+
+
+def test_unconfirmed_service_recipient_cannot_earn_review_points(setup_api, monkeypatch):
+    engine, _mailer, client = setup_api
+    monkeypatch.setenv("CONECTA_ADMIN_HMAC_SECRET", SECRET)
+    now = datetime.now(timezone.utc)
+    owner_id, reviewer_id, profile_id, invitation_id, review_id = [uuid.uuid4() for _ in range(5)]
+    with Session(engine) as db, db.begin():
+        db.add_all([
+            Account(id=owner_id, email_normalized="synthetic-unconfirmed-owner@example.test", status="active"),
+            Account(id=reviewer_id, email_normalized="synthetic-unconfirmed-reviewer@example.test", status="active"),
+        ])
+        db.add(ProfessionalProfile(id=profile_id, account_id=owner_id, profession_code="fono",
+                                   professional_status="approved", suspended=False))
+        db.add(ServiceReviewInvitation(
+            id=invitation_id, professional_id=profile_id, issuer_account_id=owner_id,
+            token_hash=hashlib.sha256(b"synthetic-unconfirmed-review").hexdigest(),
+            service_completed_at=now, status="used", expires_at=now + timedelta(days=1),
+            claimed_account_id=reviewer_id, claimed_at=now, used_at=now,
+        ))
+        db.add(ServiceReview(
+            id=review_id, invitation_id=invitation_id, professional_id=profile_id,
+            reviewer_account_id=reviewer_id, stars=5, status="pending_review",
+            email_verified_at=now, submitted_at=now, service_recipient_confirmed=False,
+        ))
+        point_rule(db, "review.submitted", points=2)
+        point_rule(db, "review.received", points=1)
+    path = "/api/v1/admin/service-reviews/decision"
+    body = json.dumps({"review_id": str(review_id), "decision": "approved",
+                       "reason": "Confirmação de atendimento ausente"}, separators=(",", ":")).encode()
+    response = client.post(path, content=body, headers=sign(
+        "POST", path, body, "conecta:reviews:write", str(uuid.uuid4()), str(uuid.uuid4()),
+        reviewer_conecta_account="unlinked"))
+    assert response.status_code == 409, response.text
+    with Session(engine) as db:
+        assert db.get(ServiceReview, review_id).status == "pending_review"
+        assert db.scalar(select(GamificationPointEntry)) is None
 
 
 def test_verified_referral_badges_do_not_require_a_points_rule(game_session):
@@ -552,6 +590,7 @@ def test_signed_moderator_cannot_approve_own_or_unattested_service_rating(setup_
             id=review_id, invitation_id=invitation_id, professional_id=profile_id,
             reviewer_account_id=evaluator_id, stars=3, status="pending_review",
             email_verified_at=now, submitted_at=now,
+            service_recipient_confirmed=True,
         ))
         point_rule(db, "review.submitted", points=2)
         point_rule(db, "review.received", points=1)
@@ -599,6 +638,7 @@ def test_local_staff_cannot_approve_own_service_rating(setup_api, local_actor):
             id=review_id, invitation_id=invitation_id, professional_id=profile_id,
             reviewer_account_id=evaluator_id, stars=4, status="pending_review",
             email_verified_at=now, submitted_at=now,
+            service_recipient_confirmed=True,
         ))
         session_cookie, csrf_cookie, _session = create_session(db, moderator_id)
     client.cookies.set("conecta_session", session_cookie)
