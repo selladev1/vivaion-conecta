@@ -66,6 +66,10 @@ def seed_pause(engine):
     return subscription_id, operation_id, due, desired_until
 
 
+async def no_pending_invoice_list(_subscription_id):
+    return True
+
+
 def signed_post(client, operation_id):
     body = json.dumps({
         "operation_id": str(operation_id),
@@ -95,6 +99,7 @@ def test_confirmed_manual_pause_freezes_verified_paid_remainder(pause_api, monke
     engine, client = pause_api
     subscription_id, operation_id, due, desired_until = seed_pause(engine)
     monkeypatch.setattr(eduzz_api, "verify_subscription", mock_verified("contract-paused-001", due))
+    monkeypatch.setattr(eduzz_api, "verify_no_pending_invoices", no_pending_invoice_list)
 
     response = signed_post(client, operation_id)
     assert response.status_code == 200, response.text
@@ -127,6 +132,7 @@ def test_unconfirmed_or_canceled_contract_stays_in_review(pause_api, monkeypatch
     monkeypatch.setattr(eduzz_api, "verify_subscription", mock_verified(
         "contract-paused-001", due, status="canceled", interruption_type="cancel",
     ))
+    monkeypatch.setattr(eduzz_api, "verify_no_pending_invoices", no_pending_invoice_list)
 
     response = signed_post(client, operation_id)
     assert response.status_code == 409
@@ -148,10 +154,29 @@ def test_pending_or_unreported_invoice_blocks_pause_credit(pause_api, monkeypatc
         return VerifiedSubscription(**{**result.__dict__, "pending_charges": pending_charges})
 
     monkeypatch.setattr(eduzz_api, "verify_subscription", verify_with_pending)
+    monkeypatch.setattr(eduzz_api, "verify_no_pending_invoices", no_pending_invoice_list)
 
     response = signed_post(client, operation_id)
     assert response.status_code == 409
     assert "cobrança pendente" in response.json()["detail"]
+    with Session(engine) as db:
+        assert db.get(CommercialSubscription, subscription_id).status == "active"
+        assert db.get(CommercialSubscriptionOperation, operation_id).status == "review"
+        assert db.scalars(select(PaidCycleCredit)).all() == []
+
+
+def test_open_or_uncertain_invoice_blocks_pause_credit(pause_api, monkeypatch):
+    from app.services import eduzz_api
+    engine, client = pause_api
+    subscription_id, operation_id, due, _desired_until = seed_pause(engine)
+    monkeypatch.setattr(eduzz_api, "verify_subscription", mock_verified("contract-paused-001", due))
+    # The subscription counter reports zero, but the invoice list detects an
+    # already-issued open bill.
+    async def has_open(_subscription_id):
+        return False
+    monkeypatch.setattr(eduzz_api, "verify_no_pending_invoices", has_open)
+    response = signed_post(client, operation_id)
+    assert response.status_code == 409
     with Session(engine) as db:
         assert db.get(CommercialSubscription, subscription_id).status == "active"
         assert db.get(CommercialSubscriptionOperation, operation_id).status == "review"

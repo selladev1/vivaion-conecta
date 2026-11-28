@@ -9,14 +9,14 @@ O suporte informou que suspender uma assinatura preserva o intervalo restante at
 
 1. Antes do benefício começar ou da próxima renovação — o que ocorrer primeiro — o Conecta cria uma pendência no Dashboard. A fila mostra a conta, assinatura mascarada, produto Conecta 3161694, próxima cobrança consultada, fim estimado do benefício e estado da assinatura. Ordenar pela próxima cobrança mais próxima e sinalizar vencimentos urgentes.
 2. Um funcionário autorizado abre o MyEduzz e suspende a assinatura correta. O Dashboard registra operador e horário; não pede credenciais Eduzz nem automatiza a interface.
-3. O Conecta consulta a API e aguarda o estado suspenso, o horário da suspensão, a próxima data de vencimento e a confirmação de zero cobranças pendentes. Até todos esses dados serem confirmados, a pendência permanece urgente e o saldo pago não é considerado congelado.
+3. O Conecta consulta a API e aguarda o estado suspenso, o horário da suspensão, a próxima data de vencimento, zero cobranças pendentes e nenhuma fatura aberta ou financeiramente não finalizada na lista de faturas. Até todos esses dados serem confirmados, a pendência permanece urgente e o saldo pago não é considerado congelado.
 4. Só após confirmação, o ledger registra um crédito separado com o intervalo restante demonstrado pela Eduzz e a evidência da consulta. Preservar pagamento, vencimento original e eventos. Divergências vão para revisão financeira.
 5. Enquanto benefício ou crédito estiver vigente, nenhuma cobrança ou reativação é iniciada. Quando ambos terminarem, criar pendência de reativação. A reativação API só poderá ser ativada após homologar contrato, idempotência, autorização do titular, efeito sobre a próxima cobrança e recuperação após timeout. Uma resposta “solicitação aceita” não conclui a operação: consultar novamente e aguardar estado confirmado.
 6. Não reativar automaticamente se houver cancelamento voluntário, chargeback/reembolso pendente, identidade de assinatura incerta ou dados divergentes.
 
 ## Confirmações ainda necessárias à Eduzz
 
-- A suspensão interrompe faturas já emitidas e ainda não vencidas ou apenas preserva o período restante? Até confirmação, o Conecta bloqueia o registro de saldo se houver cobrança pendente ou se a API não informar esse total.
+- A suspensão interrompe faturas já emitidas e ainda não vencidas ou apenas preserva o período restante? Até confirmação, o Conecta exige que o contador de cobranças pendentes seja zero e a lista da API não contenha fatura aberta nem estado financeiro não finalizado.
 - Existe duração máxima para uma assinatura suspensa?
 - Em sandbox, os campos de período e próxima cobrança após suspender representam exatamente o saldo pago a preservar?
 - Em sandbox, como a reativação altera a próxima cobrança? Como evitar duplicidade após timeout?

@@ -458,6 +458,43 @@ async def reactivate_subscription(subscription_id: str, *, expected_monthly_pric
     raise EduzzReactivationPending("Eduzz aceitou a solicitação, mas ainda não confirmou a reativação")
 
 
+async def verify_no_pending_invoices(subscription_id: str) -> bool:
+    """Return true only when Eduzz lists no open or financially unresolved invoices.
+
+    The subscription `charges.pending` counter is useful but does not identify
+    which invoice is still open. The read-only invoice endpoint is checked before
+    a manual pause can convert paid time into a local protected credit.
+    """
+    sub_id = _identifier(subscription_id, "da assinatura")
+    payload = await _get_json(f"subscriptions/{quote(sub_id, safe='')}/invoices")
+    if isinstance(payload, dict) and isinstance(payload.get("data"), dict):
+        payload = payload["data"]
+    rows = payload.get("items") if isinstance(payload, dict) else payload
+    if not isinstance(rows, list) or len(rows) > 1000:
+        raise EduzzApiError("Formato da lista de faturas Eduzz inválido")
+
+    known_statuses = {
+        "open", "processing", "paid", "canceled", "waitingDocuments", "waitingRefund",
+        "refunded", "analysing", "duplicated", "expired", "recovering", "internal",
+        "trial", "deleted", "waitingPayment", "refused", "overdue", "scheduled",
+        "negotiated", "partialRefund",
+    }
+    settled_statuses = {"paid", "canceled", "refunded", "expired", "duplicated", "internal", "trial", "deleted", "refused"}
+    for invoice in rows:
+        if not isinstance(invoice, dict):
+            raise EduzzApiError("Formato de fatura Eduzz inválido")
+        if str(invoice.get("subscriptionId", "")).strip() != sub_id:
+            raise EduzzApiError("A lista contém fatura de outra assinatura")
+        status = invoice.get("status")
+        if not isinstance(status, str) or status not in known_statuses:
+            raise EduzzApiError("Estado de fatura Eduzz desconhecido")
+        # `partialRefund`, disputes, negotiated bills and all non-terminal states
+        # remain for an operator to reconcile; do not infer their charge effect.
+        if status not in settled_statuses:
+            return False
+    return True
+
+
 async def verify_invoice(subscription_id: str, invoice_id: str) -> VerifiedInvoice:
     """Find one invoice in the subscription response and verify its product."""
     sub_id = _identifier(subscription_id, "da assinatura")

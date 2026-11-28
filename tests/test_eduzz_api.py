@@ -60,6 +60,37 @@ def test_subscription_rejects_identifier_mismatch_and_marks_other_product(monkey
     assert result.product_verified is False
 
 
+def test_invoice_list_clear_requires_all_rows_to_be_settled(monkeypatch):
+    async def fake_get_json(path):
+        assert path == "subscriptions/sub-123/invoices"
+        return {"items": [
+            {"id": "inv-paid", "subscriptionId": "sub-123", "status": "paid"},
+            {"id": "inv-canceled", "subscriptionId": "sub-123", "status": "canceled"},
+        ]}
+
+    monkeypatch.setattr(eduzz_api, "_get_json", fake_get_json)
+    assert asyncio.run(eduzz_api.verify_no_pending_invoices("sub-123")) is True
+
+    async def open_invoice(_path):
+        return {"items": [{"id": "inv-open", "subscriptionId": "sub-123", "status": "open"}]}
+
+    monkeypatch.setattr(eduzz_api, "_get_json", open_invoice)
+    assert asyncio.run(eduzz_api.verify_no_pending_invoices("sub-123")) is False
+
+
+@pytest.mark.parametrize("invoice", [
+    {"id": "inv-1", "subscriptionId": "other-sub", "status": "paid"},
+    {"id": "inv-1", "subscriptionId": "sub-123", "status": "newProviderStatus"},
+])
+def test_invoice_list_fails_closed_for_mismatched_or_unknown_invoice(monkeypatch, invoice):
+    async def fake_get_json(_path):
+        return {"items": [invoice]}
+
+    monkeypatch.setattr(eduzz_api, "_get_json", fake_get_json)
+    with pytest.raises(eduzz_api.EduzzApiError):
+        asyncio.run(eduzz_api.verify_no_pending_invoices("sub-123"))
+
+
 def test_invoice_verification_checks_invoice_subscription_and_product(monkeypatch):
     async def fake_get_json(path):
         assert path == "subscriptions/sub-123/invoices"

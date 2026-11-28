@@ -2394,6 +2394,15 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 409,
                 "A Eduzz ainda informa cobrança pendente ou não verificável; confira as faturas no MyEduzz e mantenha a operação em revisão financeira",
             )
+        try:
+            invoices_clear = await eduzz_api.verify_no_pending_invoices(subscription_id)
+        except eduzz_api.EduzzApiError:
+            raise HTTPException(503, "Não foi possível conferir a lista de faturas da Eduzz") from None
+        if not invoices_clear:
+            raise HTTPException(
+                409,
+                "A Eduzz lista fatura aberta ou situação financeira não finalizada; confira no MyEduzz e mantenha a operação em revisão financeira",
+            )
 
         try:
             due_raw = verified.next_due_at or verified.current_due_at
