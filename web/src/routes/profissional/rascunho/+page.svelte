@@ -6,7 +6,7 @@
   type Draft = { status?: string; version_id: string; profession_code: string; content: { modes?: string[]; audiences?: string[]; topics?: string[]; accepting?: boolean; display_name?: string; headline?: string; city?: string; state?: string; about?: string; education?: string; experience?: string; public_contact_whatsapp?: string; public_contact_consent?: boolean; public_photo_consent?: boolean; registry_name?: string; registry_number?: string; registry_state?: string; specialty_registration?: string } };
   type AccessSeal = { nature: string; status: string; access_released_at: string; benefit_months: number };
   type CompletionSeal = { nature: string; status: string; completed_at: string };
-  type ProfessionRule = { code: string; label: string; classification: string; council_name: string; requires_registration: boolean; registry_name_required?: boolean; registry_number_required?: boolean; registry_state_required?: boolean; required_document_types: string[]; specialty_document_required: boolean; guidance: string };
+  type ProfessionRule = { code: string; label: string; classification: string; council_name: string; requires_registration: boolean; registry_name_required?: boolean; registry_number_required?: boolean; registry_state_required?: boolean; required_document_types: string[]; required_document_any_of?: string[]; specialty_document_required: boolean; guidance: string };
   let professions = $state<ProfessionRule[]>([]);
   const modeOptions: Record<string, string> = { online: 'Online', presencial: 'Presencial', hibrido: 'Híbrido' };
   let audienceOptions = $state<Record<string, string>>({});
@@ -164,7 +164,7 @@
         versionId = draft.version_id;
         profession = draft.profession_code;
         const draftRule = professions.find((item) => item.code === draft.profession_code);
-        documentType = draftRule?.required_document_types?.[0] ?? 'professional_registration';
+        documentType = draftRule?.required_document_types?.[0] ?? draftRule?.required_document_any_of?.[0] ?? 'professional_registration';
         displayName = draft.content.display_name ?? '';
         headline = draft.content.headline ?? '';
         city = draft.content.city ?? '';
@@ -332,7 +332,7 @@
     {#if reviewStatus !== 'pending_review' && !loadFailed}
     <form onsubmit={save} oninput={() => { dirty = true; }}>
       <label>Nome profissional<input bind:value={displayName} required minlength="2" maxlength="100" autocomplete="name" placeholder="Como deseja aparecer no perfil" /></label>
-      <label>Profissão ou área<select bind:value={profession} required>{#each professions as item}<option value={item.code}>{item.label}</option>{/each}</select><small>Alterar a profissão depois poderá exigir nova avaliação.</small></label>
+      <label>Profissão ou área<select bind:value={profession} required onchange={(event) => { const rule = professions.find((item) => item.code === event.currentTarget.value); documentType = rule?.required_document_types?.[0] ?? rule?.required_document_any_of?.[0] ?? 'professional_registration'; }}><option value="" disabled>Selecione sua área</option>{#each professions as item}<option value={item.code}>{item.label}</option>{/each}</select><small>Alterar a profissão depois poderá exigir nova avaliação.</small></label>
       {#if selectedRule}
         <div class="hint" role="note">{selectedRule.guidance} {selectedRule.requires_registration ? `Registro exigido: ${selectedRule.council_name}.` : 'A área não exige registro em conselho específico nesta configuração.'}</div>
       {/if}
@@ -371,7 +371,9 @@
     {#if versionId}
       <section class="documents">
         <h2>Documentos profissionais</h2>
-        <p>Comece pelo tipo de documento exigido para sua área. Para Psicologia, selecione registro profissional e informe os dados do CRP no perfil. A foto profissional é separada e não substitui essa comprovação. PDFs, JPGs ou PNGs de até 8 MB ficam privados e só a equipe autorizada pode acessá-los.</p>
+        <p>Comece pelo tipo de documento exigido para sua área. A foto profissional é separada e não substitui a comprovação. PDFs, JPGs ou PNGs de até 8 MB ficam privados e só a equipe autorizada pode acessá-los.</p>
+        {#if selectedRule?.required_document_any_of?.length}<p class="hint" role="note">Envie ao menos uma destas comprovações: {selectedRule.required_document_any_of.map((item) => ({diploma:'diploma ou formação',professional_registration:'registro profissional',specialty_certificate:'certificado ou título',other:'outra evidência documental'} as Record<string,string>)[item] ?? item).join(', ')}. A equipe verificará manualmente qual via se aplica.</p>{/if}
+        {#if selectedRule?.required_document_types?.length}<p class="hint" role="note">Documentos obrigatórios: {selectedRule.required_document_types.map((item) => ({diploma:'diploma ou formação',professional_registration:'registro profissional',specialty_certificate:'certificado ou título',other:'outra evidência documental'} as Record<string,string>)[item] ?? item).join(', ')}.</p>{/if}
         <form class="upload" onsubmit={uploadDocument}>
           <label>Tipo de documento<select bind:value={documentType}><option value="professional_registration">Registro profissional ou documento do órgão competente</option><option value="diploma">Diploma ou formação</option><option value="specialty_certificate">Título ou habilitação</option><option value="profile_photo">Foto profissional pública</option><option value="other">Outra comprovação profissional</option></select></label>
           <label>Escolha um documento<input bind:this={fileInput} type="file" accept={documentType === 'profile_photo' ? 'image/jpeg,image/png' : 'application/pdf,image/jpeg,image/png'} required /></label>

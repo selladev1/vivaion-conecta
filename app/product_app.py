@@ -594,6 +594,7 @@ class ProfessionalRequirementInput(StrictModel):
     registry_number_required: bool | None = None
     registry_state_required: bool | None = None
     required_document_types: list[str] = Field(default_factory=list, max_length=4)
+    required_document_any_of: list[str] = Field(default_factory=list, max_length=4)
     specialty_document_required: bool = False
     guidance: str = Field(min_length=8, max_length=1000)
     source_urls: list[str] = Field(min_length=1, max_length=10)
@@ -612,6 +613,14 @@ class ProfessionalRequirementInput(StrictModel):
         allowed = {"diploma", "professional_registration", "specialty_certificate", "other"}
         if len(values) != len(set(values)) or any(value not in allowed for value in values):
             raise ValueError("Invalid document requirement")
+        return values
+
+    @field_validator("required_document_any_of")
+    @classmethod
+    def validate_document_any_of(cls, values: list[str]) -> list[str]:
+        allowed = {"diploma", "professional_registration", "specialty_certificate", "other"}
+        if len(values) != len(set(values)) or any(value not in allowed for value in values):
+            raise ValueError("Invalid alternative document requirement")
         return values
 
     @field_validator("search_terms")
@@ -1087,7 +1096,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             for flag in ("registry_name_required", "registry_number_required", "registry_state_required"):
                 supplied = getattr(data, flag)
                 registration_policy[flag] = bool(prior_requirements.get(flag, True) if supplied is None else supplied)
-            requirement_data = {"council_name": data.council_name.strip(), "requires_registration": data.requires_registration, **registration_policy, "required_document_types": data.required_document_types, "specialty_document_required": data.specialty_document_required, "guidance": data.guidance.strip(), "search_terms": data.search_terms}
+            requirement_data = {"council_name": data.council_name.strip(), "requires_registration": data.requires_registration, **registration_policy, "required_document_types": data.required_document_types, "required_document_any_of": data.required_document_any_of, "specialty_document_required": data.specialty_document_required, "guidance": data.guidance.strip(), "search_terms": data.search_terms}
             row = ProfessionalRequirement(profession_code=data.profession_code, version=version, label=" ".join(data.label.split()), classification=data.classification, requirements=requirement_data, source_urls=data.source_urls, active=True, created_by=actor)
             db.add(row)
             db.add(AuditEvent(actor_account_id=None, action="professional.requirement_version_created", target_type="professional_requirement", target_id=f"{data.profession_code}:v{version}", details={"dashboard_actor_id": actor, "request_id": request_id, "classification": data.classification, "existing_submissions_unchanged": True}))
@@ -3207,7 +3216,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             for row in rows if isinstance(row, dict) and row.get("city") and row.get("state")
         })
         professions = {item.profession_code: item.label for item in active_rules}
-        return {"professions": professions, "profession_requirements": [{"code": item.profession_code, "label": item.label, "classification": item.classification, "council_name": item.requirements.get("council_name", ""), "requires_registration": bool(item.requirements.get("requires_registration")), "registry_name_required": bool(item.requirements.get("registry_name_required", True)), "registry_number_required": bool(item.requirements.get("registry_number_required", True)), "registry_state_required": bool(item.requirements.get("registry_state_required", True)), "required_document_types": item.requirements.get("required_document_types", []), "specialty_document_required": bool(item.requirements.get("specialty_document_required")), "guidance": item.requirements.get("guidance", "")} for item in active_rules],  "audiences": AUDIENCES, "topics": {key: value["label"] for key, value in TOPICS.items()}, "cities": cities, "has_public_professionals": bool(rows)}
+        return {"professions": professions, "profession_requirements": [{"code": item.profession_code, "label": item.label, "classification": item.classification, "council_name": item.requirements.get("council_name", ""), "requires_registration": bool(item.requirements.get("requires_registration")), "registry_name_required": bool(item.requirements.get("registry_name_required", True)), "registry_number_required": bool(item.requirements.get("registry_number_required", True)), "registry_state_required": bool(item.requirements.get("registry_state_required", True)), "required_document_types": item.requirements.get("required_document_types", []), "required_document_any_of": item.requirements.get("required_document_any_of", []), "specialty_document_required": bool(item.requirements.get("specialty_document_required")), "guidance": item.requirements.get("guidance", "")} for item in active_rules],  "audiences": AUDIENCES, "topics": {key: value["label"] for key, value in TOPICS.items()}, "cities": cities, "has_public_professionals": bool(rows)}
 
     @app.get("/api/v1/public/professionals/{professional_id}")
     def public_professional_profile(professional_id: str):
@@ -5781,6 +5790,9 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             missing_documents = set(requirements.get("required_document_types", [])) - clean_document_types
             if missing_documents:
                 raise HTTPException(409, "Envie os documentos obrigatórios para esta área profissional")
+            alternative_documents = set(requirements.get("required_document_any_of", []))
+            if alternative_documents and not alternative_documents.intersection(clean_document_types):
+                raise HTTPException(409, "Envie ao menos um dos tipos de comprovação aceitos para esta área profissional")
             if requirements.get("specialty_document_required") and (not content.get("specialty_registration", "").strip() or "specialty_certificate" not in clean_document_types):
                 raise HTTPException(409, "Informe a qualificação e envie o documento comprobatório exigido")
             snapshot = {"profession_code": active_requirement.profession_code, "version": active_requirement.version, "label": active_requirement.label, "classification": active_requirement.classification, "requirements": requirements, "source_urls": active_requirement.source_urls}

@@ -1115,6 +1115,83 @@ def test_profile_submission_requires_professional_evidence_not_only_public_photo
     assert submitted.status_code == 202 and submitted.json()["status"] == "pending_review"
 
 
+def test_public_profession_catalog_exposes_alternative_evidence_rules(setup_api):
+    engine, _mailer, client = setup_api
+    with Session(engine) as db, db.begin():
+        db.add(ProfessionalRequirement(
+            id=uuid.uuid4(), profession_code="musicoterapia", version=1,
+            label="Musicoterapia", classification="regulated_profession",
+            requirements={"requires_registration": False, "required_document_types": [],
+                          "required_document_any_of": ["diploma", "specialty_certificate", "other"]},
+            source_urls=["https://example.test/law"], active=True, created_by="test",
+        ))
+    response = client.get("/api/v1/public/catalog")
+    assert response.status_code == 200
+    rule = next(item for item in response.json()["profession_requirements"] if item["code"] == "musicoterapia")
+    assert rule["required_document_any_of"] == ["diploma", "specialty_certificate", "other"]
+
+
+def test_profile_submission_enforces_one_of_legal_evidence_documents(setup_api, tmp_path, monkeypatch):
+    import app.product_app as product_app
+    import app.services.documents as documents_service
+
+    engine, _mailer, client = setup_api
+    storage = tmp_path / "private"
+    monkeypatch.setenv("CONECTA_DOCUMENT_STORAGE", str(storage))
+    original_store = documents_service.store_private_document
+    monkeypatch.setattr(product_app, "store_private_document", lambda data, *, storage_root:
+        original_store(data, storage_root=storage_root, scanner=lambda _path: "clean"))
+    with Session(engine) as db, db.begin():
+        db.add(ProfessionalRequirement(
+            id=uuid.uuid4(), profession_code="musicoterapia", version=1,
+            label="Musicoterapia", classification="regulated_profession",
+            requirements={"requires_registration": False, "required_document_types": [],
+                          "required_document_any_of": ["diploma", "specialty_certificate", "other"]},
+            source_urls=["https://example.test/law"], active=True, created_by="test",
+        ))
+        account = Account(id=uuid.uuid4(), email_normalized="music-therapist@example.test", status="active")
+        db.add(account)
+        db.flush()
+        session_token, csrf, _row = create_session(db, account.id)
+    client.cookies.set("conecta_session", session_token)
+    client.cookies.set("conecta_csrf", csrf)
+    draft = client.put("/api/v1/professionals/draft", json={
+        "profession_code": "musicoterapia", "display_name": "Profissional em revisão",
+        "headline": "Musicoterapia", "city": "São Paulo", "state": "SP",
+        "about": "Atendimento musicoterapêutico com comprovação de formação.",
+    }, headers={**WRITE_HEADERS, "X-CSRF-Token": csrf})
+    assert draft.status_code == 200
+    version_id = draft.json()["version_id"]
+    photo = client.post(
+        f"/api/v1/professionals/documents?version_id={version_id}&document_type=profile_photo",
+        content=b"\x89PNG\r\n\x1a\nprofile photo",
+        headers={**WRITE_HEADERS, "X-CSRF-Token": csrf, "Content-Type": "application/octet-stream"},
+    )
+    assert photo.status_code == 202
+    non_alternative_evidence = client.post(
+        f"/api/v1/professionals/documents?version_id={version_id}&document_type=professional_registration",
+        content=b"%PDF-1.4\nnot an accepted alternative route",
+        headers={**WRITE_HEADERS, "X-CSRF-Token": csrf, "Content-Type": "application/octet-stream"},
+    )
+    assert non_alternative_evidence.status_code == 202
+    blocked = client.post("/api/v1/professionals/submit", json={}, headers={
+        **WRITE_HEADERS, "X-CSRF-Token": csrf,
+    })
+    assert blocked.status_code == 409
+    assert "tipos de comprovação aceitos" in blocked.json()["detail"].casefold()
+
+    evidence = client.post(
+        f"/api/v1/professionals/documents?version_id={version_id}&document_type=specialty_certificate",
+        content=b"%PDF-1.4\nqualification evidence",
+        headers={**WRITE_HEADERS, "X-CSRF-Token": csrf, "Content-Type": "application/octet-stream"},
+    )
+    assert evidence.status_code == 202
+    submitted = client.post("/api/v1/professionals/submit", json={}, headers={
+        **WRITE_HEADERS, "X-CSRF-Token": csrf,
+    })
+    assert submitted.status_code == 202 and submitted.json()["status"] == "pending_review"
+
+
 def test_clean_document_human_review_and_commercial_publication_gate(setup_api, tmp_path, monkeypatch):
     import app.product_app as product_app
     import app.services.documents as documents_service

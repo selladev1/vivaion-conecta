@@ -43,6 +43,23 @@ def test_quarantined_required_document_waits_for_scan():
     assert result["requires_human_decision"] is True
 
 
+def test_one_of_professional_evidence_options_requires_any_clean_allowed_document():
+    snapshot = {"requirements": {"required_document_any_of": ["diploma", "specialty_certificate", "other"]}}
+    missing = build_professional_pre_review({}, snapshot, [{"document_type": "profile_photo", "scan_status": "clean"}])
+    check = next(item for item in missing["checks"] if item["key"] == "alternative_documents")
+    assert check["status"] == "fail"
+
+    quarantined = build_professional_pre_review({}, snapshot, [{"document_type": "diploma", "scan_status": "quarantined"}])
+    check = next(item for item in quarantined["checks"] if item["key"] == "alternative_documents")
+    assert check["status"] == "waiting"
+
+    verified = build_professional_pre_review({}, snapshot, [{"document_type": "specialty_certificate", "scan_status": "clean"}])
+    check = next(item for item in verified["checks"] if item["key"] == "alternative_documents")
+    assert check["status"] == "pass"
+    assert verified["requires_human_decision"] is True
+    assert verified["automatic_approval"] is False
+
+
 def test_specialty_requirement_needs_both_text_and_clean_certificate():
     result = build_professional_pre_review(
         {"specialty_registration": "Psiquiatria"},

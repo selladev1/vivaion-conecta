@@ -71,6 +71,18 @@ def build_professional_pre_review(
     else:
         add("required_documents", "Documentos exigidos pela profissão", "pass", "A regra vigente não exige tipos adicionais de documento.")
 
+    any_of_docs = requirements.get("required_document_any_of", [])
+    any_of_docs = [str(item) for item in any_of_docs] if isinstance(any_of_docs, list) else []
+    if any_of_docs:
+        present_options = set(any_of_docs).intersection(document_types)
+        clean_options = set(any_of_docs).intersection(clean_types)
+        if not present_options:
+            add("alternative_documents", "Comprovação por uma das vias aceitas", "fail", "Envie ao menos um destes tipos: " + ", ".join(any_of_docs) + ".")
+        elif not clean_options:
+            add("alternative_documents", "Comprovação por uma das vias aceitas", "waiting", "A comprovação escolhida aguarda verificação de segurança.")
+        else:
+            add("alternative_documents", "Comprovação por uma das vias aceitas", "pass", "Há uma comprovação de uma das vias aceitas verificada.")
+
     if requirements.get("requires_registration"):
         required_fields = []
         if requirements.get("registry_name_required", True):
