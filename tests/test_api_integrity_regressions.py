@@ -13,7 +13,8 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from app.db.models import (
-    Account, AuditEvent, Base, CommercialEntitlement, DashboardAdminRequest,
+    Account, AuditEvent, Base, CommercialEntitlement, CommercialSubscription,
+    CommercialSubscriptionOperation, DashboardAdminRequest,
     ProfessionalDocument, ProfessionalProfile, ProfessionalRequirement, ProfileVersion,
     StaffMembership,
 )
@@ -470,3 +471,44 @@ def test_admin_profession_filters_follow_database_catalog_including_inactive_cat
         malformed = base + "?profession=not-a-code"
         rejected = client.get(malformed, headers=admin_headers("GET", malformed))
         assert rejected.status_code == 422
+
+
+
+def test_subscription_operations_are_paginated_by_nearest_billing_deadline(api):
+    engine, client, _ = api
+    now = datetime.now(timezone.utc)
+    operation_ids = {}
+    with Session(engine) as db, db.begin():
+        for index, due_in_days in enumerate((20, 1, 5)):
+            account = Account(
+                id=uuid.uuid4(), email_normalized=f"billing-{index}@example.test", status="active",
+            )
+            db.add(account)
+            db.flush()
+            subscription = CommercialSubscription(
+                id=uuid.uuid4(), account_id=account.id, provider="eduzz",
+                provider_subscription_id=f"synthetic-contract-{index}", status="active",
+                monthly_price_cents=990, policy_version=1,
+                next_billing_at=now + timedelta(days=due_in_days),
+            )
+            db.add(subscription)
+            db.flush()
+            operation = CommercialSubscriptionOperation(
+                id=uuid.uuid4(), subscription_id=subscription.id,
+                operation_key=f"synthetic-operation-{index}", action="pause", status="review",
+                desired_until=now + timedelta(days=90), last_error_code="eduzz_manual_pause_required",
+            )
+            db.add(operation)
+            operation_ids[due_in_days] = str(operation.id)
+
+    base = "/api/v1/admin/subscriptions"
+    first_path = base + "?subscription_page=1&payment_page=1&event_page=1&operation_page=1&page_size=1"
+    first = client.get(first_path, headers=admin_headers("GET", first_path, permission="conecta:subscriptions:read"))
+    assert first.status_code == 200, first.text
+    assert first.json()["subscription_operations_pagination"] == {"page": 1, "pages": 3, "total": 3}
+    assert first.json()["subscription_operations"][0]["id"] == operation_ids[1]
+
+    second_path = base + "?subscription_page=1&payment_page=1&event_page=1&operation_page=2&page_size=1"
+    second = client.get(second_path, headers=admin_headers("GET", second_path, permission="conecta:subscriptions:read"))
+    assert second.status_code == 200, second.text
+    assert second.json()["subscription_operations"][0]["id"] == operation_ids[5]

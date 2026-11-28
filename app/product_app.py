@@ -1375,8 +1375,8 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
     @app.get("/api/v1/admin/subscriptions")
     def dashboard_admin_subscriptions(request: Request, subscription_page: int = 1,
                                       payment_page: int = 1, event_page: int = 1,
-                                      page_size: int = 50):
-        if min(subscription_page, payment_page, event_page, page_size) < 1 or page_size > 100:
+                                      operation_page: int = 1, page_size: int = 50):
+        if min(subscription_page, payment_page, event_page, operation_page, page_size) < 1 or page_size > 100:
             raise HTTPException(422, "Parâmetros de paginação inválidos")
         identity = verify_dashboard_admin_request(request, "conecta:subscriptions:read")
         with session_factory() as db:
@@ -1513,6 +1513,12 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             checkout_attention_count = int(db.scalar(select(func.count()).select_from(CommercialCheckoutAttempt).where(
                 CommercialCheckoutAttempt.status.in_(["initiating", "processing", "review"]),
             )) or 0)
+            operation_attention = CommercialSubscriptionOperation.status.in_(
+                ("queued", "retry", "processing", "review")
+            )
+            operation_total = int(db.scalar(select(func.count()).select_from(
+                CommercialSubscriptionOperation
+            ).where(operation_attention)) or 0)
             operation_rows = db.execute(
                 select(
                     CommercialSubscriptionOperation,
@@ -1521,8 +1527,15 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     CommercialSubscription.next_billing_at,
                 )
                 .join(CommercialSubscription, CommercialSubscription.id == CommercialSubscriptionOperation.subscription_id)
-                .where(CommercialSubscriptionOperation.status.in_(("queued", "retry", "processing", "review")))
-                .order_by(CommercialSubscriptionOperation.created_at.desc()).limit(100)
+                .where(operation_attention)
+                # Surface the closest renewal deadline first; an old, low-priority
+                # task must not hide a pause due today beyond the first 100 rows.
+                .order_by(
+                    CommercialSubscription.next_billing_at.asc().nullslast(),
+                    CommercialSubscriptionOperation.created_at.asc(),
+                    CommercialSubscriptionOperation.id,
+                )
+                .limit(page_size).offset((operation_page - 1) * page_size)
             ).all()
             operation_counts = db.execute(select(
                 CommercialSubscriptionOperation.status, func.count()
@@ -1577,6 +1590,11 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     "canceled_at": row.canceled_at.isoformat() if row.canceled_at else None,
                     "updated_at": row.updated_at.isoformat() if row.updated_at else None,
                 } for row, email in subscription_rows],
+                "subscription_operations_pagination": {
+                    "page": operation_page,
+                    "pages": max(1, (operation_total + page_size - 1) // page_size),
+                    "total": operation_total,
+                },
                 "subscription_operations": [{
                     "id": str(row.id),
                     "provider_subscription_id": provider_id,
