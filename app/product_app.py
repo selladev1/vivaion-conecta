@@ -38,6 +38,7 @@ from app.taxonomy import PROFESSIONS, AUDIENCES, TOPICS, normalize, phrase, priv
 from app.search import search_catalog
 from app.services.profile_drafts import get_profile_draft, save_profile_draft
 from app.services.readiness import database_schema_ready, expected_product_revisions
+from app.services import eduzz_api
 from app.services.paid_balance import PaidBalanceReviewRequired, balance_snapshot, reconcile_paid_credits
 from app.services.student_benefits import (
     BENEFIT_TIMEZONE, apply_student_product_event, calculate_student_benefit_period,
@@ -777,7 +778,7 @@ def eduzz_checkout_configuration() -> tuple[bool, str | None, str | None]:
     parsed = urlsplit(raw_url)
     if not raw_url or parsed.scheme != "https" or parsed.hostname != "chk.eduzz.com" or parsed.username or parsed.password or parsed.fragment:
         return False, "checkout_not_configured", None
-    if not os.getenv("CONECTA_EDUZZ_ACCESS_TOKEN", "").strip():
+    if not eduzz_api.is_configured():
         return False, "eduzz_api_read_not_configured", None
     if len(os.getenv("CONECTA_EDUZZ_WEBHOOK_SECRET", "").strip()) < 32:
         return False, "receiver_not_configured", None
@@ -1482,7 +1483,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 }
 
             eduzz_receiver_configured = len(os.getenv("CONECTA_EDUZZ_WEBHOOK_SECRET", "").strip()) >= 32
-            eduzz_api_configured = bool(os.getenv("CONECTA_EDUZZ_ACCESS_TOKEN", "").strip())
+            eduzz_api_configured = eduzz_api.is_configured()
             eduzz_checkout_configured = bool(os.getenv("CONECTA_EDUZZ_CHECKOUT_URL", "").strip())
             eduzz_checkout_ready, eduzz_checkout_block_reason, _eduzz_checkout_url = eduzz_checkout_configuration()
             checkout_attention = db.execute(
@@ -2447,7 +2448,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 ProviderEvent.processing_status == "received",
             )) or 0)
             eduzz_receiver_configured = len(os.getenv("CONECTA_EDUZZ_WEBHOOK_SECRET", "").strip()) >= 32
-            eduzz_api_configured = bool(os.getenv("CONECTA_EDUZZ_ACCESS_TOKEN", "").strip())
+            eduzz_api_configured = eduzz_api.is_configured()
             eduzz_checkout_configured = bool(os.getenv("CONECTA_EDUZZ_CHECKOUT_URL", "").strip())
             eduzz_checkout_ready, eduzz_checkout_block_reason, _eduzz_checkout_url = eduzz_checkout_configuration()
             appmax_receiver_configured = all(os.getenv(key, "").strip() for key in (
