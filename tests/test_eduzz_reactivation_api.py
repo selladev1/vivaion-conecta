@@ -22,9 +22,11 @@ def subscription(status: str) -> dict:
     }
 
 
-def test_reactivation_is_disabled_without_both_write_gate_and_token(monkeypatch):
-    monkeypatch.setenv("CONECTA_EDUZZ_WRITE_ACCESS_TOKEN", "synthetic-token")
-    monkeypatch.delenv("CONECTA_EDUZZ_REACTIVATION_ENABLED", raising=False)
+def test_reactivation_is_disabled_without_write_oauth_app_and_feature_gate(monkeypatch):
+    monkeypatch.setenv("CONECTA_EDUZZ_WRITE_ACCESS_TOKEN", "legacy-static-token-is-ignored")
+    monkeypatch.delenv("CONECTA_EDUZZ_WRITE_OAUTH_CLIENT_ID", raising=False)
+    monkeypatch.delenv("CONECTA_EDUZZ_WRITE_OAUTH_CLIENT_SECRET", raising=False)
+    monkeypatch.setenv("CONECTA_EDUZZ_REACTIVATION_ENABLED", "true")
     called = False
 
     async def forbidden_get(_path):
@@ -39,7 +41,8 @@ def test_reactivation_is_disabled_without_both_write_gate_and_token(monkeypatch)
 
 
 def test_reactivation_post_must_be_followed_by_verified_active_contract(monkeypatch):
-    monkeypatch.setenv("CONECTA_EDUZZ_WRITE_ACCESS_TOKEN", "synthetic-write-token")
+    monkeypatch.setenv("CONECTA_EDUZZ_WRITE_OAUTH_CLIENT_ID", "synthetic-client-id")
+    monkeypatch.setenv("CONECTA_EDUZZ_WRITE_OAUTH_CLIENT_SECRET", "synthetic-client-secret")
     monkeypatch.setenv("CONECTA_EDUZZ_REACTIVATION_ENABLED", "true")
     responses = iter([subscription("suspended"), subscription("upToDate")])
 
@@ -50,6 +53,11 @@ def test_reactivation_post_must_be_followed_by_verified_active_contract(monkeypa
         return None
 
     monkeypatch.setattr(asyncio, "sleep", no_wait)
+
+    async def synthetic_write_token(**_kwargs):
+        return "synthetic-write-token"
+
+    monkeypatch.setattr(eduzz_api, "_write_token", synthetic_write_token)
 
     class FakeClient:
         async def __aenter__(self):
@@ -71,7 +79,8 @@ def test_reactivation_post_must_be_followed_by_verified_active_contract(monkeypa
 
 
 def test_uncertain_post_is_never_treated_as_completed_or_retried(monkeypatch):
-    monkeypatch.setenv("CONECTA_EDUZZ_WRITE_ACCESS_TOKEN", "synthetic-write-token")
+    monkeypatch.setenv("CONECTA_EDUZZ_WRITE_OAUTH_CLIENT_ID", "synthetic-client-id")
+    monkeypatch.setenv("CONECTA_EDUZZ_WRITE_OAUTH_CLIENT_SECRET", "synthetic-client-secret")
     monkeypatch.setenv("CONECTA_EDUZZ_REACTIVATION_ENABLED", "1")
 
     async def fake_get(_path):
@@ -87,13 +96,18 @@ def test_uncertain_post_is_never_treated_as_completed_or_retried(monkeypatch):
         async def post(self, url, *, headers):
             raise httpx.ReadTimeout("synthetic timeout", request=httpx.Request("POST", url))
 
+    async def synthetic_write_token(**_kwargs):
+        return "synthetic-write-token"
+
+    monkeypatch.setattr(eduzz_api, "_write_token", synthetic_write_token)
     monkeypatch.setattr(eduzz_api, "_get_json", fake_get)
     monkeypatch.setattr(eduzz_api.httpx, "AsyncClient", lambda **_kwargs: FakeClient())
     with pytest.raises(eduzz_api.EduzzReactivationUncertain):
         asyncio.run(eduzz_api.reactivate_subscription("subscription-123", expected_monthly_price_cents=990))
 
 def test_reactivation_refuses_to_write_when_pending_eduzz_charges_exist(monkeypatch):
-    monkeypatch.setenv("CONECTA_EDUZZ_WRITE_ACCESS_TOKEN", "synthetic-write-token")
+    monkeypatch.setenv("CONECTA_EDUZZ_WRITE_OAUTH_CLIENT_ID", "synthetic-client-id")
+    monkeypatch.setenv("CONECTA_EDUZZ_WRITE_OAUTH_CLIENT_SECRET", "synthetic-client-secret")
     monkeypatch.setenv("CONECTA_EDUZZ_REACTIVATION_ENABLED", "true")
     payload = subscription("suspended")
     payload["charges"]["pending"] = 1
@@ -114,9 +128,77 @@ def test_reactivation_refuses_to_write_when_pending_eduzz_charges_exist(monkeypa
         async def post(self, *_args, **_kwargs):
             raise AssertionError("reactivation must not proceed with pending charges")
 
+    async def synthetic_write_token(**_kwargs):
+        return "synthetic-write-token"
+
+    monkeypatch.setattr(eduzz_api, "_write_token", synthetic_write_token)
     monkeypatch.setattr(eduzz_api, "_get_json", fake_get)
     monkeypatch.setattr(eduzz_api.httpx, "AsyncClient", lambda **_kwargs: FakeClient())
     with pytest.raises(eduzz_api.EduzzApiError, match="cobrança pendente"):
         asyncio.run(eduzz_api.reactivate_subscription("subscription-123", expected_monthly_price_cents=990))
     assert calls == 1
+
+def test_write_oauth_token_is_cached_and_refreshed_without_persisting(monkeypatch):
+    monkeypatch.setenv("CONECTA_EDUZZ_WRITE_OAUTH_CLIENT_ID", "write-client-id")
+    monkeypatch.setenv("CONECTA_EDUZZ_WRITE_OAUTH_CLIENT_SECRET", "write-client-secret")
+    monkeypatch.setattr(eduzz_api, "_write_oauth_token_cache", None)
+    monkeypatch.setattr(eduzz_api, "_write_oauth_token_expires_at", None)
+    minted = []
+
+    class FakeClient:
+        async def __aenter__(self): return self
+        async def __aexit__(self, *_args): return False
+        async def post(self, url, *, headers, json):
+            assert url == eduzz_api.TOKEN_URL
+            assert headers["Accept"] == "application/json"
+            assert json == {"grant_type": "client_credentials", "client_id": "write-client-id", "client_secret": "write-client-secret"}
+            minted.append(len(minted) + 1)
+            return httpx.Response(200, json={"access_token": f"write-token-{len(minted)}", "token_type": "Bearer", "expires_in": 3600}, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(eduzz_api.httpx, "AsyncClient", lambda **_kwargs: FakeClient())
+    first = asyncio.run(eduzz_api._write_token())
+    cached = asyncio.run(eduzz_api._write_token())
+    refreshed = asyncio.run(eduzz_api._write_token(force_refresh=True, rejected_token=first))
+    assert first == cached == "write-token-1"
+    assert refreshed == "write-token-2"
+    assert len(minted) == 2
+
+
+def test_reactivation_retries_once_after_rejected_oauth_token(monkeypatch):
+    monkeypatch.setenv("CONECTA_EDUZZ_WRITE_OAUTH_CLIENT_ID", "synthetic-client-id")
+    monkeypatch.setenv("CONECTA_EDUZZ_WRITE_OAUTH_CLIENT_SECRET", "synthetic-client-secret")
+    monkeypatch.setenv("CONECTA_EDUZZ_REACTIVATION_ENABLED", "true")
+    responses = iter([subscription("suspended"), subscription("upToDate")])
+    issued = iter(["expired-token", "refreshed-token"])
+    refresh_calls = []
+
+    async def fake_get(_path): return next(responses)
+    async def fake_write_token(*, force_refresh=False, rejected_token=None):
+        refresh_calls.append((force_refresh, rejected_token))
+        return next(issued)
+    async def no_wait(_seconds): return None
+    monkeypatch.setattr(asyncio, "sleep", no_wait)
+    monkeypatch.setattr(eduzz_api, "_get_json", fake_get)
+    monkeypatch.setattr(eduzz_api, "_write_token", fake_write_token)
+
+    class FakeClient:
+        def __init__(self): self.posts = 0
+        async def __aenter__(self): return self
+        async def __aexit__(self, *_args): return False
+        async def post(self, url, *, headers):
+            self.posts += 1
+            token = headers["Authorization"]
+            assert url.endswith("/subscriptions/subscription-123/reactivate")
+            if self.posts == 1:
+                assert token == "Bearer expired-token"
+                return httpx.Response(401, request=httpx.Request("POST", url))
+            assert token == "Bearer refreshed-token"
+            return httpx.Response(200, json={"message": "accepted"}, request=httpx.Request("POST", url))
+
+    client = FakeClient()
+    monkeypatch.setattr(eduzz_api.httpx, "AsyncClient", lambda **_kwargs: client)
+    result = asyncio.run(eduzz_api.reactivate_subscription("subscription-123", expected_monthly_price_cents=990))
+    assert result.status == "upToDate"
+    assert client.posts == 2
+    assert refresh_calls == [(False, None), (True, "expired-token")]
 

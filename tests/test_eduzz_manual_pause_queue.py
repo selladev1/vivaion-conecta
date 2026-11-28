@@ -142,7 +142,8 @@ def test_eduzz_reactivation_stays_review_when_write_gate_is_off(monkeypatch):
     now = datetime(2026, 11, 27, 12, tzinfo=timezone.utc)
     account_id, subscription_id = uuid.uuid4(), uuid.uuid4()
     monkeypatch.delenv("CONECTA_EDUZZ_REACTIVATION_ENABLED", raising=False)
-    monkeypatch.delenv("CONECTA_EDUZZ_WRITE_ACCESS_TOKEN", raising=False)
+    monkeypatch.delenv("CONECTA_EDUZZ_WRITE_OAUTH_CLIENT_ID", raising=False)
+    monkeypatch.delenv("CONECTA_EDUZZ_WRITE_OAUTH_CLIENT_SECRET", raising=False)
     with factory() as session:
         session.add(Account(id=account_id, email_normalized="eduzz-off@example.test", status="active"))
         session.add(CommercialSubscription(
@@ -168,7 +169,8 @@ def test_eduzz_reactivation_queues_only_with_write_gate_and_advances_existing_re
     now = datetime(2026, 11, 27, 12, tzinfo=timezone.utc)
     account_id, subscription_id = uuid.uuid4(), uuid.uuid4()
     monkeypatch.setenv("CONECTA_EDUZZ_REACTIVATION_ENABLED", "true")
-    monkeypatch.setenv("CONECTA_EDUZZ_WRITE_ACCESS_TOKEN", "synthetic-write-token")
+    monkeypatch.setenv("CONECTA_EDUZZ_WRITE_OAUTH_CLIENT_ID", "synthetic-client-id")
+    monkeypatch.setenv("CONECTA_EDUZZ_WRITE_OAUTH_CLIENT_SECRET", "synthetic-client-secret")
     with factory() as session:
         session.add(Account(id=account_id, email_normalized="eduzz-on@example.test", status="active"))
         session.add(CommercialSubscription(

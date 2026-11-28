@@ -1,7 +1,8 @@
 """Conecta HML Eduzz client with read verification and gated reactivation.
 
 Read operations require myeduzz_subscriptions_read. Reactivation additionally
-requires a separate write token and an explicit disabled-by-default feature flag.
+requires a separate write-scoped OAuth application and an explicit
+disabled-by-default feature flag.
 This module never logs or returns buyer PII.
 """
 from __future__ import annotations
@@ -25,6 +26,9 @@ REACTIVATION_VERIFICATION_INTERVAL_SECONDS = 1.5
 _oauth_token_cache: str | None = None
 _oauth_token_expires_at: float | None = None
 _oauth_token_lock = asyncio.Lock()
+_write_oauth_token_cache: str | None = None
+_write_oauth_token_expires_at: float | None = None
+_write_oauth_token_lock = asyncio.Lock()
 _SUBSCRIPTION_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,96}$")
 _ALLOWED_SUBSCRIPTION_STATUSES = frozenset({
     "upToDate", "awaitingPayment", "late", "canceled", "defaulter",
@@ -81,20 +85,19 @@ def _oauth_client_credentials() -> tuple[str, str] | None:
     return (client_id, client_secret) if client_id and client_secret else None
 
 
+def _write_oauth_client_credentials() -> tuple[str, str] | None:
+    client_id = os.getenv("CONECTA_EDUZZ_WRITE_OAUTH_CLIENT_ID", "").strip()
+    client_secret = os.getenv("CONECTA_EDUZZ_WRITE_OAUTH_CLIENT_SECRET", "").strip()
+    return (client_id, client_secret) if client_id and client_secret else None
+
+
 def is_configured() -> bool:
     return _oauth_client_credentials() is not None
 
 
 def reactivation_enabled() -> bool:
     enabled = os.getenv("CONECTA_EDUZZ_REACTIVATION_ENABLED", "").strip().lower() in {"1", "true", "yes"}
-    return enabled and bool(os.getenv("CONECTA_EDUZZ_WRITE_ACCESS_TOKEN", "").strip())
-
-
-def _write_token() -> str:
-    value = os.getenv("CONECTA_EDUZZ_WRITE_ACCESS_TOKEN", "").strip()
-    if not value:
-        raise EduzzApiError("Credencial OAuth de escrita Eduzz não configurada")
-    return value
+    return enabled and _write_oauth_client_credentials() is not None
 
 
 def _identifier(value: str, label: str) -> str:
@@ -169,6 +172,72 @@ async def _token(*, force_refresh: bool = False, rejected_token: str | None = No
         # until rejected; a 401 causes exactly one coordinated refresh and retry.
         _oauth_token_expires_at = time.monotonic() + max(1, ttl - min(60, max(5, ttl * 0.1))) if ttl else None
         return _oauth_token_cache
+
+
+async def _write_token(*, force_refresh: bool = False, rejected_token: str | None = None) -> str:
+    """Get a write-scoped app token independently from the read-only app.
+
+    Eduzz keeps one active token per app, so the credential pair must belong
+    to a dedicated HML app. The token stays in memory and is renewed after
+    expiry or one HTTP 401.
+    """
+    global _write_oauth_token_cache, _write_oauth_token_expires_at
+    credentials = _write_oauth_client_credentials()
+    if credentials is None:
+        raise EduzzApiError("Credencial OAuth de escrita Eduzz não configurada")
+
+    now = time.monotonic()
+    if rejected_token and _write_oauth_token_cache != rejected_token and _write_oauth_token_cache:
+        return _write_oauth_token_cache
+    if not force_refresh and _write_oauth_token_cache and (
+        _write_oauth_token_expires_at is None or now < _write_oauth_token_expires_at
+    ):
+        return _write_oauth_token_cache
+
+    async with _write_oauth_token_lock:
+        now = time.monotonic()
+        if rejected_token and _write_oauth_token_cache != rejected_token and _write_oauth_token_cache:
+            return _write_oauth_token_cache
+        if not force_refresh and _write_oauth_token_cache and (
+            _write_oauth_token_expires_at is None or now < _write_oauth_token_expires_at
+        ):
+            return _write_oauth_token_cache
+        client_id, client_secret = credentials
+        try:
+            async with httpx.AsyncClient(
+                timeout=httpx.Timeout(5.0, connect=1.0),
+                trust_env=False,
+                follow_redirects=False,
+            ) as client:
+                response = await client.post(
+                    TOKEN_URL,
+                    headers={"Accept": "application/json"},
+                    json={"grant_type": "client_credentials", "client_id": client_id, "client_secret": client_secret},
+                )
+            if response.status_code in {401, 403}:
+                raise EduzzApiError("Aplicativo Eduzz sem autorização para emitir token de escrita")
+            if response.status_code < 200 or response.status_code >= 300:
+                raise EduzzApiError(f"Autenticação de escrita Eduzz falhou (HTTP {response.status_code})")
+            payload = response.json()
+        except EduzzApiError:
+            raise
+        except httpx.TimeoutException:
+            raise EduzzApiError("Tempo esgotado ao autenticar a escrita na Eduzz") from None
+        except (httpx.HTTPError, ValueError):
+            raise EduzzApiError("Não foi possível autenticar a escrita na Eduzz") from None
+
+        token = payload.get("access_token") if isinstance(payload, dict) else None
+        token_type = payload.get("token_type") if isinstance(payload, dict) else None
+        if (not isinstance(token, str) or not token.strip() or len(token) > 8192
+                or (token_type is not None and str(token_type).lower() != "bearer")):
+            raise EduzzApiError("A Eduzz retornou uma credencial de escrita inválida")
+        try:
+            ttl = max(0, int(payload.get("expires_in", 0)))
+        except (TypeError, ValueError, OverflowError):
+            ttl = 0
+        _write_oauth_token_cache = token.strip()
+        _write_oauth_token_expires_at = time.monotonic() + max(1, ttl - min(60, max(5, ttl * 0.1))) if ttl else None
+        return _write_oauth_token_cache
 
 
 async def _get_json(path: str) -> Any:
@@ -420,10 +489,17 @@ async def reactivate_subscription(subscription_id: str, *, expected_monthly_pric
             trust_env=False,
             follow_redirects=False,
         ) as client:
+            token = await _write_token()
             response = await client.post(
                 url,
-                headers={"Accept": "application/json", "Authorization": f"Bearer {_write_token()}"},
+                headers={"Accept": "application/json", "Authorization": f"Bearer {token}"},
             )
+            if response.status_code == 401:
+                token = await _write_token(force_refresh=True, rejected_token=token)
+                response = await client.post(
+                    url,
+                    headers={"Accept": "application/json", "Authorization": f"Bearer {token}"},
+                )
         if response.status_code in {401, 403}:
             raise EduzzApiError("Token Eduzz sem autenticação ou escopo de escrita necessário")
         if response.status_code < 200 or response.status_code >= 300:

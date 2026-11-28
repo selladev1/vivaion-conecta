@@ -93,3 +93,7 @@ Fontes oficiais: [OAuth de aplicação](https://developers.eduzz.com/docs/api/ap
 O catálogo foi consultado com GET pela credencial já mantida no webhook existente (somente em memória durante a consulta): produto ativo `3161694`, R$ 9,90/mês; oferta única `2406162`, “Oferta Base”, R$ 9,90. O checkout canônico devolvido pela oferta é `https://chk.eduzz.com/u2px72ll`. O checkout enviado pelo titular abre o mesmo produto, mas não coincide com o URL da oferta na API. O HML foi configurado com o URL canônico. A flag de homologação continua desligada e o sistema não iniciou compra nem cobrança.
 
 A consulta pontual não substitui o aplicativo OAuth dedicado do Conecta: as credenciais de leitura e escrita continuam ausentes do ambiente HML. A API e o schema estão prontos (`healthz=ok`, `readyz=ready`); relay, BFF, web, sidecar Student e timers HML estão ativos. Antes de liberar cobrança: provisionar OAuth de leitura, validar oferta na administração e executar compra controlada autorizada. Antes de automatizar reativação: provisionar escrita separada e homologar o efeito na próxima cobrança.
+
+## Segurança do OAuth para reativação — 28/11/2026
+
+O cliente HML não aceita mais access token fixo para escrita. A reativação futura usará um aplicativo OAuth distinto do app somente-leitura, tokens em memória e renovação coordenada após expiração/401. O novo provisionador `tools/provision_eduzz_hml_write_credentials.py` nunca ativa a feature flag; ela fica forçada a `false`, e o POST de reativação continua bloqueado até homologação explícita.
