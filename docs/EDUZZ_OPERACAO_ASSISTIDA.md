@@ -97,3 +97,13 @@ A consulta pontual não substitui o aplicativo OAuth dedicado do Conecta: as cre
 ## Segurança do OAuth para reativação — 28/11/2026
 
 O cliente HML não aceita mais access token fixo para escrita. A reativação futura usará um aplicativo OAuth distinto do app somente-leitura, tokens em memória e renovação coordenada após expiração/401. O novo provisionador `tools/provision_eduzz_hml_write_credentials.py` nunca ativa a feature flag; ela fica forçada a `false`, e o POST de reativação continua bloqueado até homologação explícita.
+
+## Verificação HML pós-release OAuth — 28/11/2026
+
+- Release do produto HML: `3b18e5939dd08e1e1b465a10495fd85e9fc2fdbe`. A API responde `healthz=ok` e `readyz=ready`; a interface pública, rascunho profissional e painel administrativo respondem HTTP 200. O BFF administrativo retorna 401 sem autenticação, como esperado.
+- Os testes do produto passaram com **302 aprovados e 2 ignorados**; `compileall` e `git diff --check` passaram. O typecheck/build do frontend e o typecheck/build do BFF também passaram; 7 testes focados do BFF passaram.
+- No banco HML, as oito regras Student ativas correspondem à política definida: pós 12 meses, formação 6, curso livre 3 e evento, imersão, mentoria, seminário e outros 3. A política comercial ativa é R$ 9,90/mês, carência de 60 dias e pausa durante benefício Student. A regra de início dos benefícios antigos em 07/12/2026 está coberta por teste de regressão.
+- ClamAV e timers de outbox, avisos e sincronização estão ativos; armazenamento de documentos HML é privado (`0700`). SMTP e segredo do emissor Student estão configurados no arquivo root-only.
+- **Gates financeiros permanecem fechados:** nenhum OAuth está instalado no serviço Conecta; checkout homologado e reativação automática permanecem falsos. Nenhuma compra ou cobrança real foi realizada. O provisionador de leitura e o novo provisionador de escrita estão disponíveis no release; a ferramenta de escrita força a flag de reativação para `false`.
+
+A evidência comprova prontidão do código e do painel HML, mas não a integração Eduzz ponta a ponta. Para continuar, provisionar o app OAuth exclusivo de leitura; depois verificar a oferta autenticada no Dashboard e homologar o webhook e a compra. Credenciais de escrita só devem ser instaladas e reativação liberada depois de validar a próxima cobrança.
