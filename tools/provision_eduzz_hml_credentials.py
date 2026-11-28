@@ -10,6 +10,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 from urllib.error import HTTPError
 from urllib.request import HTTPSHandler, ProxyHandler, Request, build_opener
 
@@ -137,10 +138,16 @@ def main() -> int:
     restart = subprocess.run(["systemctl", "restart", "vivaion-conecta-product-hml-api.service"], check=False, capture_output=True)
     if restart.returncode != 0:
         raise RuntimeError("Credenciais salvas no arquivo root-only, mas a API HML não reiniciou")
-    active = subprocess.run(["systemctl", "is-active", "--quiet", "vivaion-conecta-product-hml-api.service"], check=False)
-    health = subprocess.run(["curl", "--max-time", "3", "-fsS", "http://127.0.0.1:8089/api/v1/healthz"], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    if active.returncode != 0 or health.returncode != 0:
-        raise RuntimeError("Credenciais salvas, mas a API HML não passou no health check")
+    ready = False
+    for _ in range(20):
+        active = subprocess.run(["systemctl", "is-active", "--quiet", "vivaion-conecta-product-hml-api.service"], check=False)
+        readiness = subprocess.run(["curl", "--max-time", "3", "-fsS", "http://127.0.0.1:8089/api/v1/readyz"], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if active.returncode == 0 and readiness.returncode == 0:
+            ready = True
+            break
+        time.sleep(1)
+    if not ready:
+        raise RuntimeError("Credenciais salvas, mas a API HML não passou no readiness check")
     print("Aplicativo Eduzz HML validado e credenciais instaladas em arquivo root-only.")
     print("Leituras testadas sem exibir dados: subscriptions=" + str(probe_results["subscriptions"]) + ", product_3161694=" + str(probe_results["products"]) + ", offers=" + str(probe_results["offers"]) + ".")
     print("API Conecta HML reiniciada e saudável; nenhuma cobrança foi realizada.")
