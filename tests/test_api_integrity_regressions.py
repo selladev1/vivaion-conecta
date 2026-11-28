@@ -506,6 +506,10 @@ def test_subscription_operations_are_paginated_by_nearest_billing_deadline(api):
     first = client.get(first_path, headers=admin_headers("GET", first_path, permission="conecta:subscriptions:read"))
     assert first.status_code == 200, first.text
     assert first.json()["subscription_operations_pagination"] == {"page": 1, "pages": 3, "total": 3}
+    assert first.json()["eduzz_manual_pause_attention"] == {
+        "overdue": 0, "within_24_hours": 1, "within_7_days": 2,
+        "within_30_days": 3, "without_billing_date": 0, "total": 3,
+    }
     assert first.json()["subscription_operations"][0]["id"] == operation_ids[1]
 
     second_path = base + "?subscription_page=1&payment_page=1&event_page=1&operation_page=2&page_size=1"

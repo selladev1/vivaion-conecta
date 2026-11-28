@@ -1519,6 +1519,42 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             operation_total = int(db.scalar(select(func.count()).select_from(
                 CommercialSubscriptionOperation
             ).where(operation_attention)) or 0)
+            pause_now = datetime.now(timezone.utc)
+            manual_pause_attention = and_(
+                CommercialSubscription.provider == "eduzz",
+                CommercialSubscriptionOperation.action == "pause",
+                CommercialSubscriptionOperation.status == "review",
+                CommercialSubscriptionOperation.last_error_code == "eduzz_manual_pause_required",
+            )
+            manual_pause_count = int(db.scalar(select(func.count())
+                .select_from(CommercialSubscriptionOperation)
+                .join(CommercialSubscription, CommercialSubscription.id == CommercialSubscriptionOperation.subscription_id)
+                .where(manual_pause_attention)) or 0)
+
+            def count_manual_pauses(condition) -> int:
+                return int(db.scalar(select(func.count())
+                    .select_from(CommercialSubscriptionOperation)
+                    .join(CommercialSubscription, CommercialSubscription.id == CommercialSubscriptionOperation.subscription_id)
+                    .where(manual_pause_attention, condition)) or 0)
+
+            next_billing = CommercialSubscription.next_billing_at
+            manual_pause_deadlines = {
+                "overdue": count_manual_pauses(next_billing.is_not(None) & (next_billing < pause_now)),
+                "within_24_hours": count_manual_pauses(and_(
+                    next_billing.is_not(None), next_billing >= pause_now,
+                    next_billing <= pause_now + timedelta(hours=24),
+                )),
+                "within_7_days": count_manual_pauses(and_(
+                    next_billing.is_not(None), next_billing >= pause_now,
+                    next_billing <= pause_now + timedelta(days=7),
+                )),
+                "within_30_days": count_manual_pauses(and_(
+                    next_billing.is_not(None), next_billing >= pause_now,
+                    next_billing <= pause_now + timedelta(days=30),
+                )),
+                "without_billing_date": count_manual_pauses(next_billing.is_(None)),
+            }
+            manual_pause_deadlines["total"] = manual_pause_count
             operation_rows = db.execute(
                 select(
                     CommercialSubscriptionOperation,
@@ -1590,6 +1626,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     "canceled_at": row.canceled_at.isoformat() if row.canceled_at else None,
                     "updated_at": row.updated_at.isoformat() if row.updated_at else None,
                 } for row, email in subscription_rows],
+                "eduzz_manual_pause_attention": manual_pause_deadlines,
                 "subscription_operations_pagination": {
                     "page": operation_page,
                     "pages": max(1, (operation_total + page_size - 1) // page_size),
