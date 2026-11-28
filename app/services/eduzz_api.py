@@ -379,9 +379,10 @@ async def verify_product_offer() -> dict[str, Any]:
     frequency = offer_recurrence.get("frequency") if isinstance(offer_recurrence.get("frequency"), dict) else offer_recurrence
     frequency_type = frequency.get("type") if isinstance(frequency, dict) else None
     frequency_value = _safe_int(frequency.get("value")) if isinstance(frequency, dict) else None
+    recurrence_data_available = bool(frequency_type)
     monthly_verified = frequency_type == "monthly" and frequency_value in {None, 1}
     offer_checkout = matched_offer.get("checkoutUrl") or matched_offer.get("checkout_url") if matched_offer else None
-    catalog_match = bool(
+    catalog_details_match = bool(
         product.get("status") == "active"
         and payment.get("type") == "subscription"
         and product_currency == "BRL"
@@ -389,8 +390,8 @@ async def verify_product_offer() -> dict[str, Any]:
         and matched_offer is not None
         and offer_currency == "BRL"
         and offer_amount == Decimal("9.90")
-        and monthly_verified
     )
+    catalog_match = catalog_details_match and monthly_verified
     return {
         "product_id": CONECTA_PRODUCT_ID,
         "product_name": str(product.get("name") or "")[:160],
@@ -403,6 +404,8 @@ async def verify_product_offer() -> dict[str, Any]:
         "offer_currency": offer_currency,
         "offer_price": str(offer_amount) if offer_amount is not None else None,
         "checkout_url_matches": matched_offer is not None,
+        "catalog_details_passed": catalog_details_match,
+        "monthly_recurrence_data_available": recurrence_data_available,
         "monthly_recurrence_verified": monthly_verified,
         "catalog_validation_passed": catalog_match,
         "checkout_released": False,

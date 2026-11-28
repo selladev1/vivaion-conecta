@@ -2656,11 +2656,19 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 "message": "A consulta Eduzz falhou ou o aplicativo não tem os escopos de leitura necessários.",
                 "catalog_validation": None,
             }
-        return {
-            "status": "catalog_validated" if result["catalog_validation_passed"] else "catalog_mismatch",
-            "message": "Produto e oferta conferidos pela API; a recorrência mensal ainda depende de confirmação.",
-            "catalog_validation": result,
-        }
+        if result["catalog_validation_passed"]:
+            status = "catalog_validated"
+            message = "Produto, oferta e recorrência mensal conferidos pela API."
+        elif result["catalog_details_passed"] and not result["monthly_recurrence_data_available"]:
+            status = "catalog_pending_manual_recurrence"
+            message = (
+                "Produto, preço e oferta conferem. A API de catálogo Eduzz não informa a periodicidade; "
+                "confirme a cobrança mensal no MyEduzz. O checkout continua fechado."
+            )
+        else:
+            status = "catalog_mismatch"
+            message = "Há divergência no produto, preço, oferta, checkout ou recorrência; revise no MyEduzz."
+        return {"status": status, "message": message, "catalog_validation": result}
 
     @app.get("/api/v1/admin/events")
     def dashboard_admin_events(request: Request):

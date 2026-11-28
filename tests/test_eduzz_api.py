@@ -259,6 +259,8 @@ def test_product_offer_validation_does_not_pass_without_monthly_recurrence(monke
     monkeypatch.setenv("CONECTA_EDUZZ_CHECKOUT_URL", "https://chk.eduzz.com/6W4GK7Z30Z")
     monkeypatch.setattr(eduzz_api, "_get_json", fake_get_json)
     result = asyncio.run(eduzz_api.verify_product_offer())
+    assert result["monthly_recurrence_data_available"] is False
+    assert result["catalog_details_passed"] is True
     assert result["monthly_recurrence_verified"] is False
     assert result["catalog_validation_passed"] is False
     assert result["checkout_released"] is False
