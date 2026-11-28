@@ -2386,6 +2386,14 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
         if (verified.subscription_id != subscription_id or not verified.product_verified
                 or verified.status != "suspended" or verified.interruption_type != "suspend"):
             raise HTTPException(409, "A API Eduzz não confirma suspensão deste contrato do Conecta")
+        # A pausa não comprova que faturas emitidas antes dela deixaram de ser
+        # cobradas. Não transforme o ciclo em saldo protegido quando a API ainda
+        # mostra cobranças pendentes ou não informa esse total.
+        if verified.pending_charges != 0:
+            raise HTTPException(
+                409,
+                "A Eduzz ainda informa cobrança pendente ou não verificável; confira as faturas no MyEduzz e mantenha a operação em revisão financeira",
+            )
 
         try:
             due_raw = verified.next_due_at or verified.current_due_at

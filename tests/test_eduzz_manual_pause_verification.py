@@ -134,3 +134,25 @@ def test_unconfirmed_or_canceled_contract_stays_in_review(pause_api, monkeypatch
         assert db.get(CommercialSubscription, subscription_id).status == "active"
         assert db.get(CommercialSubscriptionOperation, operation_id).status == "review"
         assert db.scalars(select(PaidCycleCredit)).all() == []
+
+
+@pytest.mark.parametrize("pending_charges", [1, None])
+def test_pending_or_unreported_invoice_blocks_pause_credit(pause_api, monkeypatch, pending_charges):
+    from app.services import eduzz_api
+    engine, client = pause_api
+    subscription_id, operation_id, due, _desired_until = seed_pause(engine)
+    base = mock_verified("contract-paused-001", due)
+
+    async def verify_with_pending(received_id):
+        result = await base(received_id)
+        return VerifiedSubscription(**{**result.__dict__, "pending_charges": pending_charges})
+
+    monkeypatch.setattr(eduzz_api, "verify_subscription", verify_with_pending)
+
+    response = signed_post(client, operation_id)
+    assert response.status_code == 409
+    assert "cobrança pendente" in response.json()["detail"]
+    with Session(engine) as db:
+        assert db.get(CommercialSubscription, subscription_id).status == "active"
+        assert db.get(CommercialSubscriptionOperation, operation_id).status == "review"
+        assert db.scalars(select(PaidCycleCredit)).all() == []
