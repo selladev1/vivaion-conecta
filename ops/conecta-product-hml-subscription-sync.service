@@ -1,5 +1,5 @@
 [Unit]
-Description=Vivaion Conecta HML sync benefit pause with Appmax sandbox
+Description=Vivaion Conecta HML subscription and benefit synchronization
 After=network-online.target postgresql.service
 Wants=network-online.target
 

@@ -278,4 +278,15 @@ A verificação atual substitui afirmações anteriores deste histórico que diz
 - O segredo do webhook HML está configurado, mas as credenciais OAuth dedicadas para consulta e escrita ainda não estão configuradas. A confirmação do produto/oferta acima usou apenas uma consulta pontual de leitura; ela não habilita o fluxo autenticado contínuo no serviço.
 - Timers HML de fila de e-mail, sincronização e lembretes estão ativos; API, web, BFF, relay Eduzz e sidecar Student reportaram `active`.
 
-**Próximo gate:** provisionar um aplicativo OAuth exclusivo do Conecta com leitura de produtos e assinaturas; validar a oferta pela tela administrativa; realizar uma compra controlada e autorizada para provar webhook, conciliação e acesso. A reativação requer credencial de escrita separada e teste controlado da data da próxima cobrança. Não habilitar checkout por apenas validar o catálogo.
+**Na verificação anterior:** ainda era necessário provisionar o OAuth e validar o catálogo. Essa etapa foi concluída na atualização de 28/11 abaixo. Permanecem a confirmação mensal no MyEduzz e o teste controlado e autorizado de compra, webhook, conciliação e acesso. A reativação requer credencial de escrita separada e teste controlado da data da próxima cobrança. Não habilitar checkout por apenas validar o catálogo.
+
+
+## Atualização de estado HML — 28/11/2026
+
+O aplicativo OAuth dedicado foi provisionado em `/etc/vivaion-conecta-product-hml-eduzz.env` com acesso restrito a `root` (`0600`) e validado pelo provisionador operacional. A validação confirmou OAuth e leitura do produto `3161694` e da lista de ofertas; nenhuma cobrança foi iniciada. O serviço da API HML reiniciou e passou no readiness check.
+
+A verificação do catálogo continua sem conseguir provar a periodicidade mensal, porque os campos da oferta consultados pela API não expõem essa informação. O operador deve confirmar no MyEduzz que a oferta `2406162` cobra R$ 9,90 por mês. O checkout permanece fechado até essa conferência e um teste ponta a ponta autorizado que prove compra, webhook, conciliação e ativação.
+
+As credenciais foram compartilhadas em uma conversa e devem ser rotacionadas no painel Eduzz; provisionar a nova credencial pelo prompt oculto da ferramenta HML. A integração existente encaminha eventos correspondentes ao produto Conecta para o relay isolado HML. Essa validação do roteamento não substitui uma notificação genuína da Eduzz.
+
+A descrição da unidade de sincronização foi tornada neutra quanto ao gateway: o worker processa filas de assinatura e benefício, enquanto a capacidade de reativação Eduzz segue desabilitada até existir credencial de escrita separada e homologação financeira.
