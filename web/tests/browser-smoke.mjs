@@ -38,7 +38,7 @@ before(async () => {
     await new Promise(resolve => setTimeout(resolve,50));
   }
   assert.equal(ready,true,'Local web process must answer');
-  browser = await chromium.launch({headless:true});
+  browser = await chromium.launch({headless:true,...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE ? {executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE} : {})});
 });
 after(async () => {
   await browser?.close();
