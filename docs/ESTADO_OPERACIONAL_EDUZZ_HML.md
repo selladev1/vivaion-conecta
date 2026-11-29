@@ -4,7 +4,29 @@
 
 Este documento prevalece sobre os trechos de planejamento histórico nos documentos `EDUZZ_API_READ_ADAPTER.md`, `EDUZZ_OPERACAO_ASSISTIDA.md` e `PLANO_INTEGRACAO_EDUZZ_CONECTA.md` quando houver divergência de estado.
 
-## Estado implantado
+## Estado revalidado nesta retomada — 29/11/2026
+
+Leia esta seção como fotografia operacional atual; as seções seguintes registram evidências e releases históricas.
+
+- **API HML:** `/srv/vivaion-conecta/product-hml/current` aponta para release `67d331b`; o processo ativo está com working directory nessa release. Banco em `alembic_version=0040_course_topics`. API de saúde local `/api/v1/healthz=200`.
+- **Dashboard integrado:** `/admin-dashboard/` no vhost HML serve a microinterface do Conecta (`200`). O Dashboard principal contém o módulo e encaminha a API para o BFF HML. BFF `/healthz=200`; API administrativa sem sessão `401`. O bundle servido contém as 11 áreas administrativas.
+- **Relay Eduzz:** release `57f983d24c26`, ativo em `127.0.0.1:8094`. O HMAC entre o webhook `webhookEduzz` ativo e o relay HML coincide; as chaves do relay e do receptor têm comprimento válido. Relay e API rejeitam requisições sem assinatura (`401`). A leitura direta da lista de webhooks pela API Eduzz continua sem os escopos opcionais `webhook_read`/`webhook_write`; isso não impede o caminho via relay.
+- **Catálogo Eduzz (consulta somente leitura):** produto `3161694` ativo, do tipo assinatura, valor `BRL 9,90`; oferta `2406162`, valor `BRL 9,90`; checkout configurado corresponde à oferta. A API não informa periodicidade mensal, então `monthly_recurrence_verified=false`; a confirmação comercial no MyEduzz continua pendente.
+- **Cobrança:** `CONECTA_SUBSCRIPTION_PROVIDER=eduzz`; checkout não homologado nem liberado. Não há eventos, tentativas de checkout, pagamentos ou assinaturas Eduzz no banco HML. A existência de relay ativo não substitui uma entrega real nem uma compra conciliada.
+- **Mensagens e lembretes:** timers HML de outbox e avisos estão ativos. A fila durável consultada não tinha pendências ou falhas; não foi possível provar entrega real de um aviso de benefício porque nenhum aviso estava vencendo.
+- **Validação nesta retomada:** produto `323 passed, 2 skipped`; BFF `3/3`; typecheck do Dashboard passou; smoke Playwright `2/2`, incluindo tolerância a resposta parcial da Eduzz e renderização das 11 seções. A primeira tentativa do Playwright não encontrou o Chromium default; a execução passou ao apontar para o binário Chromium instalado no host.
+- **Documentação regulatória:** [auditoria do catálogo profissional](AUDITORIA_REGULATORIA_CATALOGO_2026-11-29.md) registrada no worktree. Ela não altera critérios ativos e deixa explícita a revisão humana e jurídica necessária.
+
+### Próximos requisitos antes de declarar a homologação financeira completa
+
+1. Um operador comercial deve conferir no MyEduzz a recorrência mensal da oferta e registrar a declaração auditada na aba **Integrações**.
+2. A compra de teste de R$ 9,90 requer autorização explícita do titular, pois pode gerar cobrança. Até essa autorização, manter o checkout fechado.
+3. Após a compra autorizada, validar evento Eduzz real, fatura e contrato, conciliá-los com o ledger HML e confirmar o acesso comercial.
+4. Homologar separadamente a suspensão manual e uma futura reativação; o endpoint automático de reativação segue bloqueado.
+5. O Client Secret compartilhado na conversa precisa ser rotacionado antes da produção e atualizado pelo procedimento root-only. Não registrar seu valor neste documento.
+
+
+## Histórico — estado implantado
 
 - Release da API HML: `a4574ed`; release do Dashboard HML: `f6a1121`.
 - API responde `ready` com schema atual; web, BFF administrativo, relay Eduzz e API estão ativos.
