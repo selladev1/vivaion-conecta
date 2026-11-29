@@ -759,6 +759,23 @@ class StudentBenefitLedgerEntry(Base):
     )
 
 
+class StudentCourseCatalogMapping(Base):
+    """Conecta-owned search metadata keyed by the upstream Student course UUID."""
+    __tablename__ = "student_course_catalog_mappings"
+
+    student_course_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    course_title: Mapped[str] = mapped_column(String(255), nullable=False)
+    search_topics: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    updated_by: Mapped[str] = mapped_column(String(160), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+    __table_args__ = (
+        CheckConstraint("length(trim(course_title)) BETWEEN 2 AND 255", name="ck_student_course_mapping_title"),
+        Index("ix_student_course_mapping_updated", "updated_at"),
+    )
+
+
 class StudentCourseCompletion(Base):
     __tablename__ = "student_course_completions"
 

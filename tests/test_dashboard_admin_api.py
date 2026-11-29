@@ -7,9 +7,10 @@ import uuid
 
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, select
+from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
-from app.db.models import Account, AuditEvent, Base, BenefitRule, DashboardAdminRequest, DashboardReviewerLink, GamificationBadgeEvent, GamificationConfig, GamificationPointEntry, StudentAffiliation, StudentCourseCompletion, StaffMembership, StudentProductBenefit
+from app.db.models import Account, AuditEvent, Base, BenefitRule, DashboardAdminRequest, DashboardReviewerLink, GamificationBadgeEvent, GamificationConfig, GamificationPointEntry, StudentAffiliation, StudentCourseCatalogMapping, StudentCourseCompletion, StaffMembership, StudentProductBenefit
 from app.services.gamification import award_points, compensate_points
 from app.services.student_benefits import apply_student_product_event
 from app.product_app import create_product_app
@@ -301,6 +302,46 @@ def test_badge_studio_metadata_is_validated_and_stored_in_immutable_config(monke
             "POST", path, zero_points_body, "conecta:gamification:write", actor, str(uuid.uuid4())
         ))
         assert zero_points.status_code == 422
+    engine.dispose()
+
+
+def test_student_course_override_is_local_audited_and_backfills_historical_completion_topics(monkeypatch):
+    monkeypatch.setenv("CONECTA_ADMIN_HMAC_SECRET", SECRET)
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    app = create_product_app(engine=engine, allowed_origins={ORIGIN}, environment="test")
+    actor = str(uuid.uuid4())
+    course_id = uuid.uuid4()
+    account_id = uuid.uuid4()
+    with engine.begin() as connection:
+        connection.execute(Account.__table__.insert().values(
+            id=account_id, email_normalized="course-map@example.test", status="active",
+        ))
+        connection.execute(StudentCourseCompletion.__table__.insert().values(
+            id=uuid.uuid4(), account_id=account_id, provider="vivaion_student",
+            source_reference="a" * 64, student_course_id=course_id, search_topics=[],
+            product_type="pos_graduacao", completed_at=datetime.now(timezone.utc),
+            source_changed_at=datetime.now(timezone.utc), last_event_id=str(uuid.uuid4()),
+        ))
+    path = f"/api/v1/admin/student-course-overrides/{course_id}"
+    body = json.dumps({"course_title": "Pós-graduação em CAA", "search_topics": ["CAA", "comunicação alternativa"]}, separators=(",", ":")).encode()
+    with TestClient(app, base_url=ORIGIN) as client:
+        saved = client.put(path, content=body, headers=sign(
+            "PUT", path, body, "conecta:admin:write", actor, str(uuid.uuid4())
+        ))
+        assert saved.status_code == 200, saved.text
+        assert saved.json()["historical_completions_updated"] == 1
+        query = f"/api/v1/admin/student-course-overrides?course_ids={course_id}"
+        loaded = client.get(query, headers=sign(
+            "GET", query, b"", "conecta:admin:read", actor, str(uuid.uuid4())
+        ))
+        assert loaded.status_code == 200
+        assert loaded.json()["items"][0]["search_topics"] == ["CAA", "comunicação alternativa"]
+    with Session(engine) as db:
+        completion = db.scalar(select(StudentCourseCompletion).where(StudentCourseCompletion.student_course_id == course_id))
+        assert completion.search_topics == ["CAA", "comunicação alternativa"]
+        mapping = db.get(StudentCourseCatalogMapping, course_id)
+        assert mapping.updated_by == actor
     engine.dispose()
 
 

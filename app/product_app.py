@@ -33,12 +33,13 @@ from app.commercial_access import commercial_entitlement_accessible
 from app.db.models import (
     Account, AccountBillingProfile, AccountContact, AccountCredential, AccountSession, AccountNotification, AccountReferralCode, AuditEvent, BenefitRule, CommercialCheckoutAttempt, CommercialEntitlement, CommercialPayment, CommercialSubscription, CommercialSubscriptionOperation, CommercialSubscriptionPolicy, DashboardAdminRequest, DashboardReviewerLink, EmailOutbox, EmailVerificationToken, ExternalIdentity, GamificationBadgeEvent, GamificationConfig, GamificationPointEntry, PasswordSetupToken, PasswordResetToken, ReferralAttribution, ServiceReview, ServiceReviewInvitation,
     ProfessionalDocument, ProfessionalProfile, ProfessionalRequirement, ProfileVersion, ProviderEvent, ReviewDecision, StaffMembership,
-    StudentAffiliation, StudentCourseCompletion, StudentProductBenefit, StudentBenefitLedgerEntry, PaidCycleCredit, PaidCycleCreditEvent,
+    StudentAffiliation, StudentCourseCatalogMapping, StudentCourseCompletion, StudentProductBenefit, StudentBenefitLedgerEntry, PaidCycleCredit, PaidCycleCreditEvent,
 )
 from app.taxonomy import PROFESSIONS, AUDIENCES, TOPICS, normalize, phrase, privacy_violation
 from app.search import search_catalog
 from app.services.profile_drafts import get_profile_draft, save_profile_draft
 from app.services.readiness import database_schema_ready, expected_product_revisions
+from app.services.student_course_mappings import resolve_course_search_topics
 from app.services import eduzz_api
 from app.services.paid_balance import PaidBalanceReviewRequired, balance_snapshot, reconcile_paid_credits
 from app.services.student_benefits import (
@@ -559,6 +560,27 @@ class GamificationConfigInput(StrictModel):
         if value not in {"rule", "badge"}:
             raise ValueError("Invalid configuration type")
         return value
+
+
+class StudentCourseCatalogMappingInput(StrictModel):
+    course_title: str = Field(min_length=2, max_length=255)
+    search_topics: list[str] = Field(min_length=1, max_length=30)
+
+    @field_validator("course_title")
+    @classmethod
+    def normalize_course_title(cls, value: str) -> str:
+        value = " ".join(value.split())
+        if len(value) < 2:
+            raise ValueError("Informe o nome público do curso")
+        return value
+
+    @field_validator("search_topics")
+    @classmethod
+    def normalize_search_topics(cls, values: list[str]) -> list[str]:
+        normalized = list(dict.fromkeys(" ".join(value.split()) for value in values))
+        if not normalized or any(len(value) < 2 or len(value) > 80 for value in normalized):
+            raise ValueError("Informe de 1 a 30 temas com 2 a 80 caracteres")
+        return normalized
 
 
 class GamificationLedgerSearchInput(StrictModel):
@@ -2913,6 +2935,70 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 "limit": 100,
             }
 
+    @app.get("/api/v1/admin/student-course-overrides")
+    def dashboard_admin_student_course_overrides(request: Request, course_ids: str = ""):
+        identity = verify_dashboard_admin_request(request, "conecta:admin:read")
+        if identity is None:
+            raise HTTPException(403, "Acesso administrativo assinado pelo Dashboard necessário")
+        raw_ids = [item.strip() for item in course_ids.split(",") if item.strip()]
+        if len(raw_ids) > 100:
+            raise HTTPException(422, "Consulte até 100 cursos por vez")
+        try:
+            parsed_ids = list(dict.fromkeys(uuid.UUID(item) for item in raw_ids))
+        except ValueError:
+            raise HTTPException(422, "Identificador de curso inválido") from None
+        if not parsed_ids:
+            return {"items": []}
+        with session_factory() as db:
+            rows = db.scalars(select(StudentCourseCatalogMapping).where(
+                StudentCourseCatalogMapping.student_course_id.in_(parsed_ids),
+            )).all()
+            return {"items": [{
+                "student_course_id": str(row.student_course_id), "course_title": row.course_title,
+                "search_topics": row.search_topics if isinstance(row.search_topics, list) else [],
+                "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+            } for row in rows]}
+
+    @app.put("/api/v1/admin/student-course-overrides/{course_id}")
+    def dashboard_admin_student_course_override_save(course_id: uuid.UUID, data: StudentCourseCatalogMappingInput, request: Request):
+        permission = "conecta:admin:write"
+        identity = verify_dashboard_admin_request(request, permission)
+        if identity is None:
+            raise HTTPException(403, "Acesso administrativo assinado pelo Dashboard necessário")
+        if any(privacy_violation(topic) for topic in data.search_topics):
+            raise HTTPException(422, "Os temas de busca não podem conter dados pessoais")
+        with session_factory() as db, db.begin():
+            actor, request_id = require_admin_actor(db, request, identity)
+            if request_id:
+                record_dashboard_admin_request(db, (actor, request_id), permission)
+            row = db.scalar(select(StudentCourseCatalogMapping).where(
+                StudentCourseCatalogMapping.student_course_id == course_id,
+            ).with_for_update())
+            if row is None:
+                row = StudentCourseCatalogMapping(
+                    student_course_id=course_id, course_title=data.course_title,
+                    search_topics=list(data.search_topics), updated_by=actor,
+                )
+                db.add(row)
+            else:
+                row.course_title = data.course_title
+                row.search_topics = list(data.search_topics)
+                row.updated_by = actor
+            historical = db.scalars(select(StudentCourseCompletion).where(
+                StudentCourseCompletion.student_course_id == course_id,
+            ).with_for_update()).all()
+            for completion in historical:
+                completion.search_topics = list(data.search_topics)
+            db.add(AuditEvent(
+                id=uuid.uuid4(), actor_account_id=None,
+                action="student.course_search_topics.updated", target_type="student_course_catalog_mapping",
+                target_id=str(course_id), details={"dashboard_actor_id": actor, "request_id": request_id,
+                    "topic_count": len(data.search_topics), "historical_completions_updated": len(historical)},
+            ))
+            db.flush()
+            return {"student_course_id": str(course_id), "course_title": row.course_title,
+                    "search_topics": row.search_topics, "historical_completions_updated": len(historical)}
+
     @app.get("/api/v1/admin/course-completions")
     def dashboard_admin_course_completions(
         request: Request, page: int = 1, page_size: int = 25,
@@ -4187,6 +4273,9 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                             )
                 stored.processed_at = datetime.now(timezone.utc)
             elif event_type == "student.conecta.course_completed":
+                course_topics = resolve_course_search_topics(
+                    db, student_course_id=student_course_id, source_topics=course_topics,
+                )
                 account = db.get(Account, identity.account_id) if identity is not None else None
                 affiliation = db.get(StudentAffiliation, identity.account_id) if identity is not None else None
                 if account is None or affiliation is None or affiliation.status != "active":
