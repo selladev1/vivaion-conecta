@@ -11,6 +11,8 @@ Data: 29/11/2026 UTC. Objetivo: lançar `https://conecta.vivaion.com.br` sem mis
 - O schema de produção está na revisão `0041_profile_document_reuse`. O catálogo e as configurações iniciais foram criados pelas migrações: 24 versões de requisitos profissionais, 8 regras de benefício, 8 configurações de gamificação e política inicial de R$ 9,90/mês com 60 dias de carência. Contas, perfis, documentos, pagamentos e assinaturas estão vazios.
 - Serviços próprios `vivaion-conecta-product-prod-api.service` (loopback 8090) e `vivaion-conecta-product-prod-web.service` (loopback 8088) estão ativos. Eles não estão expostos pelo VirtualHost público.
 - Diretório privado de documentos e ambiente root-only foram criados. Os segredos não são registrados neste documento.
+- ClamAV está ativo, respondeu `PONG` e tem base de assinaturas atualizada em 29/11/2026; a unidade de produção mantém acesso ao scanner local.
+- Um teste de conexão SMTP STARTTLS, executado com a mesma restrição de saída de rede do serviço, concluiu com sucesso. Nenhum e-mail foi enviado neste teste.
 - Backup PostgreSQL diário root-only foi configurado, com retenção local de 30 dias. Uma restauração em banco temporário validou a revisão `0041`. O backup fica no mesmo disco da aplicação; falta um destino criptografado fora desta VPS para recuperação de desastre. Não há documentos de usuários para backup.
 - A HML permanece em seu VirtualHost, banco e serviços atuais; os health checks locais continuaram respondendo.
 
