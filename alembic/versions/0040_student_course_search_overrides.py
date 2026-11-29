@@ -1,7 +1,7 @@
 """Store Conecta search topics for production Student courses in the HML database."""
 from alembic import op
 
-revision = "0040_student_course_search_overrides"
+revision = "0040_course_topics"
 down_revision = "0039_prof_evidence_options"
 branch_labels = None
 depends_on = None
