@@ -99,3 +99,12 @@ A aba **Integrações** valida produto e oferta. Quando a API não informa a per
 - Dashboard HML: `pnpm --dir frontend run typecheck` e `pnpm --dir frontend run build` passaram. A compilação mantém avisos existentes de imports mistos, bundle principal grande e atualização pendente do `baseline-browser-mapping`.
 - Product API HML: suíte completa reexecutada, `323 passed, 2 skipped`; `compileall` e `git diff --check` passaram. Serviços API, BFF e relay ativos; readiness/health locais 200; páginas HML locais 200; API administrativa sem sessão 401. A sondagem do host público a partir da VPS expirou, enquanto a rota local com Host/SNI corretos respondeu.
 - A expansão de gamificação continua sem pontos comerciais definidos para acesso/conclusão de cursos e níveis de selo. Nenhum valor foi criado. A periodicidade mensal ainda requer conferência humana no MyEduzz; a compra real de homologação continua pendente de autorização expressa. O segredo HML precisa ser rotacionado antes da produção.
+
+
+## Monitoramento da fila de avisos e Dashboard HML — 29/11/2026
+
+- O Dashboard HML agora mostra na Visão geral as contagens de e-mails pendentes e com falha definitiva, além dos 20 estados recentes. A apresentação não inclui destinatário nem conteúdo da mensagem; códigos técnicos de erro são limitados e exibidos como texto. O deploy inclui uma verificação do marcador no bundle para impedir regressão.
+- Nova release isolada do Dashboard: `platform-e94f63f-conecta-admin-hml`, commit `e94f63fe0c26a6c327c4af402a987d7f86e0fbf6`. Deploy concluiu os builds e typecheck, `test:security` BFF `3/3`, smoke UI local `2/2`, health BFF, HTML/asset `200` e rejeição anônima `401`. O source tree está limpo após o commit.
+- Timers HML `conecta-product-hml-benefit-reminders.timer` e `conecta-product-hml-email-outbox.timer` estão habilitados e ativos; seus jobs mais recentes terminaram com sucesso. Host SMTP, remetente e credenciais estão configurados no arquivo de ambiente root-only.
+- Consulta somente de contagens ao banco: fila de e-mail `conecta_notifications` sem mensagens; nenhuma notificação de benefício foi enfileirada. Isso é esperado porque não há benefício dentro das janelas de 30/7/1 dias no estado observado. Como a fila está vazia, não existe entrega real de lembrete para confirmar nesta etapa; a prova anterior de envio refere-se ao e-mail de ativação.
+- Revalidei por vhost local/SNI `/admin-dashboard/ = 200` e endpoint administrativo anônimo `401`. Nenhum serviço ou dado da plataforma de produção foi alterado.
