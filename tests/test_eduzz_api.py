@@ -313,24 +313,29 @@ def test_webhook_setup_status_only_returns_matching_hml_configuration(monkeypatc
     async def token(**_kwargs):
         return "test-token"
 
+    monkeypatch.setenv("CONECTA_EDUZZ_WEBHOOK_SECRET", "synthetic-conecta-hml-signing-secret")
+
     class Response:
         status_code = 200
-        def json(self):
-            return [
-                {"id": "production-id", "secretId": "must-not-leak", "name": "Vivaion production",
-                 "status": "active", "url": "https://conecta.vivaion.com.br/api/v1/integrations/eduzz/webhook",
-                 "events": ["myeduzz.invoice_paid"]},
-                {"id": "hml-id", "secretId": "must-not-leak-either", "name": "Conecta HML",
-                 "status": "active",
-                 "url": "https://conecta-hml.vivaion.com.br/api/v1/integrations/eduzz/webhook",
-                 "events": ["myeduzz.invoice_paid", {"name": "myeduzz.invoice_refunded"}]},
-            ]
+        def __init__(self, body): self.body = body
+        def json(self): return self.body
 
     class Client:
         def __init__(self, **_kwargs): pass
         async def __aenter__(self): return self
         async def __aexit__(self, *_args): return False
-        async def get(self, *_args, **_kwargs): return Response()
+        async def get(self, url, **_kwargs):
+            if url.endswith("/secret"):
+                return Response([{"id": "hml-secret", "secret": "synthetic-conecta-hml-signing-secret"}])
+            return Response([
+                {"id": "production-id", "secretId": "production-secret", "name": "Vivaion production",
+                 "status": "active", "url": "https://conecta.vivaion.com.br/api/v1/integrations/eduzz/webhook",
+                 "events": ["myeduzz.invoice_paid"]},
+                {"id": "hml-id", "secretId": "hml-secret", "name": "Conecta HML",
+                 "status": "active",
+                 "url": "https://conecta-hml.vivaion.com.br/api/v1/integrations/eduzz/webhook",
+                 "events": ["myeduzz.invoice_paid", {"name": "myeduzz.invoice_refunded"}]},
+            ])
 
     monkeypatch.setattr(eduzz_api, "_token", token)
     monkeypatch.setattr(eduzz_api.httpx, "AsyncClient", Client)
@@ -338,5 +343,36 @@ def test_webhook_setup_status_only_returns_matching_hml_configuration(monkeypatc
     assert result["status"] == "configured_active"
     assert result["events"] == ["myeduzz.invoice_paid", "myeduzz.invoice_refunded"]
     assert result["matching_configurations"] == 1
+    assert result["signature_key_status"] == "verified"
+    assert "synthetic-conecta-hml-signing-secret" not in str(result)
     assert "secretId" not in str(result)
     assert "conecta.vivaion.com.br" not in str(result)
+
+
+@pytest.mark.parametrize(("provider_secret", "expected_status"), [
+    ("synthetic-conecta-hml-signing-secret", "verified"),
+    ("different-synthetic-secret", "mismatch"),
+])
+def test_webhook_signing_secret_comparison_never_returns_the_secret(monkeypatch, provider_secret, expected_status):
+    monkeypatch.setenv("CONECTA_EDUZZ_WEBHOOK_SECRET", "synthetic-conecta-hml-signing-secret")
+
+    async def token(**_kwargs):
+        return "test-token"
+
+    class Response:
+        status_code = 200
+        def json(self): return [{"id": "hml-secret", "secret": provider_secret}]
+
+    class Client:
+        def __init__(self, **_kwargs): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *_args): return False
+        async def get(self, url, **_kwargs):
+            assert url == "https://api.eduzz.com/webhook/v1/secret"
+            return Response()
+
+    monkeypatch.setattr(eduzz_api, "_token", token)
+    monkeypatch.setattr(eduzz_api.httpx, "AsyncClient", Client)
+    status, message = asyncio.run(eduzz_api._verify_webhook_signing_secret("hml-secret"))
+    assert status == expected_status
+    assert provider_secret not in message

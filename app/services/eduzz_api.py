@@ -8,6 +8,7 @@ This module never logs or returns buyer PII.
 from __future__ import annotations
 
 import asyncio
+import hmac
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 import os
@@ -240,6 +241,55 @@ async def _write_token(*, force_refresh: bool = False, rejected_token: str | Non
         return _write_oauth_token_cache
 
 
+async def _verify_webhook_signing_secret(secret_id: str | None) -> tuple[str, str]:
+    local_secret = os.getenv("CONECTA_EDUZZ_WEBHOOK_SECRET", "").strip()
+    if len(local_secret) < 32:
+        return "local_secret_missing", "Chave HMAC do receptor HML não está configurada no serviço."
+    if not secret_id or len(secret_id) > 128:
+        return "provider_secret_unavailable", "A Eduzz não informou a chave associada à configuração."
+    try:
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(5.0, connect=1.0),
+            trust_env=False,
+            follow_redirects=False,
+        ) as client:
+            token = await _token()
+            response = await client.get(
+                "https://api.eduzz.com/webhook/v1/secret",
+                headers={"Accept": "application/json", "Authorization": f"Bearer {token}"},
+            )
+            if response.status_code == 401:
+                token = await _token(force_refresh=True, rejected_token=token)
+                response = await client.get(
+                    "https://api.eduzz.com/webhook/v1/secret",
+                    headers={"Accept": "application/json", "Authorization": f"Bearer {token}"},
+                )
+    except (EduzzApiError, httpx.HTTPError):
+        return "provider_unavailable", "Não foi possível conferir a chave HMAC na Eduzz."
+    if response.status_code == 403:
+        return "scope_missing", "O escopo webhook_read também é necessário para validar a chave de assinatura."
+    if response.status_code < 200 or response.status_code >= 300:
+        return "provider_unavailable", "A Eduzz não autorizou a consulta segura da chave HMAC."
+    try:
+        payload = response.json()
+    except ValueError:
+        return "provider_unavailable", "A Eduzz retornou dados de chave HMAC inválidos."
+    if isinstance(payload, list):
+        secrets = payload
+    elif isinstance(payload, dict):
+        candidates = payload.get("data", payload.get("items"))
+        secrets = candidates if isinstance(candidates, list) else [payload]
+    else:
+        secrets = []
+    match = next((item for item in secrets if isinstance(item, dict) and item.get("id") == secret_id), None)
+    provider_secret = match.get("secret") if isinstance(match, dict) else None
+    if not isinstance(provider_secret, str) or not provider_secret:
+        return "provider_secret_unavailable", "A chave HMAC vinculada ao webhook não pôde ser localizada na Eduzz."
+    if not hmac.compare_digest(local_secret.encode("utf-8"), provider_secret.encode("utf-8")):
+        return "mismatch", "A chave HMAC da Eduzz diverge da chave configurada no receptor HML."
+    return "verified", "A chave HMAC da Eduzz corresponde ao receptor HML."
+
+
 async def webhook_setup_status() -> dict[str, Any]:
     """Inspect only the Conecta HML callback without exposing other webhooks.
 
@@ -253,6 +303,8 @@ async def webhook_setup_status() -> dict[str, Any]:
         "status": "credentials_pending",
         "events": [],
         "matching_configurations": 0,
+        "signature_key_status": "not_checked",
+        "signature_key_message": "A configuração do webhook ainda não foi localizada.",
         "message": "Credencial OAuth Eduzz ainda não configurada no HML.",
     }
     if not is_configured():
@@ -329,11 +381,16 @@ async def webhook_setup_status() -> dict[str, Any]:
                 events.append(name)
     state = str(item.get("status", "")).strip().lower()
     active = state in {"active", "enabled", "ativo"}
+    secret_status, secret_message = await _verify_webhook_signing_secret(
+        item.get("secretId") if isinstance(item.get("secretId"), str) else None
+    )
     return {
         **base,
         "status": "configured_active" if active else "configured_disabled",
         "events": sorted(set(events))[:20],
         "matching_configurations": 1,
+        "signature_key_status": secret_status,
+        "signature_key_message": secret_message,
         "message": "Webhook do Conecta HML encontrado e ativo." if active else "Configuração do webhook HML encontrada, mas não está ativa.",
     }
 
