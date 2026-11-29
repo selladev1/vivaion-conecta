@@ -2197,10 +2197,11 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             contract_id = str(source.get("contract_id") or "")
             invoice_id = str(source.get("invoice_id") or "")
             paid_at_raw = source.get("paid_at")
+            created_at_raw = source.get("created_at")
             reference_status = str(source.get("checkout_reference_status") or "")
-            if (source.get("event") != "myeduzz.invoice_paid" or not contract_id or not invoice_id
+            if (source.get("event") != "myeduzz.invoice_paid" or not invoice_id
                     or not isinstance(paid_at_raw, str)):
-                raise HTTPException(409, "É necessária uma fatura paga com contrato e data de pagamento correspondentes")
+                raise HTTPException(409, "É necessária uma fatura paga com data de pagamento correspondente")
             attempt_uuid = None
             attempt = None
             if reference_status == "matched_api_verification_required" and re.fullmatch(r"vc_[0-9a-f]{32}", reference):
@@ -2208,28 +2209,42 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     attempt_uuid = uuid.UUID(hex=reference[3:])
                 except ValueError:
                     raise HTTPException(409, "Referência da tentativa inválida") from None
-                attempt = db.scalar(select(CommercialCheckoutAttempt).where(
+                attempt_query = select(CommercialCheckoutAttempt).where(
                     CommercialCheckoutAttempt.id == attempt_uuid,
                     CommercialCheckoutAttempt.provider == "eduzz",
-                    CommercialCheckoutAttempt.provider_subscription_id == contract_id,
                     CommercialCheckoutAttempt.status == "review",
-                ))
+                )
+                if contract_id:
+                    attempt_query = attempt_query.where(
+                        CommercialCheckoutAttempt.provider_subscription_id == contract_id)
+                else:
+                    attempt_query = attempt_query.where(
+                        CommercialCheckoutAttempt.provider_subscription_id.is_(None))
+                attempt = db.scalar(attempt_query)
             renewal_subscription = db.scalar(select(CommercialSubscription).where(
                 CommercialSubscription.provider == "eduzz",
                 CommercialSubscription.provider_subscription_id == contract_id,
-            ))
+            )) if contract_id else None
             renewal_mode = attempt is None and renewal_subscription is not None and reference_status in {
                 "matched_by_contract_api_verification_required", "attempt_not_open",
             }
             if attempt is None and not renewal_mode:
-                raise HTTPException(409, "Tentativa inicial ou assinatura Eduzz existente não corresponde ao contrato recebido")
+                raise HTTPException(409, "Tentativa inicial ou assinatura Eduzz existente não corresponde ao evento recebido")
             snapshot = {key: source.get(key) for key in (
-                "event", "checkout_reference", "checkout_reference_status", "contract_id", "invoice_id", "paid_at",
+                "event", "checkout_reference", "checkout_reference_status", "contract_id",
+                "invoice_id", "paid_at", "created_at",
             )}
 
         from app.services import eduzz_api
         if not eduzz_api.is_configured():
             raise HTTPException(503, "Credencial OAuth de leitura Eduzz do Conecta não configurada")
+        if not contract_id:
+            if not isinstance(created_at_raw, str):
+                raise HTTPException(409, "A fatura ainda não tem contrato e não trouxe a data de criação para localizá-lo")
+            try:
+                contract_id = await eduzz_api.find_subscription_by_first_invoice(invoice_id, created_at_raw)
+            except eduzz_api.EduzzApiError:
+                raise HTTPException(503, "A API Eduzz ainda não vinculou esta fatura a uma assinatura verificável") from None
         try:
             verified_subscription = await eduzz_api.verify_subscription(contract_id)
             verified_invoice = await eduzz_api.verify_invoice(contract_id, invoice_id)
@@ -2413,10 +2428,11 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             current = dict(event.normalized_data or {})
             if any(current.get(key) != value for key, value in snapshot.items()):
                 raise HTTPException(409, "A referência da compra mudou durante a consulta")
-            if (attempt.provider_subscription_id != contract_id or attempt.status != "review"
+            if (attempt.provider_subscription_id not in {None, contract_id} or attempt.status != "review"
                     or verified_amount_cents != attempt.amount_cents
                     or verified_monthly_cents != attempt.amount_cents):
                 raise HTTPException(409, "Valor ou estado do contrato diverge da tentativa e da política congelada")
+            attempt.provider_subscription_id = contract_id
             other_active = db.scalar(select(CommercialSubscription.id).where(
                 CommercialSubscription.account_id == attempt.account_id,
                 CommercialSubscription.status.in_(["active", "paused", "past_due"]),
@@ -2481,6 +2497,8 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             attempt.status = "active"
             attempt.updated_at = datetime.now(timezone.utc)
             current.update({
+                "contract_id": contract_id,
+                "contract_link_source": current.get("contract_link_source") or "first_invoice_api",
                 "reason": "admin_reconciled",
                 "reverified_at": datetime.now(timezone.utc).isoformat(),
                 "verified_invoice_status": verified_invoice.status,

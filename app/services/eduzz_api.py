@@ -10,11 +10,12 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
+from datetime import datetime, timedelta, timezone
 import os
 import time
 import re
 from typing import Any
-from urllib.parse import quote, urlsplit, urlunsplit
+from urllib.parse import quote, urlencode, urlsplit, urlunsplit
 
 import httpx
 
@@ -275,6 +276,56 @@ async def _get_json(path: str) -> Any:
         raise EduzzApiError("Tempo esgotado ao consultar a Eduzz") from None
     except httpx.HTTPError:
         raise EduzzApiError("Não foi possível consultar a Eduzz") from None
+
+
+async def find_subscription_by_first_invoice(invoice_id: str, created_at: str) -> str:
+    """Resolve an initial invoice to one subscription using Eduzz's firstInvoiceId."""
+    inv_id = _identifier(invoice_id, "da fatura")
+    if not isinstance(created_at, str) or len(created_at) > 80:
+        raise EduzzApiError("Data de criação da fatura inválida")
+    try:
+        instant = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
+    except ValueError:
+        raise EduzzApiError("Data de criação da fatura inválida") from None
+    if instant.tzinfo is None or instant.utcoffset() is None:
+        raise EduzzApiError("Data de criação da fatura sem fuso horário")
+    day = instant.astimezone(timezone.utc).date()
+    start = datetime.combine(day - timedelta(days=1), datetime.min.time(), tzinfo=timezone.utc)
+    end = datetime.combine(day + timedelta(days=1), datetime.max.time(), tzinfo=timezone.utc)
+    params = {
+        "page": 1,
+        "itemsPerPage": 100,
+        "startDate": start.isoformat().replace("+00:00", "Z"),
+        "endDate": end.isoformat().replace("+00:00", "Z"),
+        "filterBy": "creation",
+    }
+    payload = await _get_json(f"subscriptions?{urlencode(params)}")
+    document = payload.get("data") if isinstance(payload, dict) else None
+    document = document if isinstance(document, dict) else payload
+    pages = _safe_int(document.get("pages")) if isinstance(document, dict) else None
+    pages = max(1, pages or 1)
+    if pages > 10:
+        raise EduzzApiError("A busca de assinatura retornou páginas demais para uma conferência segura")
+
+    matches: set[str] = set()
+    for page in range(1, pages + 1):
+        if page > 1:
+            params["page"] = page
+            payload = await _get_json(f"subscriptions?{urlencode(params)}")
+            document = payload.get("data") if isinstance(payload, dict) else None
+            document = document if isinstance(document, dict) else payload
+        rows = document.get("items") if isinstance(document, dict) else document
+        if not isinstance(rows, list) or len(rows) > 1000:
+            raise EduzzApiError("Formato da lista de assinaturas Eduzz inválido")
+        for row in rows:
+            if not isinstance(row, dict) or str(row.get("firstInvoiceId", "")).strip() != inv_id:
+                continue
+            candidate = row.get("id")
+            if isinstance(candidate, str) and _SUBSCRIPTION_ID_RE.fullmatch(candidate.strip()):
+                matches.add(candidate.strip())
+    if len(matches) != 1:
+        raise EduzzApiError("A fatura não identifica uma única assinatura Eduzz")
+    return next(iter(matches))
 
 
 def _document(payload: Any) -> dict[str, Any]:

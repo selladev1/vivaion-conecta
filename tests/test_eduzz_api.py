@@ -281,3 +281,50 @@ def test_product_offer_verification_fails_closed_on_wrong_checkout_or_price(monk
     assert result["checkout_url"] is None
     assert result["catalog_validation_passed"] is False
     assert result["checkout_released"] is False
+
+
+def test_resolves_initial_invoice_using_first_invoice_id_and_bounded_date_query(monkeypatch):
+    from urllib.parse import parse_qs, urlsplit
+
+    calls = []
+    async def fake_get_json(path):
+        calls.append(path)
+        parsed = urlsplit(path)
+        query = parse_qs(parsed.query)
+        assert parsed.path == "subscriptions"
+        assert query["filterBy"] == ["creation"]
+        assert query["itemsPerPage"] == ["100"]
+        assert query["page"] == ["1"]
+        assert query["startDate"][0].endswith("Z")
+        assert query["endDate"][0].endswith("Z")
+        return {"pages": 1, "items": [
+            {"id": "synthetic-subscription", "firstInvoiceId": "synthetic-invoice"},
+            {"id": "unrelated-subscription", "firstInvoiceId": "other-invoice"},
+        ]}
+
+    monkeypatch.setattr(eduzz_api, "_get_json", fake_get_json)
+    result = asyncio.run(eduzz_api.find_subscription_by_first_invoice(
+        "synthetic-invoice", "2026-11-29T13:00:19.000Z"))
+    assert result == "synthetic-subscription"
+    assert len(calls) == 1
+
+
+def test_first_invoice_lookup_fails_closed_for_ambiguous_or_unbounded_results(monkeypatch):
+    async def ambiguous(_path):
+        return {"pages": 1, "items": [
+            {"id": "subscription-a", "firstInvoiceId": "same-invoice"},
+            {"id": "subscription-b", "firstInvoiceId": "same-invoice"},
+        ]}
+
+    monkeypatch.setattr(eduzz_api, "_get_json", ambiguous)
+    with pytest.raises(eduzz_api.EduzzApiError, match="única assinatura"):
+        asyncio.run(eduzz_api.find_subscription_by_first_invoice(
+            "same-invoice", "2026-11-29T13:00:19.000Z"))
+
+    async def many_pages(_path):
+        return {"pages": 11, "items": []}
+
+    monkeypatch.setattr(eduzz_api, "_get_json", many_pages)
+    with pytest.raises(eduzz_api.EduzzApiError, match="páginas demais"):
+        asyncio.run(eduzz_api.find_subscription_by_first_invoice(
+            "missing-invoice", "2026-11-29T13:00:19.000Z"))

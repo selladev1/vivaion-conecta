@@ -141,6 +141,7 @@ def _normalized_envelope(payload: dict[str, Any], data: dict[str, Any],
         "reason": _bounded_text(data.get("reason"), limit=80),
         "sent_date": _bounded_text(payload.get("sentDate"), limit=80),
         "paid_at": _bounded_text(data.get("paidAt") or data.get("paidAtNullable"), limit=80),
+        "created_at": _bounded_text(data.get("createdAt") or data.get("createdAtNullable"), limit=80),
         "entitlement_applied": False,
     }
 
@@ -181,6 +182,7 @@ async def receive_eduzz_event(request: Request):
         "myeduzz.invoice_refunded",
         "myeduzz.invoice_waiting_refund",
         "myeduzz.invoice_chargeback",
+        "myeduzz.contract_created",
         "myeduzz.contract_updated",
     }
     if event_name not in supported_events:
@@ -219,24 +221,44 @@ async def receive_eduzz_event(request: Request):
                 ).with_for_update())
                 if attempt is None:
                     envelope["checkout_reference_status"] = "unknown_reference"
-                elif attempt.status not in {"initiating", "payment_pending", "authorized", "review"}:
-                    envelope["checkout_reference_status"] = "attempt_not_open"
-                elif contract_id and attempt.provider_subscription_id not in {None, contract_id}:
-                    envelope["checkout_reference_status"] = "contract_conflict"
                 else:
-                    conflict = session.scalar(select(CommercialCheckoutAttempt.id).where(
-                        CommercialCheckoutAttempt.provider == "eduzz",
-                        CommercialCheckoutAttempt.provider_subscription_id == contract_id,
-                        CommercialCheckoutAttempt.id != attempt.id,
-                    ).limit(1)) if contract_id else None
-                    if conflict is not None:
+                    if (contract_id is None and event_name.startswith("myeduzz.invoice_")
+                            and attempt.provider_subscription_id):
+                        contract_id = attempt.provider_subscription_id
+                        envelope["contract_id"] = contract_id
+                        envelope["contract_link_source"] = "previous_verified_checkout_event"
+                    if attempt.status not in {"initiating", "payment_pending", "authorized", "review"}:
+                        envelope["checkout_reference_status"] = "attempt_not_open"
+                    elif contract_id and attempt.provider_subscription_id not in {None, contract_id}:
                         envelope["checkout_reference_status"] = "contract_conflict"
                     else:
-                        if contract_id:
-                            attempt.provider_subscription_id = contract_id
-                        if attempt.status in {"initiating", "payment_pending", "authorized"}:
-                            attempt.status = "review"
-                        envelope["checkout_reference_status"] = "matched_api_verification_required"
+                        conflict = session.scalar(select(CommercialCheckoutAttempt.id).where(
+                            CommercialCheckoutAttempt.provider == "eduzz",
+                            CommercialCheckoutAttempt.provider_subscription_id == contract_id,
+                            CommercialCheckoutAttempt.id != attempt.id,
+                        ).limit(1)) if contract_id else None
+                        if conflict is not None:
+                            envelope["checkout_reference_status"] = "contract_conflict"
+                        else:
+                            if contract_id:
+                                attempt.provider_subscription_id = contract_id
+                            if attempt.status in {"initiating", "payment_pending", "authorized"}:
+                                attempt.status = "review"
+                            envelope["checkout_reference_status"] = "matched_api_verification_required"
+                            if event_name.startswith("myeduzz.contract_") and contract_id:
+                                prior_events = session.scalars(select(ProviderEvent).where(
+                                    ProviderEvent.provider == "eduzz",
+                                    ProviderEvent.processing_status == "received",
+                                    ProviderEvent.normalized_data["checkout_reference"].as_string() == reference,
+                                ).with_for_update()).all()
+                                for prior in prior_events:
+                                    prior_data = dict(prior.normalized_data or {})
+                                    if (prior_data.get("event", "").startswith("myeduzz.invoice_")
+                                            and not prior_data.get("contract_id")):
+                                        prior_data["contract_id"] = contract_id
+                                        prior_data["contract_link_source"] = "checkout_reference"
+                                        prior_data["checkout_reference_status"] = "matched_api_verification_required"
+                                        prior.normalized_data = prior_data
             elif contract_id:
                 attempt = session.scalar(select(CommercialCheckoutAttempt).where(
                     CommercialCheckoutAttempt.provider == "eduzz",
