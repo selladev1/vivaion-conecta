@@ -42,6 +42,12 @@ Esta seção descreve o estado observado após as releases atuais. Os trechos po
 - Uma avaliação da mesma regra para `2026-12-07T03:00:00Z` (meia-noite de Brasília) resulta em 1 perfil elegível. O navegador no domínio HML recebeu HTTP 200, mostrou “Ainda não há profissionais com perfil liberado para exibição”, contou `0 profissionais`, sem erros JavaScript ou chamadas externas.
 - A busca vazia atual é consequência esperada do início dos benefícios na data de lançamento, não falha da busca. A UI já informa que perfis precisam de avaliação e conta regular; nenhuma elegibilidade ou perfil fictício foi criado para preencher os resultados.
 
+## Campos de recorrência do catálogo — 29/11/2026, 09:51 UTC
+
+- Reconsultei em modo somente leitura os endpoints do produto `3161694` e da oferta `2406162` usando o aplicativo HML. A validação de detalhes de catálogo passou: produto ativo, tipo `subscription`, preço/oferta esperados e URL canônica correspondente.
+- Os nomes dos campos retornados no produto e na oferta foram inspecionados em memória. Não há campo de frequência, periodicidade, ciclo ou intervalo. `monthly_recurrence_data_available=false`, `monthly_recurrence_verified=false` e `checkout_released=false`.
+- A documentação oficial confirma que os endpoints de produto/oferta expõem preço e checkout, sem frequência; frequência aparece nos detalhes de contratos existentes. Como a consulta de contratos do período não encontrou venda do produto Conecta, a periodicidade mensal precisa de conferência humana no MyEduzz. Referências: [detalhes de produto](https://developers.eduzz.com/reference/api/get-myeduzz-v1-products-id), [ofertas](https://developers.eduzz.com/reference/api/get-myeduzz-v1-products-id-offers), [frequência de contratos](https://developers.eduzz.com/reference/api/get-myeduzz-v1-subscriptions).
+
 ### Requisitos restantes para fechar a homologação financeira HML
 
 1. No MyEduzz, confirmar a assinatura mensal de R$ 9,90 e verificar se a configuração existente aponta ao ingresso Vivaion com os eventos necessários; pedir um ping de teste para comprovar entrega real. Nenhum webhook novo deve ser criado.
