@@ -233,15 +233,17 @@ def test_product_offer_verification_matches_catalog_and_checkout(monkeypatch):
             return {"id": "3161694", "name": "Vivaion Conecta", "status": "active",
                     "payment": {"type": "subscription", "price": {"currency": "BRL", "value": 9.9}}}
         assert path == "products/3161694/offers"
-        return [{"id": "offer-1", "name": "Assinatura mensal", "checkoutUrl": "https://chk.eduzz.com/6W4GK7Z30Z",
+        return [{"id": "offer-1", "name": "Assinatura mensal", "checkoutUrl": "https://chk.eduzz.com/6W4GK7Z30Z?provider_key=private",
                  "defaultPrice": {"currency": "BRL", "value": 9.9}, "recurrence": {"frequency": {"type": "monthly", "value": 1}}}]
 
-    monkeypatch.setenv("CONECTA_EDUZZ_CHECKOUT_URL", "https://chk.eduzz.com/6W4GK7Z30Z")
+    monkeypatch.setenv("CONECTA_EDUZZ_CHECKOUT_URL", "https://chk.eduzz.com/6W4GK7Z30Z?tracking=private")
     monkeypatch.setattr(eduzz_api, "_get_json", fake_get_json)
     result = asyncio.run(eduzz_api.verify_product_offer())
     assert result["product_id"] == "3161694"
     assert result["offer_id"] == "offer-1"
     assert result["checkout_url_matches"] is True
+    assert result["checkout_url"] == "https://chk.eduzz.com/6W4GK7Z30Z"
+    assert "private" not in result["checkout_url"]
     assert result["catalog_validation_passed"] is True
     assert result["monthly_recurrence_verified"] is True
     assert result["checkout_released"] is False
@@ -276,5 +278,6 @@ def test_product_offer_verification_fails_closed_on_wrong_checkout_or_price(monk
     monkeypatch.setattr(eduzz_api, "_get_json", fake_get_json)
     result = asyncio.run(eduzz_api.verify_product_offer())
     assert result["checkout_url_matches"] is False
+    assert result["checkout_url"] is None
     assert result["catalog_validation_passed"] is False
     assert result["checkout_released"] is False

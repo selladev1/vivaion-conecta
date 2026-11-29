@@ -14,7 +14,7 @@ import os
 import time
 import re
 from typing import Any
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, urlsplit, urlunsplit
 
 import httpx
 
@@ -382,6 +382,12 @@ async def verify_product_offer() -> dict[str, Any]:
     recurrence_data_available = bool(frequency_type)
     monthly_verified = frequency_type == "monthly" and frequency_value in {None, 1}
     offer_checkout = matched_offer.get("checkoutUrl") or matched_offer.get("checkout_url") if matched_offer else None
+    checkout_url = None
+    if isinstance(offer_checkout, str):
+        checkout_parts = urlsplit(offer_checkout.strip())
+        if (checkout_parts.scheme == "https" and checkout_parts.hostname == "chk.eduzz.com"
+                and not checkout_parts.username and not checkout_parts.password):
+            checkout_url = urlunsplit((checkout_parts.scheme, checkout_parts.netloc, checkout_parts.path, "", ""))
     catalog_details_match = bool(
         product.get("status") == "active"
         and payment.get("type") == "subscription"
@@ -404,6 +410,7 @@ async def verify_product_offer() -> dict[str, Any]:
         "offer_currency": offer_currency,
         "offer_price": str(offer_amount) if offer_amount is not None else None,
         "checkout_url_matches": matched_offer is not None,
+        "checkout_url": checkout_url if matched_offer is not None else None,
         "catalog_details_passed": catalog_details_match,
         "monthly_recurrence_data_available": recurrence_data_available,
         "monthly_recurrence_verified": monthly_verified,
