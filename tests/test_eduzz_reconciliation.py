@@ -1,4 +1,5 @@
 """Admin reconciliation verifies Eduzz API facts before creating paid access."""
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import json
@@ -124,6 +125,28 @@ def test_reconciliation_creates_paid_ledger_only_after_exact_api_match(reconcili
         assert event.processing_status == "processed"
         assert db.scalar(select(AuditEvent).where(AuditEvent.action == "eduzz.invoice_reconciled")) is not None
     assert sign_request(client, event_id).status_code == 409
+
+
+def test_reconciliation_fails_closed_when_provider_omits_next_due(reconciliation_api, monkeypatch):
+    from app.services import eduzz_api
+    engine, client = reconciliation_api
+    _account_id, _professional_id, attempt_id, invoice_id, contract_id, event_id, paid_at = seed_paid_invoice(engine)
+    verify_sub, verify_invoice = verified_api(contract_id, invoice_id, paid_at)
+
+    async def no_next_due(subscription_id):
+        verified = await verify_sub(subscription_id)
+        return replace(verified, next_due_at=None)
+
+    monkeypatch.setattr(eduzz_api, "verify_subscription", no_next_due)
+    monkeypatch.setattr(eduzz_api, "verify_invoice", verify_invoice)
+    response = sign_request(client, event_id)
+    assert response.status_code == 409
+    assert "não informou a próxima data de cobrança" in response.json()["detail"]
+    with Session(engine) as db:
+        assert db.scalars(select(CommercialSubscription)).all() == []
+        assert db.scalars(select(CommercialPayment)).all() == []
+        assert db.get(CommercialCheckoutAttempt, attempt_id).status == "review"
+        assert db.scalar(select(ProviderEvent).where(ProviderEvent.provider_event_id == event_id)).processing_status == "received"
 
 
 def test_api_product_mismatch_keeps_event_and_account_unmodified(reconciliation_api, monkeypatch):

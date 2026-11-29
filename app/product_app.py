@@ -2268,9 +2268,18 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             raise HTTPException(409, "A API Eduzz não confirma uma assinatura mensal em reais")
         try:
             paid_at = datetime.fromisoformat(paid_at_raw.replace("Z", "+00:00"))
-            next_due_at = datetime.fromisoformat((verified_subscription.next_due_at or "").replace("Z", "+00:00"))
         except ValueError:
-            raise HTTPException(409, "A API ou o evento não forneceu datas de cobrança válidas") from None
+            raise HTTPException(409, "O evento Eduzz não forneceu uma data de pagamento válida") from None
+        if not verified_subscription.next_due_at:
+            raise HTTPException(
+                409,
+                "A Eduzz confirmou a fatura paga, mas não informou a próxima data de cobrança. "
+                "Nenhum pagamento, assinatura ou acesso foi ativado; a tentativa continua em revisão.",
+            )
+        try:
+            next_due_at = datetime.fromisoformat(verified_subscription.next_due_at.replace("Z", "+00:00"))
+        except ValueError:
+            raise HTTPException(409, "A API Eduzz retornou uma próxima data de cobrança inválida") from None
         if (paid_at.tzinfo is None or paid_at.utcoffset() is None
                 or next_due_at.tzinfo is None or next_due_at.utcoffset() is None
                 or next_due_at <= paid_at):

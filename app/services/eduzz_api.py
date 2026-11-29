@@ -505,8 +505,11 @@ async def verify_subscription(subscription_id: str) -> VerifiedSubscription:
         interruption_type=interruption_type,
         interruption_at=_safe_date(interruption.get("createdAt")),
         remove_access_at=_safe_date(interruption.get("removeAccessDate")),
-        next_due_at=_safe_date(recurrence.get("nextDueDate")),
-        current_due_at=_safe_date(recurrence.get("currentDueDate")),
+        # The documented API uses *Date suffixes, while the live webhook/API
+        # contract has also returned the webhook-shaped names without suffixes.
+        # Accept both forms, but never infer a future charge from currentDue.
+        next_due_at=_safe_date(recurrence.get("nextDueDate") or recurrence.get("nextDue")),
+        current_due_at=_safe_date(recurrence.get("currentDueDate") or recurrence.get("currentDue")),
         frequency_type=frequency_type,
         frequency_value=_safe_int(frequency.get("value")),
         paid_charges=_safe_int(charges.get("paid")),

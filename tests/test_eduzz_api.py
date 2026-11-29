@@ -44,6 +44,42 @@ def test_subscription_verification_extracts_product_pause_and_due_date(monkeypat
     assert not hasattr(result, "client_email")
 
 
+def test_subscription_verification_accepts_live_recurrence_date_aliases(monkeypatch):
+    async def fake_get_json(_path):
+        return {
+            "id": "sub-123", "status": "upToDate",
+            "products": [{"id": "3161694"}],
+            "recurrence": {
+                "startsAt": "2026-11-29T10:00:00Z",
+                "nextDue": "2026-12-29T10:00:00Z",
+                "currentDue": "2026-11-29T10:00:00Z",
+                "frequency": {"type": "monthly", "value": 1},
+            },
+        }
+
+    monkeypatch.setattr(eduzz_api, "_get_json", fake_get_json)
+    result = asyncio.run(eduzz_api.verify_subscription("sub-123"))
+    assert result.next_due_at == "2026-12-29T10:00:00Z"
+    assert result.current_due_at == "2026-11-29T10:00:00Z"
+
+
+def test_subscription_verification_does_not_infer_next_due_from_current_due(monkeypatch):
+    async def fake_get_json(_path):
+        return {
+            "id": "sub-123", "status": "upToDate",
+            "products": [{"id": "3161694"}],
+            "recurrence": {
+                "nextDue": None,
+                "currentDue": "2026-12-01T10:00:19Z",
+                "frequency": {"type": "monthly", "value": 1},
+            },
+        }
+
+    monkeypatch.setattr(eduzz_api, "_get_json", fake_get_json)
+    result = asyncio.run(eduzz_api.verify_subscription("sub-123"))
+    assert result.next_due_at is None
+    assert result.current_due_at == "2026-12-01T10:00:19Z"
+
 def test_subscription_rejects_identifier_mismatch_and_marks_other_product(monkeypatch):
     async def wrong_id(path):
         return {"id": "other-subscription", "status": "upToDate", "products": [{"id": "3161694"}]}
