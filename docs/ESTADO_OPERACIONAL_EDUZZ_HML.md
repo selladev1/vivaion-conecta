@@ -4,18 +4,19 @@
 
 Este documento prevalece sobre os trechos de planejamento histórico nos documentos `EDUZZ_API_READ_ADAPTER.md`, `EDUZZ_OPERACAO_ASSISTIDA.md` e `PLANO_INTEGRACAO_EDUZZ_CONECTA.md` quando houver divergência de estado.
 
-## Estado revalidado nesta retomada — 29/11/2026
+## Estado revalidado após os deploys HML — 29/11/2026, 08:38 UTC
 
-Leia esta seção como fotografia operacional atual; as seções seguintes registram evidências e releases históricas.
+Esta seção descreve o estado observado depois das releases `6fc8164` (API do produto) e `platform-2360788` (Dashboard). Os trechos posteriores registram evidências e releases anteriores; em divergência, esta seção prevalece.
 
-- **API HML:** `/srv/vivaion-conecta/product-hml/current` aponta para release `67d331b`; o processo ativo está com working directory nessa release. Banco em `alembic_version=0040_course_topics`. API de saúde local `/api/v1/healthz=200`.
-- **Dashboard integrado:** a release HML ativa é `platform-650b4e0-conecta-admin-hml`. O HTML de `/admin-dashboard/` agora aponta para `/admin-dashboard/assets/`; JS e CSS servidos retornam `200`. A correção evita os antigos caminhos `/assets/` que falhavam no subcaminho. O navegador chega ao login sem erros JavaScript ou recursos `4xx`. O bundle contém as 11 áreas administrativas. BFF `/healthz=200`; API administrativa sem sessão `401`.
-- **Relay Eduzz:** release `57f983d24c26`, ativo em `127.0.0.1:8094`. O HMAC entre o webhook `webhookEduzz` ativo e o relay HML coincide; as chaves do relay e do receptor têm comprimento válido. Relay e API rejeitam requisições sem assinatura (`401`). A leitura direta da lista de webhooks pela API Eduzz continua sem os escopos opcionais `webhook_read`/`webhook_write`; isso não impede o caminho via relay.
-- **Catálogo Eduzz (consulta somente leitura):** produto `3161694` ativo, do tipo assinatura, valor `BRL 9,90`; oferta `2406162`, valor `BRL 9,90`; checkout configurado corresponde à oferta. A API não informa periodicidade mensal, então `monthly_recurrence_verified=false`; a confirmação comercial no MyEduzz continua pendente. O endpoint de lista de assinaturas também foi validado com `filterBy=creation` e retornou 200; a janela de um dia consultada não continha contrato Conecta.
-- **Cobrança:** `CONECTA_SUBSCRIPTION_PROVIDER=eduzz`; checkout não homologado nem liberado. Não há eventos, tentativas de checkout, pagamentos ou assinaturas Eduzz no banco HML. A existência de relay ativo não substitui uma entrega real nem uma compra conciliada.
-- **Mensagens e lembretes:** timers HML de outbox e avisos estão ativos. A fila durável consultada não tinha pendências ou falhas; não foi possível provar entrega real de um aviso de benefício porque nenhum aviso estava vencendo.
-- **Validação nesta retomada:** produto `323 passed, 2 skipped`; BFF `3/3`; typecheck/build do Dashboard passaram; Playwright `2/2` cobre a aba Integrações e as 11 seções. Smoke em navegador contra o HML carregou HTML, JS e CSS, redirecionou para login e não registrou erro JavaScript nem resposta de recurso `4xx`.
-- **Documentação regulatória:** [auditoria do catálogo profissional](AUDITORIA_REGULATORIA_CATALOGO_2026-11-29.md) registrada no worktree. Ela não altera critérios ativos e deixa explícita a revisão humana e jurídica necessária.
+- **API HML:** `/srv/vivaion-conecta/product-hml/current` aponta para `6fc8164`; banco isolado `vivaion_conecta_hml`, migração `0040_course_topics`. `/api/v1/healthz=200`, `/api/v1/readyz=200`.
+- **Dashboard integrado:** release ativa `platform-2360788-conecta-admin-hml`; `/admin-dashboard/` e seus assets retornam `200`; BFF `/healthz=200`; API administrativa sem sessão responde `401`. Typecheck, build, três testes de segurança e dois testes Playwright passaram.
+- **Eduzz e relay:** o processo existente `webhookEduzz` responde em `127.0.0.1:3001/health=200`; o relay isolado HML responde em `127.0.0.1:8094/healthz=200`. O Dashboard mostra cada estado separadamente e reutiliza o webhook atual. A ação e a rota de criação direta de webhook Eduzz foram removidas; não é necessário conceder `webhook_write` nem criar outro webhook.
+- **Prova sintética relay → API:** evento Conecta assinado foi aceito (`202`), replay foi idempotente (`202`), assinatura inválida foi rejeitada (`401`) e outro produto foi ignorado (`204`). O registro sintético ficou como `received` com `entitlement_applied=false`, sem criar concessão; foi removido após a verificação. Isso prova o relay e o receptor HML, não uma entrega real da Eduzz nem a passagem pela rota pública de produção.
+- **Catálogo Eduzz (somente leitura):** produto `3161694` ativo, assinatura de `BRL 9,90`; oferta `2406162` também a `BRL 9,90`, checkout configurado corresponde à oferta. A API não expõe a periodicidade mensal; não há declaração auditada na base (`0` para a oferta `2406162`). Checkout permanece fechado.
+- **Estado comercial HML:** provedor ativo `eduzz`; após limpar o evento sintético, a base não contém eventos, tentativas, pagamentos ou assinaturas Eduzz. Não foi feita cobrança nem compra.
+- **Proteção da plataforma:** `plataformaVivaion` permaneceu `online`; as mudanças foram publicadas somente nos serviços HML do Conecta.
+- **Validação da API:** `318 passed, 2 skipped`; `compileall` passou. Os dois ignorados são testes que dependem de PostgreSQL de concorrência. A release passou migrations e health checks.
+- **Acesso web:** o domínio HML respondeu `200` pelo Apache local com hostname forçado para loopback. A conexão ao domínio público iniciada da própria VPS expirou; isso não impediu a resposta local e não comprova falha para navegadores externos.
 
 ### Próximos requisitos antes de declarar a homologação financeira completa
 
