@@ -33,12 +33,12 @@ from app.db.session import create_product_engine, create_session_factory
 from app.commercial_access import commercial_entitlement_accessible
 from app.db.models import (
     Account, AccountBillingProfile, AccountContact, AccountCredential, AccountSession, AccountNotification, AccountReferralCode, AuditEvent, BenefitRule, CommercialCheckoutAttempt, CommercialEntitlement, CommercialPayment, CommercialSubscription, CommercialSubscriptionOperation, CommercialSubscriptionPolicy, DashboardAdminRequest, DashboardReviewerLink, EmailOutbox, EmailVerificationToken, ExternalIdentity, GamificationBadgeEvent, GamificationConfig, GamificationPointEntry, PasswordSetupToken, PasswordResetToken, ReferralAttribution, ServiceReview, ServiceReviewInvitation,
-    ProfessionalDocument, ProfessionalProfile, ProfessionalRequirement, ProfileVersion, ProviderEvent, ReviewDecision, StaffMembership,
+    ProfessionalDocument, ProfessionalProfile, ProfessionalRequirement, ProfileVersion, ProfileVersionDocumentReference, ProviderEvent, ReviewDecision, StaffMembership,
     StudentAffiliation, StudentCourseCatalogMapping, StudentCourseCompletion, StudentProductBenefit, StudentBenefitLedgerEntry, PaidCycleCredit, PaidCycleCreditEvent,
 )
 from app.taxonomy import PROFESSIONS, AUDIENCES, TOPICS, normalize, phrase, privacy_violation
 from app.search import search_catalog
-from app.services.profile_drafts import get_profile_draft, save_profile_draft
+from app.services.profile_drafts import get_profile_draft, profile_documents_for_version, save_profile_draft
 from app.services.readiness import database_schema_ready, expected_product_revisions
 from app.services.student_course_mappings import resolve_course_search_topics
 from app.services import eduzz_api
@@ -3515,8 +3515,12 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             contact_whatsapp = content.get("public_contact_whatsapp", "") if content.get("public_contact_consent") is True else ""
             if not isinstance(contact_whatsapp, str) or not re.fullmatch(r"\+[1-9][0-9]{7,14}", contact_whatsapp):
                 contact_whatsapp = ""
+            reused_photo = select(ProfileVersionDocumentReference.document_id).where(
+                ProfileVersionDocumentReference.profile_version_id == version.id,
+                ProfileVersionDocumentReference.document_id == ProfessionalDocument.id,
+            ).exists()
             photo_document = db.scalar(select(ProfessionalDocument).where(
-                ProfessionalDocument.profile_version_id == version.id,
+                or_(ProfessionalDocument.profile_version_id == version.id, reused_photo),
                 ProfessionalDocument.document_type == "profile_photo",
                 ProfessionalDocument.scan_status == "clean",
                 ProfessionalDocument.media_type.in_(["image/jpeg", "image/png"]),
@@ -3555,18 +3559,21 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             CommercialEntitlement.professional_id == ProfessionalProfile.id,
             commercial_entitlement_accessible(now),
         ).exists()
+        reused_photo = select(ProfileVersionDocumentReference.document_id).where(
+            ProfileVersionDocumentReference.profile_version_id == ProfileVersion.id,
+            ProfileVersionDocumentReference.document_id == ProfessionalDocument.id,
+        ).exists()
         stmt = select(ProfessionalDocument).join(
-            ProfileVersion, ProfessionalDocument.profile_version_id == ProfileVersion.id,
+            ProfessionalProfile, ProfessionalProfile.id == parsed_id,
         ).join(
-            ProfessionalProfile, ProfileVersion.professional_id == ProfessionalProfile.id,
+            ProfileVersion, ProfileVersion.id == ProfessionalProfile.approved_version_id,
         ).join(Account, Account.id == ProfessionalProfile.account_id).where(
-            ProfessionalProfile.id == parsed_id,
-            ProfessionalProfile.approved_version_id == ProfileVersion.id,
             ProfessionalProfile.professional_status == "approved",
             ProfessionalProfile.suspended.is_(False),
             Account.status == "active",
             ProfileVersion.status == "approved",
             ProfileVersion.content["public_photo_consent"].as_boolean().is_(True),
+            or_(ProfessionalDocument.profile_version_id == ProfileVersion.id, reused_photo),
             ProfessionalDocument.document_type == "profile_photo",
             ProfessionalDocument.scan_status == "clean",
             ProfessionalDocument.media_type.in_(["image/jpeg", "image/png"]),
@@ -5800,13 +5807,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             ).all()
             version_items = []
             for row in versions:
-                documents = db.execute(
-                    select(ProfessionalDocument.id, ProfessionalDocument.scan_status,
-                           ProfessionalDocument.media_type, ProfessionalDocument.size_bytes,
-                           ProfessionalDocument.document_type)
-                    .where(ProfessionalDocument.profile_version_id == row.id)
-                    .order_by(ProfessionalDocument.created_at, ProfessionalDocument.id)
-                ).all()
+                documents = profile_documents_for_version(db, row.id)
                 version_items.append({
                     "version_id": str(row.id), "version_number": row.version_number,
                     "status": row.status, "submitted_at": row.submitted_at.isoformat() if row.submitted_at else None,
@@ -5815,6 +5816,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                         "document_id": str(doc.id), "scan_status": doc.scan_status,
                         "media_type": doc.media_type, "size_bytes": doc.size_bytes,
                         "document_type": doc.document_type,
+                        "reused_from_approved_version": doc.profile_version_id != row.id,
                     } for doc in documents],
                 })
             entitlement = db.scalar(select(CommercialEntitlement).where(
@@ -5991,9 +5993,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             ).order_by(ProfileVersion.version_number.desc()).with_for_update())
             if draft is None:
                 raise HTTPException(409, "Não há rascunho disponível para avaliação")
-            documents = db.scalars(select(ProfessionalDocument).where(
-                ProfessionalDocument.profile_version_id == draft.id
-            ).with_for_update()).all()
+            documents = profile_documents_for_version(db, draft.id)
             if not documents or any(document.scan_status != "clean" for document in documents):
                 raise HTTPException(409, "Envie ao menos um documento verificado antes da avaliação")
             active_requirement = db.scalar(select(ProfessionalRequirement).where(ProfessionalRequirement.profession_code == profile.profession_code, ProfessionalRequirement.active.is_(True)))
@@ -6029,7 +6029,12 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             except ValueError as exc:
                 raise HTTPException(409, str(exc)) from None
             for document in documents:
-                document.profile_version_id = version.id
+                if document.profile_version_id == draft.id:
+                    document.profile_version_id = version.id
+                else:
+                    db.add(ProfileVersionDocumentReference(
+                        profile_version_id=version.id, document_id=document.id,
+                    ))
             db.add(AuditEvent(
                 id=uuid.uuid4(), actor_account_id=account.id,
                 action="professional.profile_submitted", target_type="profile_version",
@@ -6071,12 +6076,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             ).all()
             results = []
             for profile, version in rows:
-                docs = db.execute(select(
-                    ProfessionalDocument.id, ProfessionalDocument.scan_status,
-                    ProfessionalDocument.document_type,
-                ).where(
-                    ProfessionalDocument.profile_version_id == version.id
-                ).order_by(ProfessionalDocument.created_at, ProfessionalDocument.id)).all()
+                docs = profile_documents_for_version(db, version.id)
                 content = version.content if isinstance(version.content, dict) else {}
                 requirement_snapshot = version.requirements_snapshot if isinstance(version.requirements_snapshot, dict) else {}
                 automated_review = build_professional_pre_review(
@@ -6100,7 +6100,8 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                         "count": len(docs),
                         "scan_statuses": [doc.scan_status for doc in docs],
                         "items": [{"document_id": str(doc.id), "scan_status": doc.scan_status,
-                                   "document_type": doc.document_type} for doc in docs],
+                                   "document_type": doc.document_type,
+                                   "reused_from_approved_version": doc.profile_version_id != version.id} for doc in docs],
                     },
                 })
             return {"items": results, "page": page, "page_size": page_size, "total": total, "pages": max(1, (total + page_size - 1) // page_size)}
@@ -6246,9 +6247,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 reviewer_dashboard_conecta_account = request.headers.get(
                     "x-conecta-dashboard-reviewer-conecta-account", ""
                 ).strip()
-            docs = db.scalars(select(ProfessionalDocument.scan_status).where(
-                ProfessionalDocument.profile_version_id == version_id
-            )).all()
+            docs = [doc.scan_status for doc in profile_documents_for_version(db, version_id)]
             if data.decision == "approved" and (
                 not docs or any(scan_status != "clean" for scan_status in docs)
             ):

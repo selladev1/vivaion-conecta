@@ -9,11 +9,13 @@ from app.db.models import (
     Account,
     Base,
     CommercialEntitlement,
+    ProfessionalDocument,
     ProfessionalProfile,
     ProfileVersion,
+    ProfileVersionDocumentReference,
     StaffMembership,
 )
-from app.services.profile_drafts import get_profile_draft, save_profile_draft
+from app.services.profile_drafts import get_profile_draft, profile_documents_for_version, save_profile_draft
 from app.services.professionals import (
     decide_profile_version,
     public_profile,
@@ -162,3 +164,51 @@ def test_professional_with_reviewer_role_cannot_approve_own_profile(db):
             reviewer_account_id=account.id, decision="approved", reason="Conferência indevida")
     assert version.status == "pending_review"
     assert profile.approved_version_id is None
+
+
+def test_approved_profile_hydrates_editor_and_first_save_keeps_approved_version(db):
+    account, profile = create_professional(db, approved=True)
+    approved = db.get(ProfileVersion, profile.approved_version_id)
+    grant_active(db, profile)
+    approved.content = {
+        "display_name": "Dra. Marina", "headline": "Atendimento em linguagem",
+        "city": "Cascavel", "state": "PR", "about": "Texto de perfil aprovado.",
+    }
+    document = ProfessionalDocument(
+        id=uuid.uuid4(), profile_version_id=approved.id, object_key="a" * 32,
+        sha256="b" * 64, media_type="application/pdf", size_bytes=1024,
+        document_type="professional_registration", scan_status="clean",
+    )
+    db.add(document)
+    db.flush()
+
+    hydrated = get_profile_draft(db, account.id)
+    assert hydrated["status"] == "approved"
+    assert hydrated["version_id"] is None
+    assert hydrated["source_version_id"] == str(approved.id)
+    assert hydrated["content"]["display_name"] == "Dra. Marina"
+
+    new_content = dict(hydrated["content"], headline="Atendimento em linguagem e CAA")
+    saved = save_profile_draft(db, account.id, dict(new_content, profession_code="fono"))
+    draft = db.get(ProfileVersion, uuid.UUID(saved["version_id"]))
+    assert draft.status == "draft"
+    assert profile.approved_version_id == approved.id
+    assert public_profile(db, profile.id) == approved.content
+    references = db.query(ProfileVersionDocumentReference).filter_by(profile_version_id=draft.id).all()
+    assert [item.document_id for item in references] == [document.id]
+    assert profile_documents_for_version(db, draft.id) == [document]
+
+
+def test_unverified_approved_document_is_not_reused(db):
+    account, profile = create_professional(db, approved=True)
+    approved = db.get(ProfileVersion, profile.approved_version_id)
+    document = ProfessionalDocument(
+        id=uuid.uuid4(), profile_version_id=approved.id, object_key="c" * 32,
+        sha256="d" * 64, media_type="application/pdf", size_bytes=1024,
+        document_type="professional_registration", scan_status="quarantined",
+    )
+    db.add(document)
+    db.flush()
+    save_profile_draft(db, account.id, {"profession_code": "fono", "display_name": "A name"})
+    draft = db.query(ProfileVersion).filter_by(professional_id=profile.id, status="draft").one()
+    assert db.query(ProfileVersionDocumentReference).filter_by(profile_version_id=draft.id).count() == 0

@@ -472,6 +472,19 @@ class ProfessionalDocument(Base):
     )
 
 
+class ProfileVersionDocumentReference(Base):
+    """Reuse an immutable, clean document in a later profile version."""
+    __tablename__ = "profile_version_document_references"
+
+    profile_version_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("profile_versions.id", ondelete="CASCADE"), primary_key=True,
+    )
+    document_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("professional_documents.id", ondelete="RESTRICT"), primary_key=True,
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class CommercialEntitlement(Base):
     __tablename__ = "commercial_entitlements"
 

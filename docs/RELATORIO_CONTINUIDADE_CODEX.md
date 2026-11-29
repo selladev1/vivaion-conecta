@@ -1,3 +1,38 @@
+# ATUALIZAÇÃO DA CONTINUIDADE — 29/11/2026
+
+## Editor do profissional e preservação da versão publicada
+
+Foi corrigido o caso em que uma conta profissional já aprovada abria o formulário em branco. `GET /api/v1/professionals/draft` agora devolve a versão aprovada como base de edição, sem fornecer um ID gravável. O primeiro salvamento cria uma versão nova; a versão aprovada continua sendo a pública até que a equipe aprove a revisão.
+
+Documentos verificados e limpos da versão aprovada são reutilizados por referência imutável na nova versão. Os arquivos privados e seus registros originais não são movidos, copiados ou tornados públicos. Documentos em quarentena/rejeitados não são reaproveitados. A submissão inclui documentos diretos e referenciados; quando a equipe pede correções, os mesmos documentos continuam disponíveis. A foto pública segue condicionada a consentimento, aprovação da versão, antivírus e demais gates existentes.
+
+O editor agora mostra uma prévia atualizada em tempo real no desktop e um botão para abrir/fechar a prévia em telas móveis. A prévia não publica dados e indica se está exibindo a versão aprovada ou um rascunho privado. A seleção do tipo de documento exige escolha explícita, evitando envio silencioso para uma categoria incorreta.
+
+## Mudanças
+
+- Nova migração Alembic `0041_profile_document_reuse`, com FK para versão e documento, chave primária composta e remoção de referências em cascata apenas quando a versão é eliminada.
+- Serviço de rascunho devolve a versão aprovada como base e vincula somente documentos limpos ao criar a próxima versão.
+- Status, fila administrativa, submissão e validação de aprovação incluem documentos reutilizados.
+- Submissão mantém os documentos da versão pública anterior intactos: arquivos novos são associados à versão em revisão; arquivos reutilizados permanecem em suas versões de origem e são referenciados pela versão em revisão.
+- Interface responsiva e prévia em tempo real; botão de remover não aparece para evidências reutilizadas.
+- Testes de unidade cobrem hidratação, preservação da versão pública e exclusão de documentos em quarentena da reutilização. Novo teste de navegador sintético cobre a edição de um perfil aprovado.
+
+## Validação antes da publicação
+
+- Python: `332 passed, 2 skipped` na suíte completa; os testes específicos após a última asserção adicional passaram (`46 passed`).
+- Frontend: `npm test` (4 testes), `npm run check` (0 erros/avisos) e `npm run build` passaram.
+- Navegador Chromium local, sem tráfego externo: `8 passed`, incluindo pré-preenchimento do perfil aprovado, prévia, salvamento e reaproveitamento visual de documento.
+- `compileall` e `git diff --check` passaram.
+- Alembic aponta uma única cabeça: `0041_profile_document_reuse`, dependente da cabeça anterior `0040_course_topics`.
+
+## Pendências operacionais
+
+Esta atualização não executa cobrança, estorno, suspensão ou reativação na Eduzz. Os cenários de cobrança, eventos repetidos, estornos, créditos pagos, carência, avisos e benefícios têm cobertura sintética nos testes existentes; uma nova cobrança ou mutação real da assinatura não é necessária para a correção do perfil. O usuário já confirmou anteriormente uma compra de homologação paga. A reconciliação real fica associada àquela transação e deve ser conferida no painel HML após a publicação.
+
+A atualização está restrita ao Conecta Product HML. Não publicar no domínio oficial, não alterar Dashboard institucional fora do release Conecta já ativo, não mexer no Student ou em serviços de produção. Registrar aqui o release e as verificações pós-deploy depois da publicação.
+
+---
+
 # ATUALIZAÇÃO DE HOMOLOGAÇÃO — 22/11/2026
 
 Este adendo prevalece sobre o estado histórico de 20/11 descrito abaixo. O objetivo continua sendo Conecta HML integrado e administrável; **não declarar lançamento oficial** até concluir os itens externos desta atualização.

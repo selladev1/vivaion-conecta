@@ -7,7 +7,7 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.db.models import Account, ProfessionalProfile, ProfileVersion
+from app.db.models import Account, ProfessionalDocument, ProfessionalProfile, ProfileVersion, ProfileVersionDocumentReference
 from app.services.student_benefits import refresh_student_benefit_entitlement
 
 
@@ -23,16 +23,43 @@ def get_profile_draft(session: Session, account_id: uuid.UUID) -> dict[str, Any]
         .order_by(ProfileVersion.version_number.desc())
         .limit(1)
     )
-    if version is None or version.status not in {"draft", "changes_requested"}:
+    if version is not None and version.status in {"draft", "changes_requested"}:
+        return {
+            "professional_id": str(profile.id),
+            "version_id": str(version.id),
+            "source_version_id": None,
+            "version_number": version.version_number,
+            "profession_code": profile.profession_code,
+            "status": version.status,
+            "content": dict(version.content),
+        }
+    # Hydrate the editor from the currently approved snapshot without exposing an
+    # editable version ID. The first save creates a draft and preserves publication.
+    approved = session.get(ProfileVersion, profile.approved_version_id) if profile.approved_version_id else None
+    if approved is None or approved.status != "approved":
         return None
     return {
         "professional_id": str(profile.id),
-        "version_id": str(version.id),
-        "version_number": version.version_number,
+        "version_id": None,
+        "source_version_id": str(approved.id),
+        "version_number": approved.version_number,
         "profession_code": profile.profession_code,
-        "status": version.status,
-        "content": dict(version.content),
+        "status": "approved",
+        "content": dict(approved.content),
     }
+
+
+def profile_documents_for_version(session: Session, version_id: uuid.UUID) -> list[ProfessionalDocument]:
+    """Return direct and safely reused documents for a version, oldest first."""
+    referenced = select(ProfileVersionDocumentReference.document_id).where(
+        ProfileVersionDocumentReference.profile_version_id == version_id
+    )
+    return list(session.scalars(
+        select(ProfessionalDocument).where(
+            (ProfessionalDocument.profile_version_id == version_id)
+            | ProfessionalDocument.id.in_(referenced)
+        ).order_by(ProfessionalDocument.created_at, ProfessionalDocument.id)
+    ).all())
 
 
 def save_profile_draft(session: Session, account_id: uuid.UUID,
@@ -84,11 +111,22 @@ def save_profile_draft(session: Session, account_id: uuid.UUID,
         )
         session.add(version)
         session.flush()
+        # Reuse only virus-clean documents from the last approved version. Document
+        # rows and file objects stay immutable; these links do not grant public access.
+        if profile.approved_version_id is not None:
+            clean_ids = session.scalars(select(ProfessionalDocument.id).where(
+                ProfessionalDocument.profile_version_id == profile.approved_version_id,
+                ProfessionalDocument.scan_status == "clean",
+            )).all()
+            session.add_all(ProfileVersionDocumentReference(
+                profile_version_id=version.id, document_id=document_id,
+            ) for document_id in clean_ids)
     session.flush()
     refresh_student_benefit_entitlement(session, account_id)
     return {
         "professional_id": str(profile.id),
         "version_id": str(version.id),
+        "source_version_id": None,
         "version_number": version.version_number,
         "profession_code": profile.profession_code,
         "status": "draft",

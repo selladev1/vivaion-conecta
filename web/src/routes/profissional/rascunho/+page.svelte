@@ -2,8 +2,8 @@
   import { apiErrorMessage } from '../../../lib/api-error.js';
   import { onMount, tick } from 'svelte';
 
-  type Document = { document_id: string; scan_status: string; media_type: string; size_bytes: number; document_type: string };
-  type Draft = { status?: string; version_id: string; profession_code: string; content: { modes?: string[]; audiences?: string[]; topics?: string[]; accepting?: boolean; display_name?: string; headline?: string; city?: string; state?: string; about?: string; education?: string; experience?: string; public_contact_whatsapp?: string; public_contact_consent?: boolean; public_photo_consent?: boolean; registry_name?: string; registry_number?: string; registry_state?: string; specialty_registration?: string } };
+  type Document = { document_id: string; scan_status: string; media_type: string; size_bytes: number; document_type: string; reused_from_approved_version?: boolean };
+  type Draft = { status?: string; version_id: string | null; source_version_id?: string | null; profession_code: string; content: { modes?: string[]; audiences?: string[]; topics?: string[]; accepting?: boolean; display_name?: string; headline?: string; city?: string; state?: string; about?: string; education?: string; experience?: string; public_contact_whatsapp?: string; public_contact_consent?: boolean; public_photo_consent?: boolean; registry_name?: string; registry_number?: string; registry_state?: string; specialty_registration?: string } };
   type AccessSeal = { nature: string; status: string; access_released_at: string; benefit_months: number };
   type CompletionSeal = { nature: string; status: string; completed_at: string };
   type ProfessionRule = { code: string; label: string; classification: string; council_name: string; requires_registration: boolean; registry_name_required?: boolean; registry_number_required?: boolean; registry_state_required?: boolean; required_document_types: string[]; required_document_any_of?: string[]; specialty_document_required: boolean; guidance: string };
@@ -33,7 +33,7 @@
   let registryNumber = $state('');
   let registryState = $state('');
   let specialtyRegistration = $state('');
-  let documentType = $state('professional_registration');
+  let documentType = $state('');
   let busy = $state(true);
   let saving = $state(false);
   let error = $state('');
@@ -41,6 +41,8 @@
   let noticeElement = $state<HTMLElement>();
   let logoutError = $state('');
   let versionId = $state('');
+  let sourceVersionId = $state('');
+  let previewOpen = $state(false);
   let documents = $state<Document[]>([]);
   let uploading = $state(false);
   let submitting = $state(false);
@@ -59,6 +61,8 @@
   let reviewInviteMessage = $state('');
   let creatingReviewInvite = $state(false);
   let professionalStatus = $state('');
+  let publicPhotoUrl = $state('');
+  let loadedProfileStatus = $state('');
 
   function csrfToken() {
     const token = document.cookie.split('; ').find((part) => part.startsWith('conecta_csrf='))?.split('=').slice(1).join('=');
@@ -161,10 +165,12 @@
       const response = await fetch('/api/v1/professionals/draft', { credentials: 'same-origin' });
       if (response.ok) {
         const draft: Draft = await response.json();
-        versionId = draft.version_id;
+        loadedProfileStatus = draft.status ?? '';
+        versionId = draft.version_id ?? '';
+        sourceVersionId = draft.source_version_id ?? '';
         profession = draft.profession_code;
         const draftRule = professions.find((item) => item.code === draft.profession_code);
-        documentType = draftRule?.required_document_types?.[0] ?? draftRule?.required_document_any_of?.[0] ?? 'professional_registration';
+        documentType = draftRule?.required_document_types?.[0] ?? draftRule?.required_document_any_of?.[0] ?? '';
         displayName = draft.content.display_name ?? '';
         headline = draft.content.headline ?? '';
         city = draft.content.city ?? '';
@@ -192,6 +198,8 @@
         const status = await statusResponse.json();
         updateStudentSeals(status);
         professionalStatus = status.professional_status ?? '';
+        publicPhotoUrl = status.professional_id ? `/api/v1/public/professionals/${encodeURIComponent(status.professional_id)}/photo` : '';
+        if (loadedProfileStatus === 'approved') notice = 'Seu perfil aprovado foi carregado. Ao salvar, você cria uma nova versão para avaliação; a versão pública atual permanece ativa até a nova aprovação.';
         const latest = status.versions?.[0];
     reviewStatus = status.versions?.some((item: { status: string }) => item.status === 'pending_review') ? 'pending_review' : (latest?.status === 'changes_requested' ? 'changes_requested' : (status.professional_status ?? ''));
         reviewReason = latest?.status === 'changes_requested' ? (latest.review_reason ?? '') : '';
@@ -220,7 +228,10 @@
     const status = await response.json();
     updateStudentSeals(status);
     professionalStatus = status.professional_status ?? '';
-    const current = status.versions?.find((item: { version_id: string }) => item.version_id === versionId);
+    const current = versionId
+      ? status.versions?.find((item: { version_id: string }) => item.version_id === versionId)
+      : status.versions?.find((item: { version_id: string; status: string }) => item.version_id === sourceVersionId)
+        ?? status.versions?.find((item: { status: string }) => item.status === 'approved');
     documents = current?.documents ?? [];
     const latest = status.versions?.[0];
     reviewStatus = status.versions?.some((item: { status: string }) => item.status === 'pending_review') ? 'pending_review' : (latest?.status === 'changes_requested' ? 'changes_requested' : (status.professional_status ?? ''));
@@ -330,9 +341,11 @@
     {#if logoutError}<p class="alert" role="alert">{logoutError}</p>{/if}
     {#if loadFailed}<button type="button" onclick={() => window.location.reload()}>Recarregar cadastro</button>{/if}
     {#if reviewStatus !== 'pending_review' && !loadFailed}
+    <button class="preview-toggle" type="button" aria-expanded={previewOpen} onclick={() => previewOpen = !previewOpen}>{previewOpen ? 'Fechar prévia' : 'Ver prévia do perfil'}</button>
+    <div class="editor-grid">
     <form onsubmit={save} oninput={() => { dirty = true; }}>
       <label>Nome profissional<input bind:value={displayName} required minlength="2" maxlength="100" autocomplete="name" placeholder="Como deseja aparecer no perfil" /></label>
-      <label>Profissão ou área<select bind:value={profession} required onchange={(event) => { const rule = professions.find((item) => item.code === event.currentTarget.value); documentType = rule?.required_document_types?.[0] ?? rule?.required_document_any_of?.[0] ?? 'professional_registration'; }}><option value="" disabled>Selecione sua área</option>{#each professions as item}<option value={item.code}>{item.label}</option>{/each}</select><small>Alterar a profissão depois poderá exigir nova avaliação.</small></label>
+      <label>Profissão ou área<select bind:value={profession} required onchange={(event) => { const rule = professions.find((item) => item.code === event.currentTarget.value); documentType = rule?.required_document_types?.[0] ?? rule?.required_document_any_of?.[0] ?? '';  }}><option value="" disabled>Selecione sua área</option>{#each professions as item}<option value={item.code}>{item.label}</option>{/each}</select><small>Alterar a profissão depois poderá exigir nova avaliação.</small></label>
       {#if selectedRule}
         <div class="hint" role="note">{selectedRule.guidance} {selectedRule.requires_registration ? `Registro exigido: ${selectedRule.council_name}.` : 'A área não exige registro em conselho específico nesta configuração.'}</div>
       {/if}
@@ -368,6 +381,23 @@
       </fieldset>
       <button disabled={saving || uploading || submitting}>{saving ? 'Salvando…' : 'Salvar rascunho'} <span aria-hidden="true">→</span></button>
     </form>
+    <aside class:open={previewOpen} class="profile-preview" aria-label="Prévia do perfil público" aria-live="polite">
+      <p class="eyebrow">PRÉVIA DO PERFIL</p>
+      <article class="preview-card">
+        {#if publicPhotoUrl && professionalStatus === 'approved'}<img class="preview-photo" src={publicPhotoUrl} alt="Foto pública atual" onerror={(event) => { (event.currentTarget as HTMLImageElement).hidden = true; }} />{:else}<div class="preview-avatar" aria-hidden="true">{displayName.trim().slice(0, 1).toUpperCase() || 'V'}</div>{/if}
+        <p class="preview-profession">{selectedRule?.label ?? 'Sua profissão'}</p>
+        <h2>{displayName || 'Seu nome profissional'}</h2>
+        <p class="preview-headline">{headline || 'Sua frase de apresentação'}</p>
+        <p class="preview-location">{[city, region.toUpperCase()].filter(Boolean).join(' · ') || 'Cidade · UF'}</p>
+        {#if accepting}<span class="accepting">Aceitando solicitações</span>{/if}
+        {#if modes.length}<div class="preview-chips">{#each modes as mode}<span>{modeOptions[mode] ?? mode}</span>{/each}</div>{/if}
+        {#if audiences.length}<p class="preview-small">Atende: {audiences.map((item) => audienceOptions[item] ?? item).join(', ')}</p>{/if}
+        {#if topics.length}<div class="preview-chips">{#each topics.slice(0, 4) as topic}<span>{topicOptions[topic] ?? topic}</span>{/each}{#if topics.length > 4}<span>+{topics.length - 4}</span>{/if}</div>{/if}
+        <p class="preview-about">{about || 'Seu texto sobre o trabalho aparecerá aqui.'}</p>
+        <p class="preview-footnote">{professionalStatus === 'approved' && !versionId ? 'Versão pública aprovada' : 'Prévia privada · ainda não publicada'}</p>
+      </article>
+    </aside>
+    </div>
     {#if versionId}
       <section class="documents">
         <h2>Documentos profissionais</h2>
@@ -375,13 +405,13 @@
         {#if selectedRule?.required_document_any_of?.length}<p class="hint" role="note">Envie ao menos uma destas comprovações: {selectedRule.required_document_any_of.map((item) => ({diploma:'diploma ou formação',professional_registration:'registro profissional',specialty_certificate:'certificado ou título',other:'outra evidência documental'} as Record<string,string>)[item] ?? item).join(', ')}. A equipe verificará manualmente qual via se aplica.</p>{/if}
         {#if selectedRule?.required_document_types?.length}<p class="hint" role="note">Documentos obrigatórios: {selectedRule.required_document_types.map((item) => ({diploma:'diploma ou formação',professional_registration:'registro profissional',specialty_certificate:'certificado ou título',other:'outra evidência documental'} as Record<string,string>)[item] ?? item).join(', ')}.</p>{/if}
         <form class="upload" onsubmit={uploadDocument}>
-          <label>Tipo de documento<select bind:value={documentType}><option value="professional_registration">Registro profissional ou documento do órgão competente</option><option value="diploma">Diploma ou formação</option><option value="specialty_certificate">Título ou habilitação</option><option value="profile_photo">Foto profissional pública</option><option value="other">Outra comprovação profissional</option></select></label>
+          <label>Tipo de documento<select bind:value={documentType} required><option value="" disabled>Selecione o tipo correto</option><option value="professional_registration">Registro profissional ou documento do órgão competente</option><option value="diploma">Diploma ou formação</option><option value="specialty_certificate">Título ou habilitação</option><option value="profile_photo">Foto profissional pública</option><option value="other">Outra comprovação profissional</option></select></label>
           <label>Escolha um documento<input bind:this={fileInput} type="file" accept={documentType === 'profile_photo' ? 'image/jpeg,image/png' : 'application/pdf,image/jpeg,image/png'} required /></label>
           <button disabled={uploading || saving || submitting}>{uploading ? 'Enviando…' : 'Enviar documento'}</button>
         </form>
         {#if documents.length}
           <ul>{#each documents as document}
-            <li><span>{({ diploma: 'Diploma ou formação', professional_registration: 'Registro profissional ou documento do órgão competente', specialty_certificate: 'Título ou habilitação', profile_photo: 'Foto profissional pública', other: 'Outra comprovação profissional' } as Record<string, string>)[document.document_type] ?? 'Documento'} · {document.media_type} · {(document.size_bytes / 1024).toFixed(0)} KB · {document.scan_status === 'clean' ? 'Verificado' : document.scan_status === 'rejected' ? 'Rejeitado pela verificação' : 'Em quarentena'}</span><button class="remove" type="button" disabled={submitting || uploading || saving} onclick={() => deleteDocument(document.document_id)}>Remover</button></li>
+            <li><span>{({ diploma: 'Diploma ou formação', professional_registration: 'Registro profissional ou documento do órgão competente', specialty_certificate: 'Título ou habilitação', profile_photo: 'Foto profissional pública', other: 'Outra comprovação profissional' } as Record<string, string>)[document.document_type] ?? 'Documento'} · {document.media_type} · {(document.size_bytes / 1024).toFixed(0)} KB · {document.scan_status === 'clean' ? 'Verificado' : document.scan_status === 'rejected' ? 'Rejeitado pela verificação' : 'Em quarentena'}{document.reused_from_approved_version ? ' · mantido da versão aprovada' : ''}</span>{#if !document.reused_from_approved_version}<button class="remove" type="button" disabled={submitting || uploading || saving} onclick={() => deleteDocument(document.document_id)}>Remover</button>{/if}</li>
           {/each}</ul>
         {:else}<p class="empty">Nenhum documento enviado para este rascunho.</p>{/if}
         {#if dirty}<p class="hint" role="status">Você alterou o perfil. Salve o rascunho antes de enviar para avaliação.</p>{/if}
@@ -431,5 +461,5 @@
 <footer>VIVAION <strong>conecta.</strong></footer>
 <style>
  .consent{display:flex;align-items:flex-start;gap:10px;font-weight:500;line-height:1.5}.consent input{width:18px;height:18px;flex:0 0 18px;margin:2px 0 0}.option-group{display:grid;gap:10px}.option-group>strong{font-size:13px;color:#334e5e}
- .registry-fields{border:1px solid #dfe6e5;border-radius:10px;padding:16px;display:grid;gap:14px}.registry-fields legend{font-weight:750;color:var(--color-vivaion-navy);padding:0 6px}.registry-fields>p{margin:0}.top-line{height:18px;background:var(--color-vivaion-navy)}header{max-width:1120px;margin:auto;padding:24px 26px;display:flex;align-items:center;justify-content:space-between}.brand{display:flex;gap:9px;align-items:center;text-decoration:none;color:var(--color-vivaion-navy)}.brand img{object-fit:contain}.brand span{display:grid}.brand small{font-size:9px;font-weight:800;letter-spacing:.24em}.brand strong{font-size:23px;letter-spacing:-.06em}.brand strong span,footer strong{color:var(--color-vivaion-orange)}nav{display:flex;align-items:center;gap:22px}nav a,.logout{color:#31556d;text-decoration:none;font-size:14px;font-weight:650}.logout{border:0;background:none;padding:8px 0;cursor:pointer;font-family:inherit}main{max-width:790px;margin:35px auto 80px;padding:0 22px}.intro .eyebrow{font-size:10px;font-weight:800;letter-spacing:.18em;color:#39728c}.intro h1{font-size:clamp(38px,8vw,60px);letter-spacing:-.06em;line-height:1;color:var(--color-vivaion-navy);margin:14px 0}.intro>p:last-child{color:#536671;line-height:1.6}.private-note{display:flex;gap:13px;padding:17px 19px;background:#fff2df;border:1px solid #f4dfc3;border-radius:10px;margin:27px 0 30px;color:#664c30}.private-note>span{font-size:22px;color:#bc7841}.private-note p{margin:0;font-size:13px;line-height:1.55}.private-note strong{color:#46351f}form{background:white;border:1px solid #e8e5dc;border-radius:14px;padding:clamp(20px,5vw,34px);display:grid;gap:19px}.documents{background:white;border:1px solid #e8e5dc;border-radius:14px;padding:clamp(20px,5vw,34px);margin-top:22px}.documents h2{margin:0 0 8px;color:var(--color-vivaion-navy);font-size:23px}.documents>p{color:#536671;line-height:1.55;font-size:13px}.documents .upload{border:0;padding:15px 0;display:grid;grid-template-columns:1fr auto;align-items:end;gap:12px}.upload input{height:auto;padding:11px}.documents .upload button,.documents .submit{padding:0 18px}.documents ul{list-style:none;padding:0;margin:8px 0 18px}.documents li{display:flex;gap:12px;align-items:center;justify-content:space-between;padding:12px 0;border-top:1px solid #edf0ed;font-size:12px}.documents .remove{height:auto;background:none;color:#8a4022;border:1px solid #ead0c2;padding:7px 10px}.documents .submit{width:100%}.hint,.empty,.review-state{font-size:12px;color:#65747c}.review-state{padding:13px;background:#edf6ef;border-radius:8px}.student-seals{background:white;border:1px solid #e8e5dc;border-radius:14px;padding:clamp(20px,5vw,34px);margin-top:22px}.student-seals h2{margin:0;color:var(--color-vivaion-navy);font-size:23px}.student-seals h3{margin:22px 0 8px;color:#31556d;font-size:15px}.student-seals>p,.student-seals li span{font-size:13px;color:#65747c;line-height:1.5}.student-seals ul{list-style:none;padding:0;margin:8px 0}.student-seals li{display:grid;gap:4px;padding:12px 0;border-top:1px solid #edf0ed}.student-seals li strong{color:#334e5e}label{display:grid;gap:8px;font-size:13px;font-weight:700;color:#334e5e}input,select,textarea{width:100%;border:1px solid #cbd2d6;border-radius:7px;padding:12px;color:#102530;background:white;font:inherit}input,select{height:47px;padding-top:0;padding-bottom:0}textarea{resize:vertical;line-height:1.55}label small{font-weight:400;color:#697984}.row{display:grid;grid-template-columns:1fr 115px;gap:15px}.count{margin:-14px 0 0;text-align:right;font-size:11px;color:#72808a}button{height:49px;border:0;border-radius:7px;background:var(--color-vivaion-navy);color:white;font-weight:750;cursor:pointer}button:disabled{opacity:.65}.alert,.success{padding:13px;border-radius:8px;font-size:13px;line-height:1.5}.alert{background:#fff1e8;color:#803d16}.success{background:#edf6ef;color:#245937}.status{color:#536671}footer{max-width:1120px;margin:auto;padding:20px 26px;color:#61717b;font-size:12px}footer strong{color:var(--color-vivaion-navy)}@media(max-width:550px){header{padding:18px 20px}nav{gap:12px}nav a{font-size:12px}.row{grid-template-columns:1fr 90px}main{margin-top:25px}.documents .upload{grid-template-columns:1fr}.documents li{align-items:flex-start;flex-direction:column}}
+ .registry-fields{border:1px solid #dfe6e5;border-radius:10px;padding:16px;display:grid;gap:14px}.registry-fields legend{font-weight:750;color:var(--color-vivaion-navy);padding:0 6px}.registry-fields>p{margin:0}.top-line{height:18px;background:var(--color-vivaion-navy)}header{max-width:1120px;margin:auto;padding:24px 26px;display:flex;align-items:center;justify-content:space-between}.brand{display:flex;gap:9px;align-items:center;text-decoration:none;color:var(--color-vivaion-navy)}.brand img{object-fit:contain}.brand span{display:grid}.brand small{font-size:9px;font-weight:800;letter-spacing:.24em}.brand strong{font-size:23px;letter-spacing:-.06em}.brand strong span,footer strong{color:var(--color-vivaion-orange)}nav{display:flex;align-items:center;gap:22px}nav a,.logout{color:#31556d;text-decoration:none;font-size:14px;font-weight:650}.logout{border:0;background:none;padding:8px 0;cursor:pointer;font-family:inherit}main{max-width:1180px;margin:35px auto 80px;padding:0 22px}.intro .eyebrow{font-size:10px;font-weight:800;letter-spacing:.18em;color:#39728c}.intro h1{font-size:clamp(38px,8vw,60px);letter-spacing:-.06em;line-height:1;color:var(--color-vivaion-navy);margin:14px 0}.intro>p:last-child{color:#536671;line-height:1.6}.private-note{display:flex;gap:13px;padding:17px 19px;background:#fff2df;border:1px solid #f4dfc3;border-radius:10px;margin:27px 0 30px;color:#664c30}.private-note>span{font-size:22px;color:#bc7841}.private-note p{margin:0;font-size:13px;line-height:1.55}.private-note strong{color:#46351f}form{background:white;border:1px solid #e8e5dc;border-radius:14px;padding:clamp(20px,5vw,34px);display:grid;gap:19px}.documents{background:white;border:1px solid #e8e5dc;border-radius:14px;padding:clamp(20px,5vw,34px);margin-top:22px}.documents h2{margin:0 0 8px;color:var(--color-vivaion-navy);font-size:23px}.documents>p{color:#536671;line-height:1.55;font-size:13px}.documents .upload{border:0;padding:15px 0;display:grid;grid-template-columns:1fr auto;align-items:end;gap:12px}.upload input{height:auto;padding:11px}.documents .upload button,.documents .submit{padding:0 18px}.documents ul{list-style:none;padding:0;margin:8px 0 18px}.documents li{display:flex;gap:12px;align-items:center;justify-content:space-between;padding:12px 0;border-top:1px solid #edf0ed;font-size:12px}.documents .remove{height:auto;background:none;color:#8a4022;border:1px solid #ead0c2;padding:7px 10px}.documents .submit{width:100%}.hint,.empty,.review-state{font-size:12px;color:#65747c}.review-state{padding:13px;background:#edf6ef;border-radius:8px}.student-seals{background:white;border:1px solid #e8e5dc;border-radius:14px;padding:clamp(20px,5vw,34px);margin-top:22px}.student-seals h2{margin:0;color:var(--color-vivaion-navy);font-size:23px}.student-seals h3{margin:22px 0 8px;color:#31556d;font-size:15px}.student-seals>p,.student-seals li span{font-size:13px;color:#65747c;line-height:1.5}.student-seals ul{list-style:none;padding:0;margin:8px 0}.student-seals li{display:grid;gap:4px;padding:12px 0;border-top:1px solid #edf0ed}.student-seals li strong{color:#334e5e}label{display:grid;gap:8px;font-size:13px;font-weight:700;color:#334e5e}input,select,textarea{width:100%;border:1px solid #cbd2d6;border-radius:7px;padding:12px;color:#102530;background:white;font:inherit}input,select{height:47px;padding-top:0;padding-bottom:0}textarea{resize:vertical;line-height:1.55}label small{font-weight:400;color:#697984}.row{display:grid;grid-template-columns:1fr 115px;gap:15px}.count{margin:-14px 0 0;text-align:right;font-size:11px;color:#72808a}button{height:49px;border:0;border-radius:7px;background:var(--color-vivaion-navy);color:white;font-weight:750;cursor:pointer}button:disabled{opacity:.65}.alert,.success{padding:13px;border-radius:8px;font-size:13px;line-height:1.5}.alert{background:#fff1e8;color:#803d16}.success{background:#edf6ef;color:#245937}.status{color:#536671}.editor-grid{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(280px,.8fr);gap:20px;align-items:start}.profile-preview{position:sticky;top:18px}.profile-preview>.eyebrow{font-size:10px;font-weight:800;letter-spacing:.18em;color:#39728c}.preview-card{background:#fff;border:1px solid #e8e5dc;border-radius:14px;padding:22px;box-shadow:0 10px 28px #1025300a}.preview-avatar,.preview-photo{width:64px;height:64px;border-radius:50%;object-fit:cover}.preview-avatar{display:grid;place-items:center;background:#eaf3ef;color:var(--color-vivaion-navy);font-size:25px;font-weight:800}.preview-profession{font-size:12px;color:#39728c;font-weight:750}.preview-card h2{font-size:23px;color:var(--color-vivaion-navy);margin:8px 0}.preview-headline{font-weight:650;color:#39576a}.preview-location,.preview-small{font-size:13px;color:#65747c}.accepting{display:inline-block;background:#edf6ef;color:#245937;border-radius:99px;padding:6px 10px;font-size:12px}.preview-chips{display:flex;flex-wrap:wrap;gap:6px;margin:12px 0}.preview-chips span{background:#f3f6f6;border-radius:99px;padding:5px 9px;font-size:11px;color:#34566a}.preview-about{white-space:pre-line;font-size:13px;line-height:1.55;color:#4f616b}.preview-footnote{border-top:1px solid #edf0ed;padding-top:12px;font-size:11px;color:#7a858c}.preview-toggle{display:none}footer{max-width:1120px;margin:auto;padding:20px 26px;color:#61717b;font-size:12px}footer strong{color:var(--color-vivaion-navy)}@media(max-width:850px){.editor-grid{grid-template-columns:1fr}.profile-preview{position:static;display:none}.profile-preview.open{display:block}.preview-toggle{display:block;width:100%;margin:0 0 12px;background:#fff;color:var(--color-vivaion-navy);border:1px solid #cbd2d6}}@media(max-width:550px){header{padding:18px 20px}nav{gap:12px}nav a{font-size:12px}.row{grid-template-columns:1fr 90px}main{margin-top:25px}.documents .upload{grid-template-columns:1fr}.documents li{align-items:flex-start;flex-direction:column}}
 </style>

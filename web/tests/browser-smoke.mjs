@@ -153,6 +153,43 @@ test('draft taxonomy persists and unsaved edits block submission',async()=>{
   assert.deepEqual(saved.topics,['linguagem']);assert.equal(saved.accepting,true);
   assert.equal(await submit.isEnabled(),true);
 });
+
+test('approved professional profile is prefilled and edits preserve the public snapshot', async () => {
+  const content={display_name:'Dra. Marina Teste',headline:'Comunicação e linguagem',city:'Cascavel',state:'PR',
+    about:'Atendimento sintético para validar a prévia e edição do perfil aprovado.',education:'Formação sintética',
+    experience:'Experiência sintética',modes:['online'],audiences:['criancas'],topics:['linguagem'],accepting:true,
+    registry_name:'Conselho sintético',registry_number:'TESTE',registry_state:'PR',public_contact_consent:false,
+    public_photo_consent:false};
+  /** @type {{display_name?: string} | undefined} */
+  let saved;
+  const page=await localPage((path,request)=>{
+    if(path==='/api/v1/auth/me')return json({account_id:'synthetic',email:'synthetic@example.test'});
+    if(path==='/api/v1/public/catalog')return json(catalog);
+    if(path==='/api/v1/referrals/code')return json({referral_url:''});
+    if(path==='/api/v1/professionals/draft'&&request.method()==='GET')return json({status:'approved',version_id:null,
+      source_version_id:'approved-version',profession_code:'fono',content});
+    if(path==='/api/v1/professionals/status')return json({professional_id:'synthetic-profile',professional_status:'approved',
+      versions:[saved ? {version_id:'new-draft-version',status:'draft',documents:[{document_id:'approved-doc',scan_status:'clean',
+        media_type:'application/pdf',size_bytes:1000,document_type:'professional_registration',reused_from_approved_version:true}]} :
+        {version_id:'approved-version',status:'approved',documents:[{document_id:'approved-doc',scan_status:'clean',
+        media_type:'application/pdf',size_bytes:1000,document_type:'professional_registration'}]}],product_access_seals:[],completed_course_seals:[]});
+    if(path==='/api/v1/professionals/draft'&&request.method()==='PUT'){
+      saved=request.postDataJSON();return json({status:'draft',version_id:'new-draft-version'});
+    }
+  });
+  await page.setViewportSize({width:1280,height:900});
+  await page.goto(origin+'/profissional/rascunho');
+  await page.getByLabel('Nome profissional').waitFor();
+  assert.equal(await page.getByLabel('Nome profissional').inputValue(),'Dra. Marina Teste');
+  await page.getByText('Seu perfil aprovado foi carregado.',{exact:false}).waitFor();
+  await page.getByRole('heading',{name:'Dra. Marina Teste'}).waitFor();
+  await page.getByText('Versão pública aprovada',{exact:true}).waitFor();
+  await page.getByRole('button',{name:'Salvar rascunho',exact:false}).click();
+  await page.getByText('Rascunho salvo. Ele continua privado e ainda não foi enviado para avaliação.',{exact:true}).waitFor();
+  assert.ok(saved);assert.equal(saved.display_name,'Dra. Marina Teste');
+  assert.equal(await page.getByText('mantido da versão aprovada',{exact:false}).count(),1);
+});
+
 test('checkout renders before SDK and refresh never creates a payment',async()=>{
   let reads=0;
   /** @type {string[]} */
