@@ -548,10 +548,6 @@ class EduzzRecurrenceAttestationInput(StrictModel):
     confirmed: bool
 
 
-class EduzzWebhookConfigurationInput(StrictModel):
-    confirmed: bool
-
-
 class GamificationConfigInput(StrictModel):
     config_type: str
     config_key: str = Field(min_length=2, max_length=80, pattern=r"^[a-z0-9][a-z0-9._-]*$")
@@ -892,7 +888,7 @@ def has_homologated_appmax_paid_webhook(db: Session) -> bool:
 
 
 def eduzz_relay_health_status() -> str:
-    """Return only whether the local HML Eduzz relay responds to its health probe."""
+    """Return whether the isolated Conecta HML relay responds."""
     try:
         response = httpx.get(
             "http://127.0.0.1:8094/healthz", timeout=httpx.Timeout(0.5, connect=0.2),
@@ -903,6 +899,18 @@ def eduzz_relay_health_status() -> str:
         payload = response.json()
         return "healthy" if isinstance(payload, dict) and payload.get("status") == "ok" else "unavailable"
     except (httpx.HTTPError, ValueError):
+        return "unavailable"
+
+
+def eduzz_ingress_health_status() -> str:
+    """Probe the existing Vivaion Eduzz webhook process without revealing its config."""
+    try:
+        response = httpx.get(
+            "http://127.0.0.1:3001/health", timeout=httpx.Timeout(0.5, connect=0.2),
+            trust_env=False, follow_redirects=False,
+        )
+        return "healthy" if response.status_code == 200 else "unavailable"
+    except httpx.HTTPError:
         return "unavailable"
 
 
@@ -1741,6 +1749,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     "selected_provider": os.getenv("CONECTA_SUBSCRIPTION_PROVIDER", "appmax").strip().lower(),
                     "product_id": "3161694",
                     "receiver_configured": eduzz_receiver_configured,
+                    "ingress_status": eduzz_ingress_health_status(),
                     "relay_status": eduzz_relay_health_status(),
                     "api_read_configured": eduzz_api_configured,
                     "checkout_configured": eduzz_checkout_configured,
@@ -2717,13 +2726,11 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
         identity = verify_dashboard_admin_request(request, "conecta:subscriptions:read")
         with session_factory() as db:
             require_admin_actor(db, request, identity)
-        webhook_setup = await eduzz_api.webhook_setup_status()
         if not eduzz_api.is_configured():
             return {
                 "status": "oauth_credentials_pending",
                 "message": "Crie um aplicativo Eduzz dedicado com escopos de leitura de assinaturas e produtos.",
                 "catalog_validation": None,
-                "webhook_setup": webhook_setup,
             }
         try:
             result = await eduzz_api.verify_product_offer()
@@ -2732,7 +2739,6 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 "status": "provider_read_failed",
                 "message": "A consulta Eduzz falhou ou o aplicativo não tem os escopos de leitura necessários.",
                 "catalog_validation": None,
-                "webhook_setup": webhook_setup,
             }
         if result["catalog_validation_passed"]:
             status = "catalog_validated"
@@ -2769,49 +2775,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             }
             if attestation_matches:
                 message = "Produto, oferta e preço conferem. A recorrência mensal foi confirmada manualmente no MyEduzz; o checkout continua fechado até o teste autorizado."
-        return {"status": status, "message": message, "catalog_validation": result, "webhook_setup": webhook_setup}
-
-    @app.post("/api/v1/admin/integrations/eduzz/webhook-configuration", status_code=201)
-    async def dashboard_admin_create_eduzz_hml_webhook(data: EduzzWebhookConfigurationInput, request: Request):
-        permission = "conecta:subscriptions:write"
-        identity = verify_dashboard_admin_request(request, permission)
-        if identity is None:
-            raise HTTPException(403, "Acesso comercial assinado pelo Dashboard necessário")
-        if data.confirmed is not True:
-            raise HTTPException(422, "Confirme a criação exclusiva do webhook HML")
-        actor, request_id = identity
-        with session_factory() as db, db.begin():
-            require_admin_actor(db, request, identity)
-            record_dashboard_admin_request(db, identity, permission)
-            db.add(AuditEvent(
-                actor_account_id=None,
-                action="eduzz.hml_webhook.configuration_requested",
-                target_type="eduzz_webhook_endpoint",
-                target_id="conecta_hml",
-                details={
-                    "dashboard_actor_id": actor,
-                    "request_id": request_id,
-                    "endpoint": "conecta-hml.vivaion.com.br/api/v1/integrations/eduzz/webhook",
-                    "product_id": eduzz_api.CONECTA_PRODUCT_ID,
-                    "operation": "create_new_only",
-                },
-            ))
-        result = await eduzz_api.create_hml_webhook_configuration()
-        with session_factory() as db, db.begin():
-            db.add(AuditEvent(
-                actor_account_id=None,
-                action="eduzz.hml_webhook.configuration_result",
-                target_type="eduzz_webhook_endpoint",
-                target_id="conecta_hml",
-                details={
-                    "dashboard_actor_id": actor,
-                    "request_id": request_id,
-                    "status": str(result.get("status", "unknown"))[:64],
-                    "message": str(result.get("message", ""))[:240],
-                    "production_modified": False,
-                },
-            ))
-        return result
+        return {"status": status, "message": message, "catalog_validation": result}
 
     @app.post("/api/v1/admin/integrations/eduzz/recurrence-attestation", status_code=201)
     async def dashboard_admin_eduzz_recurrence_attestation(data: EduzzRecurrenceAttestationInput, request: Request):
@@ -2936,6 +2900,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     "selected_provider": os.getenv("CONECTA_SUBSCRIPTION_PROVIDER", "appmax").strip().lower(),
                     "product_id": "3161694",
                     "receiver_configured": eduzz_receiver_configured,
+                    "ingress_status": eduzz_ingress_health_status(),
                     "relay_status": eduzz_relay_health_status(),
                     "api_read_configured": eduzz_api_configured,
                     "checkout_configured": eduzz_checkout_configured,

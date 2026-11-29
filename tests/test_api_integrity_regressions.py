@@ -245,6 +245,7 @@ def test_eduzz_readiness_is_reported_separately_from_appmax(api, monkeypatch):
     from app.db.models import ProviderEvent
 
     engine, client, _root = api
+    monkeypatch.setattr("app.product_app.eduzz_ingress_health_status", lambda: "healthy")
     monkeypatch.setattr("app.product_app.eduzz_relay_health_status", lambda: "healthy")
     for key in ("CONECTA_EDUZZ_WEBHOOK_SECRET", "CONECTA_EDUZZ_ACCESS_TOKEN", "CONECTA_EDUZZ_CHECKOUT_URL"):
         monkeypatch.delenv(key, raising=False)
@@ -261,11 +262,24 @@ def test_eduzz_readiness_is_reported_separately_from_appmax(api, monkeypatch):
     assert body["eduzz_integration"]["provider"] == "eduzz"
     assert body["eduzz_integration"]["status"] == "receiver_not_configured"
     assert body["eduzz_integration"]["events_received"] == 1
+    assert body["eduzz_integration"]["ingress_status"] == "healthy"
     assert body["eduzz_integration"]["relay_status"] == "healthy"
     assert body["eduzz_integration"]["unlinked_events"] == 1
     assert body["eduzz_integration"]["entitlements_automated"] is False
     engine.dispose()
 
+
+
+def test_eduzz_ingress_health_probe_checks_existing_webhook_process(monkeypatch):
+    from app.product_app import eduzz_ingress_health_status
+
+    class Response:
+        def __init__(self, status_code): self.status_code = status_code
+
+    monkeypatch.setattr("app.product_app.httpx.get", lambda *args, **kwargs: Response(200))
+    assert eduzz_ingress_health_status() == "healthy"
+    monkeypatch.setattr("app.product_app.httpx.get", lambda *args, **kwargs: Response(503))
+    assert eduzz_ingress_health_status() == "unavailable"
 
 def test_eduzz_queue_is_exposed_to_signed_subscription_admin_without_buyer_data(api, monkeypatch):
     from app.db.models import CommercialCheckoutAttempt, ProviderEvent
