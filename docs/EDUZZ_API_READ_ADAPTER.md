@@ -1,5 +1,8 @@
 # Integração Eduzz do Vivaion Conecta
 
+> **Estado atual:** consulte [`ESTADO_OPERACIONAL_EDUZZ_HML.md`](ESTADO_OPERACIONAL_EDUZZ_HML.md). O texto abaixo descreve etapas históricas de implementação e não representa o estado ativo da VPS em 29/11/2026.
+
+
 Atualizado em 28/11/2026. Código candidato em workspaces isolados; integração externa ainda não ativada no HML.
 
 ## Fluxo implementado no candidato

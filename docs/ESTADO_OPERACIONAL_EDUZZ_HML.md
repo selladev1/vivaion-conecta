@@ -1,0 +1,44 @@
+# Estado operacional Eduzz — Vivaion Conecta HML
+
+**Verificado em:** 29/11/2026 · **Ambiente:** `conecta-hml.vivaion.com.br`
+
+Este documento prevalece sobre os trechos de planejamento histórico nos documentos `EDUZZ_API_READ_ADAPTER.md`, `EDUZZ_OPERACAO_ASSISTIDA.md` e `PLANO_INTEGRACAO_EDUZZ_CONECTA.md` quando houver divergência de estado.
+
+## Estado implantado
+
+- Release da API HML: `a4574ed`; release do Dashboard HML: `2b23fa5`.
+- API responde `ready` com schema atual; web, BFF administrativo, relay Eduzz e API estão ativos.
+- OAuth de leitura Eduzz está configurado no arquivo root-only `/etc/vivaion-conecta-product-hml-eduzz.env` (modo `0600`) e foi usado para consultar o catálogo sem iniciar compra.
+- Produto `3161694` está ativo como assinatura, valor BRL 9,90. Oferta `2406162` (`Oferta Base`), também BRL 9,90.
+- URL de checkout retornada pela API e configurada no HML: `https://chk.eduzz.com/u2px72ll`. O link recebido anteriormente (`6W4GK7Z30Z`) não é o checkout canônico retornado pela API atual.
+- A API de catálogo não informa a periodicidade. `catalog_details_passed=true`, `monthly_recurrence_data_available=false`, `monthly_recurrence_verified=false`; por isso a validação completa de catálogo permanece pendente.
+- `CONECTA_EDUZZ_CHECKOUT_HOMOLOGATED` está ausente/desligada. Nenhuma compra ou cobrança real foi feita.
+
+## Evidência da ponte de webhook
+
+O processo ativo `webhookEduzz` valida a assinatura original Eduzz antes de encaminhar. Para o produto Conecta, o manipulador devolve a resposta após o relay HML e não segue para o fluxo legado de escrita do Student.
+
+Em 29/11/2026, um evento sintético `myeduzz.invoice_paid`, sem PII e sem tentativa de compra, atravessou `webhookEduzz` → relay HML → API HML. O webhook respondeu HTTP 200; o inbox HML recebeu o evento com `entitlement_applied=false`; as contagens de assinaturas e pagamentos não mudaram; o evento temporário foi removido. O processo PM2 do webhook não foi reiniciado durante o teste. Isso prova o transporte assinado entre os serviços, não uma entrega real da Eduzz nem uma compra conciliada.
+
+## Painel administrativo HML
+
+O painel em `/admin-dashboard/` contém as áreas Visão geral, Avaliar perfis, Avaliações de atendimento, Publicados, Benefícios, Assinaturas, Selos e pontos, Profissões e requisitos, Integrações, Acesso de revisores e Auditoria. A API administrativa retorna 401 sem sessão.
+
+A aba **Integrações** valida produto e oferta. Quando a API não informa a periodicidade, um operador com sessão ativa e permissão comercial (`conecta:subscriptions:attest`) pode registrar uma confirmação explícita auditada no MyEduzz. Essa confirmação está vinculada à versão atual do produto/oferta, não exige MFA adicional e não libera checkout, cobrança ou acesso. Nenhuma confirmação foi registrada até a última consulta.
+
+## Controles e lacunas
+
+1. O Client Secret foi exposto na conversa. Deve ser rotacionado no painel Eduzz e atualizado pelo provisionador root-only antes de uso em produção. Não colar o novo valor no chat.
+2. Uma pessoa autorizada deve verificar no MyEduzz que a oferta atual é mensal e registrar essa conferência na aba Integrações.
+3. O teste ponta a ponta de compra exige autorização explícita do titular para uma compra de R$ 9,90, que pode gerar cobrança. Até lá, o checkout permanece fechado.
+4. Depois da compra autorizada, verificar evento real, contrato e fatura pela API, conciliar com o ledger HML e confirmar acesso comercial.
+5. Pausa e reativação não foram homologadas em um contrato real. A pausa continua manual no MyEduzz; a reativação automática permanece desabilitada e precisa de uma validação própria, inclusive do efeito sobre a próxima cobrança.
+6. A aba Conecta em `dashboard.vivaion.com.br` pertence ao bundle principal da Plataforma. Esta rodada publicou somente no HML; a promoção do painel para o bundle principal é uma etapa separada.
+
+## Validações de código e runtime
+
+- Testes focados atuais da API: 13 aprovados.
+- Testes de segurança do BFF: 3 aprovados.
+- Typecheck e build do Dashboard passaram; smoke pós-deploy confirmou HTML/JS 200 e API administrativa anônima 401.
+- Teste negativo da confirmação sem checkbox: HTTP 422 e zero eventos de auditoria.
+

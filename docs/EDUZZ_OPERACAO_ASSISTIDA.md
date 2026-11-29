@@ -1,5 +1,8 @@
 # Eduzz: operação assistida de suspensão — decisão de lançamento
 
+> **Estado atual:** consulte [`ESTADO_OPERACIONAL_EDUZZ_HML.md`](ESTADO_OPERACIONAL_EDUZZ_HML.md). As pendências e provisionamento descritos abaixo são registros de etapas anteriores; use o estado operacional de 29/11/2026 para a situação atual.
+
+
 **Atualizado em:** 27/11/2026  
 **Fonte:** informação recebida do suporte técnico Eduzz; ainda não homologada em sandbox.
 

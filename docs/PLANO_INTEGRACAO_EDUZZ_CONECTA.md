@@ -1,5 +1,8 @@
 # Plano de integração Eduzz × Vivaion Conecta
 
+> **Nota de estado:** este plano registra o diagnóstico inicial de 27/11/2026. Consulte [`ESTADO_OPERACIONAL_EDUZZ_HML.md`](ESTADO_OPERACIONAL_EDUZZ_HML.md) para as releases, credenciais e verificações atuais.
+
+
 **Revisão:** 27/11/2026  
 **Produto Eduzz informado pelo titular:** Vivaion Conecta — Assinatura Profissional  
 **ID Eduzz:** 3161694  
