@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, time as datetime_time, timedelta, timezone
 import os
 import time
 import re
@@ -291,7 +291,7 @@ async def find_subscription_by_first_invoice(invoice_id: str, created_at: str) -
         raise EduzzApiError("Data de criação da fatura sem fuso horário")
     day = instant.astimezone(timezone.utc).date()
     start = datetime.combine(day - timedelta(days=1), datetime.min.time(), tzinfo=timezone.utc)
-    end = datetime.combine(day + timedelta(days=1), datetime.max.time(), tzinfo=timezone.utc)
+    end = datetime.combine(day + timedelta(days=1), datetime_time(23, 59, 59), tzinfo=timezone.utc)
     params = {
         "page": 1,
         "itemsPerPage": 100,

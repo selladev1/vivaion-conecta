@@ -297,6 +297,7 @@ def test_resolves_initial_invoice_using_first_invoice_id_and_bounded_date_query(
         assert query["page"] == ["1"]
         assert query["startDate"][0].endswith("Z")
         assert query["endDate"][0].endswith("Z")
+        assert query["endDate"][0].endswith("T23:59:59Z")
         return {"pages": 1, "items": [
             {"id": "synthetic-subscription", "firstInvoiceId": "synthetic-invoice"},
             {"id": "unrelated-subscription", "firstInvoiceId": "other-invoice"},
