@@ -1005,9 +1005,9 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             if product_reference is not None and not valid_product_type(product_reference):
                 raise HTTPException(422, "A natureza do produto da regra não é reconhecida")
         else:
-            badge_points = payload.get("points_awarded", 0)
-            if not isinstance(badge_points, int) or isinstance(badge_points, bool) or not 0 <= badge_points <= 10_000:
-                raise HTTPException(422, "Os pontos do selo precisam ser um inteiro entre 0 e 10000")
+            badge_points = payload.get("points_awarded")
+            if not isinstance(badge_points, int) or isinstance(badge_points, bool) or not 1 <= badge_points <= 10_000:
+                raise HTTPException(422, "Cada selo precisa conceder de 1 a 10000 pontos")
             criteria = payload.get("criteria")
             if not isinstance(criteria, dict) or criteria.get("type") not in {"points_total", "referral_count", "review_count", "course_access", "course_completion"}:
                 raise HTTPException(422, "O selo precisa de um critério compatível")

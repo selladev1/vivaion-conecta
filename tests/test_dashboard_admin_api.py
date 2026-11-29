@@ -292,6 +292,15 @@ def test_badge_studio_metadata_is_validated_and_stored_in_immutable_config(monke
             "POST", path, invalid_body, "conecta:gamification:write", actor, str(uuid.uuid4())
         ))
         assert invalid.status_code == 422
+
+        zero_points_body = json.dumps({
+            "config_type": "badge", "config_key": "selo-sem-pontos",
+            "title": "Selo sem pontos", "payload": {**payload, "points_awarded": 0},
+        }, separators=(",", ":")).encode()
+        zero_points = client.post(path, content=zero_points_body, headers=sign(
+            "POST", path, zero_points_body, "conecta:gamification:write", actor, str(uuid.uuid4())
+        ))
+        assert zero_points.status_code == 422
     engine.dispose()
 
 
