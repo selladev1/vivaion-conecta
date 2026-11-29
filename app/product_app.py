@@ -1,5 +1,6 @@
 """Isolated product API. The existing demo app remains a separate application."""
 from collections import defaultdict, deque
+from calendar import monthrange
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 import hashlib
@@ -76,6 +77,14 @@ class MailerUnavailable(RuntimeError):
 
 class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+
+def add_calendar_month(value: datetime) -> datetime:
+    """Project one monthly billing period without depending on provider nextDue."""
+    next_month = value.month % 12 + 1
+    next_year = value.year + (1 if value.month == 12 else 0)
+    next_day = min(value.day, monthrange(next_year, next_month)[1])
+    return value.replace(year=next_year, month=next_month, day=next_day)
 
 
 def normalize_valid_cpf(value: str) -> str:
@@ -2270,20 +2279,25 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             paid_at = datetime.fromisoformat(paid_at_raw.replace("Z", "+00:00"))
         except ValueError:
             raise HTTPException(409, "O evento Eduzz não forneceu uma data de pagamento válida") from None
-        if not verified_subscription.next_due_at:
-            raise HTTPException(
-                409,
-                "A Eduzz confirmou a fatura paga, mas não informou a próxima data de cobrança. "
-                "Nenhum pagamento, assinatura ou acesso foi ativado; a tentativa continua em revisão.",
-            )
-        try:
-            next_due_at = datetime.fromisoformat(verified_subscription.next_due_at.replace("Z", "+00:00"))
-        except ValueError:
-            raise HTTPException(409, "A API Eduzz retornou uma próxima data de cobrança inválida") from None
-        if (paid_at.tzinfo is None or paid_at.utcoffset() is None
-                or next_due_at.tzinfo is None or next_due_at.utcoffset() is None
-                or next_due_at <= paid_at):
-            raise HTTPException(409, "As datas de pagamento e próxima cobrança não comprovam um período futuro")
+        if paid_at.tzinfo is None or paid_at.utcoffset() is None:
+            raise HTTPException(409, "O evento Eduzz não forneceu uma data de pagamento com fuso horário")
+        paid_at = paid_at.astimezone(timezone.utc)
+        billing_period_end_source = "provider_next_due"
+        if verified_subscription.next_due_at:
+            try:
+                next_due_at = datetime.fromisoformat(verified_subscription.next_due_at.replace("Z", "+00:00"))
+            except ValueError:
+                raise HTTPException(409, "A API Eduzz retornou uma próxima data de cobrança inválida") from None
+            if (next_due_at.tzinfo is None or next_due_at.utcoffset() is None
+                    or next_due_at <= paid_at):
+                raise HTTPException(409, "A próxima data Eduzz não comprova um período futuro após o pagamento")
+            next_due_at = next_due_at.astimezone(timezone.utc)
+        else:
+            # The paid webhook and API-verified monthly contract are sufficient
+            # to grant one calendar month. Future renewals still require a new
+            # paid invoice; currentDue is never mistaken for the next renewal.
+            next_due_at = add_calendar_month(paid_at)
+            billing_period_end_source = "calculated_from_paid_at"
         verified_amount_cents = int(verified_invoice.amount * 100)
         verified_monthly_cents = int(verified_subscription.price_value * 100)
 
@@ -2362,8 +2376,11 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 if previous_period_end is not None:
                     previous_period_end = previous_period_end.replace(tzinfo=timezone.utc) if previous_period_end.tzinfo is None else previous_period_end.astimezone(timezone.utc)
                     period_start = max(period_start, previous_period_end)
+                if billing_period_end_source == "calculated_from_paid_at" and period_start > paid_at:
+                    next_due_at = add_calendar_month(period_start)
+                    billing_period_end_source = "calculated_from_period_start"
                 if next_due_at <= period_start or next_due_at <= now:
-                    raise HTTPException(409, "A próxima cobrança não comprova um novo período futuro após a fatura paga")
+                    raise HTTPException(409, "O período mensal calculado não é futuro após a fatura paga")
                 payment = CommercialPayment(
                     id=uuid.uuid4(), subscription_id=subscription.id, provider="eduzz",
                     provider_order_id=invoice_id, amount_cents=verified_amount_cents,
@@ -2399,6 +2416,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     "verified_amount_cents": verified_amount_cents,
                     "verified_subscription_status": verified_subscription.status,
                     "verified_product_ids": list(verified_subscription.product_ids),
+                    "billing_period_end_source": billing_period_end_source,
                     "resolution": {"outcome": "paid_renewal_linked", "dashboard_actor_id": actor,
                                    "resolved_at": now.isoformat(), "payment_id": str(payment.id),
                                    "subscription_id": str(subscription.id), "access_changed": False},
@@ -2411,6 +2429,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     target_id=data.event_id, details={"dashboard_actor_id": actor, "request_id": request_id,
                         "reason": data.reason, "subscription_id": str(subscription.id),
                         "payment_id": str(payment.id), "amount_cents": verified_amount_cents,
+                        "billing_period_end_source": billing_period_end_source,
                         "access_changed": False},
                 ))
                 return {"event_id": data.event_id, "status": "processed", "renewal": True,
@@ -2514,6 +2533,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 "verified_amount_cents": verified_amount_cents,
                 "verified_subscription_status": verified_subscription.status,
                 "verified_product_ids": list(verified_subscription.product_ids),
+                "billing_period_end_source": billing_period_end_source,
                 "resolution": {
                     "outcome": "subscription_and_paid_invoice_linked",
                     "dashboard_actor_id": actor, "resolved_at": datetime.now(timezone.utc).isoformat(),
@@ -2529,6 +2549,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 details={"dashboard_actor_id": actor, "request_id": request_id,
                          "reason": data.reason, "subscription_id": str(subscription.id),
                          "payment_id": str(payment.id), "amount_cents": verified_amount_cents,
+                         "billing_period_end_source": billing_period_end_source,
                          "access_changed": True},
             ))
             from app.services.subscription_sync import queue_benefit_subscription_sync

@@ -127,7 +127,13 @@ def test_reconciliation_creates_paid_ledger_only_after_exact_api_match(reconcili
     assert sign_request(client, event_id).status_code == 409
 
 
-def test_reconciliation_fails_closed_when_provider_omits_next_due(reconciliation_api, monkeypatch):
+def test_add_calendar_month_clamps_end_of_month():
+    from app.product_app import add_calendar_month
+    assert add_calendar_month(datetime(2026, 1, 31, 12, tzinfo=timezone.utc)) == datetime(2026, 2, 28, 12, tzinfo=timezone.utc)
+    assert add_calendar_month(datetime(2028, 1, 31, 12, tzinfo=timezone.utc)) == datetime(2028, 2, 29, 12, tzinfo=timezone.utc)
+
+
+def test_reconciliation_projects_monthly_period_when_provider_omits_next_due(reconciliation_api, monkeypatch):
     from app.services import eduzz_api
     engine, client = reconciliation_api
     _account_id, _professional_id, attempt_id, invoice_id, contract_id, event_id, paid_at = seed_paid_invoice(engine)
@@ -140,13 +146,18 @@ def test_reconciliation_fails_closed_when_provider_omits_next_due(reconciliation
     monkeypatch.setattr(eduzz_api, "verify_subscription", no_next_due)
     monkeypatch.setattr(eduzz_api, "verify_invoice", verify_invoice)
     response = sign_request(client, event_id)
-    assert response.status_code == 409
-    assert "não informou a próxima data de cobrança" in response.json()["detail"]
+    assert response.status_code == 200, response.text
     with Session(engine) as db:
-        assert db.scalars(select(CommercialSubscription)).all() == []
-        assert db.scalars(select(CommercialPayment)).all() == []
-        assert db.get(CommercialCheckoutAttempt, attempt_id).status == "review"
-        assert db.scalar(select(ProviderEvent).where(ProviderEvent.provider_event_id == event_id)).processing_status == "received"
+        sub = db.scalar(select(CommercialSubscription).where(CommercialSubscription.provider == "eduzz"))
+        payment = db.scalar(select(CommercialPayment).where(CommercialPayment.provider == "eduzz"))
+        attempt = db.get(CommercialCheckoutAttempt, attempt_id)
+        event = db.scalar(select(ProviderEvent).where(ProviderEvent.provider_event_id == event_id))
+        assert sub is not None and sub.status == "active"
+        assert payment is not None and payment.status == "paid"
+        assert payment.period_ends_at == sub.current_period_ends_at
+        assert attempt.status == "active"
+        assert event.processing_status == "processed"
+        assert event.normalized_data["billing_period_end_source"] == "calculated_from_paid_at"
 
 
 def test_api_product_mismatch_keeps_event_and_account_unmodified(reconciliation_api, monkeypatch):
