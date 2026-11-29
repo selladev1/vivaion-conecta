@@ -35,6 +35,13 @@ Esta seção descreve o estado observado após as releases atuais. Os trechos po
 - Validação administrativa: build/typecheck do Dashboard concluídos; BFF TypeScript e 3 testes de segurança passaram; Playwright das 11 áreas e aba Eduzz passou 2/2. A checagem das somas SHA-256 dos arquivos da release estática ativa passou. A compilação geral mantém avisos de chunks já existentes.
 - Essas validações foram executadas em worktrees locais. Nenhum serviço foi reiniciado ou publicado durante a rodada.
 
+## Busca pública HML e elegibilidade até o lançamento — 29/11/2026, 09:48 UTC
+
+- O catálogo público HML respondeu com 16 filtros de profissão, nenhuma cidade e `has_public_professionals=false`. A busca POST, feita com origem e cabeçalho de produto corretos, retornou `total=0`.
+- Consulta agregada ao PostgreSQL HML: 2 perfis profissionais no total; 1 aprovado, não suspenso, com conta ativa e versão aprovada. Nenhum tem benefício comercial elegível hoje; esse perfil possui somente um benefício com início futuro. Nenhum dado pessoal foi consultado ou exibido.
+- Uma avaliação da mesma regra para `2026-12-07T03:00:00Z` (meia-noite de Brasília) resulta em 1 perfil elegível. O navegador no domínio HML recebeu HTTP 200, mostrou “Ainda não há profissionais com perfil liberado para exibição”, contou `0 profissionais`, sem erros JavaScript ou chamadas externas.
+- A busca vazia atual é consequência esperada do início dos benefícios na data de lançamento, não falha da busca. A UI já informa que perfis precisam de avaliação e conta regular; nenhuma elegibilidade ou perfil fictício foi criado para preencher os resultados.
+
 ### Requisitos restantes para fechar a homologação financeira HML
 
 1. No MyEduzz, confirmar a assinatura mensal de R$ 9,90 e verificar se a configuração existente aponta ao ingresso Vivaion com os eventos necessários; pedir um ping de teste para comprovar entrega real. Nenhum webhook novo deve ser criado.
