@@ -4,6 +4,7 @@
 - API health e readiness: 200; página do editor por vhost local TLS/SNI: 200; endpoint privado sem sessão: 401. Revisão Alembic ativa `0041_profile_document_reuse`.
 - Dashboard institucional HML: página 200; BFF 200; rotas administrativas sem autenticação 401. Os serviços do Product API, Web, Dashboard BFF, relay Eduzz e Student sidecar estão ativos. Timers de outbox, avisos e sincronização de assinatura ativos.
 - Banco HML consultado somente por agregados: uma assinatura Eduzz ativa, um pagamento Eduzz pago, uma tentativa de checkout ativa; um evento Eduzz processado; 45 eventos Student processados e um Student ignorado; não há operação de pausa/retomada pendente registrada. Não foram lidos nomes, e-mails, CPF ou dados de documentos.
+- Busca pública HML sem filtros retorna um perfil publicado. A política comercial ativa confirma R$ 9,90/mês e carência de 60 dias.
 - Backup pré-release criado em `/var/backups/vivaion-conecta/hml/pre-profile-steps-20261129.dump`, proprietário root, modo `0600`, 324.642 bytes. `pg_restore --list` validou a estrutura e SHA-256 é `f963b0b96bdc0b28e837483a00435f3858fa1735a61cc2b3dba9e858e2ab3f53`. Não foi executada restauração.
 - A release não alterou Student, checkout da plataforma, DNS nem produção; não houve nova cobrança, cancelamento, pausa ou estorno.
 
