@@ -1,6 +1,6 @@
 """Isolated product API. The existing demo app remains a separate application."""
 from collections import defaultdict, deque
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 import hashlib
 import hmac
@@ -624,6 +624,8 @@ class ProfessionalRequirementInput(StrictModel):
     specialty_document_required: bool = False
     guidance: str = Field(min_length=8, max_length=1000)
     source_urls: list[str] = Field(min_length=1, max_length=10)
+    sources_checked_on: date | None = None
+    source_jurisdiction: str | None = Field(default=None, max_length=120)
     search_terms: list[str] = Field(default_factory=list, max_length=30)
 
     @field_validator("classification")
@@ -677,6 +679,13 @@ class ProfessionalRequirementInput(StrictModel):
             raise ValueError("Comprovante de especialidade precisa constar nos documentos obrigatórios")
         if self.classification == "regulated_specialty" and not self.specialty_document_required:
             raise ValueError("Especialidade regulamentada deve exigir comprovante específico")
+        jurisdiction = " ".join((self.source_jurisdiction or "").split())
+        if bool(self.sources_checked_on) != bool(jurisdiction):
+            raise ValueError("Informe a jurisdição e a data de conferência das fontes em conjunto")
+        if jurisdiction and len(jurisdiction) < 2:
+            raise ValueError("Informe uma jurisdição válida para as fontes")
+        if self.sources_checked_on and self.sources_checked_on > date.today():
+            raise ValueError("A data de conferência das fontes não pode estar no futuro")
         return self
 
 
@@ -1122,7 +1131,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             for flag in ("registry_name_required", "registry_number_required", "registry_state_required"):
                 supplied = getattr(data, flag)
                 registration_policy[flag] = bool(prior_requirements.get(flag, True) if supplied is None else supplied)
-            requirement_data = {"council_name": data.council_name.strip(), "requires_registration": data.requires_registration, **registration_policy, "required_document_types": data.required_document_types, "required_document_any_of": data.required_document_any_of, "specialty_document_required": data.specialty_document_required, "guidance": data.guidance.strip(), "search_terms": data.search_terms}
+            requirement_data = {"council_name": data.council_name.strip(), "requires_registration": data.requires_registration, **registration_policy, "required_document_types": data.required_document_types, "required_document_any_of": data.required_document_any_of, "specialty_document_required": data.specialty_document_required, "guidance": data.guidance.strip(), "search_terms": data.search_terms, "sources_checked_on": data.sources_checked_on.isoformat() if data.sources_checked_on else None, "source_jurisdiction": " ".join(data.source_jurisdiction.split()) if data.source_jurisdiction else None}
             row = ProfessionalRequirement(profession_code=data.profession_code, version=version, label=" ".join(data.label.split()), classification=data.classification, requirements=requirement_data, source_urls=data.source_urls, active=True, created_by=actor)
             db.add(row)
             db.add(AuditEvent(actor_account_id=None, action="professional.requirement_version_created", target_type="professional_requirement", target_id=f"{data.profession_code}:v{version}", details={"dashboard_actor_id": actor, "request_id": request_id, "classification": data.classification, "existing_submissions_unchanged": True}))
