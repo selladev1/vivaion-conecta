@@ -4,12 +4,12 @@
 
 Este documento prevalece sobre os trechos de planejamento histórico nos documentos `EDUZZ_API_READ_ADAPTER.md`, `EDUZZ_OPERACAO_ASSISTIDA.md` e `PLANO_INTEGRACAO_EDUZZ_CONECTA.md` quando houver divergência de estado.
 
-## Estado revalidado após as releases HML — 29/11/2026, 09:12 UTC
+## Estado revalidado após as releases HML — 29/11/2026, 09:18 UTC
 
 Esta seção descreve o estado observado após as releases atuais. Os trechos posteriores registram evidências e releases anteriores; em divergência, esta seção prevalece.
 
 - **API e produto HML:** `/srv/vivaion-conecta/product-hml/current` aponta para `3ff8504`; `/api/v1/healthz=200` e `/api/v1/readyz=200`; migração de schema `0040_course_topics`. Site `conecta-hml.vivaion.com.br` respondeu `200` no VirtualHost local com SNI.
-- **Administração dentro do Dashboard:** a aba institucional usa a release estática `ui-conecta-eduzz-panel-e399d906` (commit `e399d9067f56653f1ae3964d044f610f5e73fd27`) em `/var/www/dashboard.vivaion.com.br/current-ui`; manifesto e checksums conferidos. A release anterior está preservada em `current-ui.rollback-conecta-eduzz-20261129`. A atualização corrigiu as duas indicações separadas do webhook existente e do relay HML, removeu da interface a criação direta de webhook e mostrou a URL canônica da oferta. O bundle antigo não apresenta mais orientação para criar um segundo webhook.
+- **Administração dentro do Dashboard:** a aba institucional usa a release estática `ui-conecta-eduzz-ops-c7317ee5` (commit `c7317ee5`) em `/var/www/dashboard.vivaion.com.br/current-ui`; manifesto e checksums conferidos. A release anterior está preservada em `current-ui.rollback-conecta-eduzz-ops-20261129` (release anterior `ui-conecta-eduzz-panel-e399d906`). A atualização corrigiu as duas indicações separadas do webhook existente e do relay HML, removeu da interface a criação direta de webhook e mostrou a URL canônica da oferta. O bundle antigo não apresenta mais orientação para criar um segundo webhook.
 - **BFF HML:** release `platform-237b34f-conecta-admin-hml`; `127.0.0.1:8093/healthz=200`. O resumo administrativo anônimo continua retornando `401`. O bundle da aba continua ligado ao BFF HML, sem alterar serviços da plataforma.
 - **Eduzz e relay:** `webhookEduzz` e o relay isolado HML estão ativos; `127.0.0.1:3001/health=200` e `127.0.0.1:8094/healthz=200`. A rota de ingresso já foi exercitada com evento sintético HMAC, sem PII, e encaminhou ao HML sem conceder assinatura ou benefício. Evento sintético e dados de teste foram removidos. Não houve entrega originada pela Eduzz.
 - **Consulta da configuração de webhook Eduzz:** OAuth de catálogo autenticou, mas `GET /webhook/v1/subscription` retornou `403`; a credencial OAuth não tem autorização suficiente (`webhook_read` retornou `403`). Nenhuma configuração foi criada ou alterada. A configuração ativa da conta e um ping originado pela Eduzz ainda precisam ser conferidos no MyEduzz.
