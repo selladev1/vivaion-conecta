@@ -68,3 +68,11 @@ A aba **Integrações** valida produto e oferta. Quando a API não informa a per
 - A mesma conta possui benefício ativo iniciado no marco de 07/12/2026, mas nenhum lançamento de pontos nem evento de selo. No banco HML há regras publicadas de indicação e avaliação e selos de indicação, porém ainda não existem regras publicadas de pontos nem selos para acesso/conclusão de curso.
 - Para tornar essa lacuna visível aos administradores, o Dashboard HML `7085593f19f79d6905ff40f8f1643596acc8041b` agora sinaliza regras e selos de curso ausentes na aba **Selos e pontos**, sem escolher pontuações ou nomes comerciais. O bundle servido contém o aviso; o HTML e a API readiness responderam 200.
 - A equipe deve definir e publicar os pontos e os selos de acesso/conclusão. Depois, a reconciliação histórica disponível no painel pode aplicar os novos critérios às conclusões já importadas sem reescrever lançamentos anteriores.
+
+## Regra de pontuação positiva dos selos — 29/11/2026
+
+- O HML continha cinco selos de indicação publicados com `points_awarded=0`; não havia eventos de concessão desses selos. Nenhuma conta foi alterada.
+- Nova versão de selo sem pontuação positiva agora recebe HTTP 422 na API de administração. O motor também ignora selos legados com zero pontos, evitando novas concessões silenciosas. O Dashboard apresenta a quantidade de selos antigos sem pontos e exige valor positivo na criação de novas versões.
+- Validação: suíte do produto `310 passed, 2 skipped`; `compileall` passou. Dashboard: typecheck, build e 3 testes de segurança passaram.
+- Releases HML: API `272e0e1080d0fbd1b9c81dff882a2d37db6a7bfa`; Dashboard `21f033444fcd381b72240443fb32aff66ab758bd`. Testes de release confirmaram schema atual, homepage, web app, API protegida e BFF saudável.
+- Para conceder os selos de indicação novamente e ativar gamificação de cursos, é necessário publicar novas versões com pontos definidos pela Vivaion; não se modificaram os selos nem pontos já concedidos.
