@@ -543,6 +543,10 @@ class EmptyAdminInput(StrictModel):
     pass
 
 
+class EduzzRecurrenceAttestationInput(StrictModel):
+    confirmed: bool
+
+
 class GamificationConfigInput(StrictModel):
     config_type: str
     config_key: str = Field(min_length=2, max_length=80, pattern=r"^[a-z0-9][a-z0-9._-]*$")
@@ -2704,7 +2708,71 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
         else:
             status = "catalog_mismatch"
             message = "Há divergência no produto, preço, oferta, checkout ou recorrência; revise no MyEduzz."
+        with session_factory() as db:
+            attestation = db.scalar(select(AuditEvent).where(
+                AuditEvent.action == "eduzz.offer_recurrence_attested",
+                AuditEvent.target_type == "eduzz_offer",
+                AuditEvent.target_id == str(result.get("offer_id") or ""),
+            ).order_by(AuditEvent.created_at.desc(), AuditEvent.id.desc()).limit(1)) if result.get("offer_id") else None
+            details = dict(attestation.details or {}) if attestation else {}
+            attestation_matches = bool(
+                result.get("catalog_details_passed")
+                and not result.get("monthly_recurrence_data_available")
+                and details.get("product_id") == result.get("product_id")
+                and details.get("offer_id") == result.get("offer_id")
+                and details.get("currency") == result.get("offer_currency") == "BRL"
+                and details.get("price") == result.get("offer_price") == "9.90"
+                and details.get("recurrence") == "monthly"
+            )
+            result["manual_recurrence_attestation"] = {
+                "verified": attestation_matches,
+                "checked_at": attestation.created_at.isoformat() if attestation_matches and attestation.created_at else None,
+                "checked_by": details.get("dashboard_actor_id") if attestation_matches else None,
+            }
+            if attestation_matches:
+                message = "Produto, oferta e preço conferem. A recorrência mensal foi confirmada manualmente no MyEduzz; o checkout continua fechado até o teste autorizado."
         return {"status": status, "message": message, "catalog_validation": result}
+
+    @app.post("/api/v1/admin/integrations/eduzz/recurrence-attestation", status_code=201)
+    async def dashboard_admin_eduzz_recurrence_attestation(data: EduzzRecurrenceAttestationInput, request: Request):
+        permission = "conecta:subscriptions:write"
+        identity = verify_dashboard_admin_request(request, permission)
+        if identity is None:
+            raise HTTPException(403, "Acesso comercial assinado pelo Dashboard necessário")
+        if data.confirmed is not True:
+            raise HTTPException(422, "Confirme que verificou a periodicidade no MyEduzz")
+        if not eduzz_api.is_configured():
+            raise HTTPException(503, "OAuth de leitura Eduzz não configurado")
+        try:
+            result = await eduzz_api.verify_product_offer()
+        except eduzz_api.EduzzApiError:
+            raise HTTPException(503, "Não foi possível validar novamente a oferta Eduzz") from None
+        if not result.get("catalog_details_passed") or result.get("monthly_recurrence_data_available"):
+            raise HTTPException(409, "Produto, oferta e preço precisam conferir e a periodicidade deve estar ausente na API")
+        if not result.get("offer_id") or result.get("offer_currency") != "BRL" or result.get("offer_price") != "9.90":
+            raise HTTPException(409, "A oferta atual não corresponde ao produto mensal de R$ 9,90")
+        actor, request_id = identity
+        with session_factory() as db, db.begin():
+            require_admin_actor(db, request, identity)
+            record_dashboard_admin_request(db, identity, permission)
+            db.add(AuditEvent(
+                actor_account_id=None,
+                action="eduzz.offer_recurrence_attested",
+                target_type="eduzz_offer",
+                target_id=str(result["offer_id"]),
+                details={
+                    "dashboard_actor_id": actor,
+                    "request_id": request_id,
+                    "product_id": result["product_id"],
+                    "offer_id": result["offer_id"],
+                    "currency": result["offer_currency"],
+                    "price": result["offer_price"],
+                    "recurrence": "monthly",
+                    "confirmation_source": "myeduzz_operator_attestation",
+                    "checkout_released": False,
+                },
+            ))
+        return {"status": "manual_recurrence_attested", "offer_id": result["offer_id"], "checkout_released": False}
 
     @app.get("/api/v1/admin/events")
     def dashboard_admin_events(request: Request):

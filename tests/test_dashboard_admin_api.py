@@ -57,6 +57,52 @@ def test_eduzz_offer_validation_reports_credentials_pending_without_opening_chec
     engine.dispose()
 
 
+def test_eduzz_manual_recurrence_attestation_is_audited_and_never_releases_checkout(monkeypatch):
+    from app.services import eduzz_api
+
+    monkeypatch.setenv("CONECTA_ADMIN_HMAC_SECRET", SECRET)
+    monkeypatch.setattr(eduzz_api, "is_configured", lambda: True)
+
+    async def catalog():
+        return {
+            "product_id": "3161694", "offer_id": "2406162", "offer_currency": "BRL", "offer_price": "9.90",
+            "catalog_details_passed": True, "monthly_recurrence_data_available": False,
+            "monthly_recurrence_verified": False, "catalog_validation_passed": False, "checkout_released": False,
+        }
+
+    monkeypatch.setattr(eduzz_api, "verify_product_offer", catalog)
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    app = create_product_app(engine=engine, allowed_origins={ORIGIN}, environment="test")
+    actor = str(uuid.uuid4())
+    get_path = "/api/v1/admin/integrations/eduzz/offer-validation"
+    post_path = "/api/v1/admin/integrations/eduzz/recurrence-attestation"
+    body = b'{"confirmed":true}'
+    request_id = str(uuid.uuid4())
+    with TestClient(app, base_url=ORIGIN) as client:
+        before = client.get(get_path, headers=sign("GET", get_path, b"", "conecta:subscriptions:read", actor, str(uuid.uuid4())))
+        assert before.status_code == 200
+        assert before.json()["catalog_validation"]["manual_recurrence_attestation"]["verified"] is False
+
+        saved = client.post(post_path, content=body, headers=sign(
+            "POST", post_path, body, "conecta:subscriptions:write", actor, request_id,
+        ))
+        assert saved.status_code == 201
+        assert saved.json() == {"status": "manual_recurrence_attested", "offer_id": "2406162", "checkout_released": False}
+
+        repeated = client.post(post_path, content=body, headers=sign(
+            "POST", post_path, body, "conecta:subscriptions:write", actor, request_id,
+        ))
+        assert repeated.status_code == 409
+
+        after = client.get(get_path, headers=sign("GET", get_path, b"", "conecta:subscriptions:read", actor, str(uuid.uuid4())))
+        attestation = after.json()["catalog_validation"]["manual_recurrence_attestation"]
+        assert attestation["verified"] is True
+        assert attestation["checked_by"] == actor
+        assert after.json()["catalog_validation"]["checkout_released"] is False
+    engine.dispose()
+
+
 def test_dashboard_bff_can_read_and_publish_immutable_rule_versions(monkeypatch):
     monkeypatch.setenv("CONECTA_ADMIN_HMAC_SECRET", SECRET)
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
