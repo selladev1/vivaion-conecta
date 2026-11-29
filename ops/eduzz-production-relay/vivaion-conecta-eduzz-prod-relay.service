@@ -1,0 +1,40 @@
+[Unit]
+Description=Vivaion Conecta production Eduzz webhook relay
+After=network-online.target vivaion-conecta-product-prod-api.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=vivaion-conecta-eduzz-prod
+Group=vivaion-conecta-eduzz-prod
+WorkingDirectory=/srv/vivaion-conecta/eduzz-relay-prod/current
+EnvironmentFile=/etc/vivaion-conecta-eduzz-prod-relay.env
+Environment=PORT=8095
+ExecStart=/usr/bin/node /srv/vivaion-conecta/eduzz-relay-prod/current/relay-server.js
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=10
+MemoryHigh=64M
+MemoryMax=128M
+CPUQuota=50%
+TasksMax=32
+LimitNOFILE=1024
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=any
+IPAddressAllow=127.0.0.0/8 ::1/128
+
+[Install]
+WantedBy=multi-user.target

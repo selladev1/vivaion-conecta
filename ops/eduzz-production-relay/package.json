@@ -1,0 +1,6 @@
+{
+  "name": "vivaion-conecta-eduzz-production-relay",
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "node --test relay-server.test.js" }
+}
