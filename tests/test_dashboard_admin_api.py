@@ -85,13 +85,13 @@ def test_eduzz_manual_recurrence_attestation_is_audited_and_never_releases_check
         assert before.json()["catalog_validation"]["manual_recurrence_attestation"]["verified"] is False
 
         saved = client.post(post_path, content=body, headers=sign(
-            "POST", post_path, body, "conecta:subscriptions:write", actor, request_id,
+            "POST", post_path, body, "conecta:subscriptions:attest", actor, request_id,
         ))
         assert saved.status_code == 201
         assert saved.json() == {"status": "manual_recurrence_attested", "offer_id": "2406162", "checkout_released": False}
 
         repeated = client.post(post_path, content=body, headers=sign(
-            "POST", post_path, body, "conecta:subscriptions:write", actor, request_id,
+            "POST", post_path, body, "conecta:subscriptions:attest", actor, request_id,
         ))
         assert repeated.status_code == 409
 

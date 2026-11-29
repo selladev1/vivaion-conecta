@@ -2735,7 +2735,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
 
     @app.post("/api/v1/admin/integrations/eduzz/recurrence-attestation", status_code=201)
     async def dashboard_admin_eduzz_recurrence_attestation(data: EduzzRecurrenceAttestationInput, request: Request):
-        permission = "conecta:subscriptions:write"
+        permission = "conecta:subscriptions:attest"
         identity = verify_dashboard_admin_request(request, permission)
         if identity is None:
             raise HTTPException(403, "Acesso comercial assinado pelo Dashboard necessário")
