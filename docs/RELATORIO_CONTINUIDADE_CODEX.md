@@ -1,3 +1,29 @@
+# ATUALIZAÇÃO DE CONTINUIDADE — 29/11/2026 · experiência profissional em etapas
+
+## Implementação preparada para HML
+
+- O editor profissional agora conduz o usuário por quatro etapas: identificação e registro, atendimento e busca, apresentação/formação, e contato/autorizações.
+- A validação bloqueia o avanço somente pelos campos obrigatórios da etapa visível; as etapas anteriores podem ser revisitadas sem perder o que foi digitado.
+- Os campos de conselho, número e UF ficam obrigatórios conforme as regras da profissão; títulos adicionais permanecem separados e não se tornam requisito geral.
+- A prévia continua sincronizada no desktop e pode ser aberta/fechada no celular. O salvamento ainda mantém a versão privada até envio e aprovação humana.
+- A seção documental continua depois de salvar: escolhe tipo explicitamente, valida tamanho e tipo, atualiza a lista após envio, limpa o input em sucesso, informa quarentena/estado e permite remover documento do rascunho. Referências herdadas da versão aprovada continuam protegidas.
+
+## Verificações locais
+
+- Product API: `332 passed, 2 skipped`; `compileall` e `git diff --check` passaram.
+- Frontend: `svelte-check` sem erros/avisos, `npm test` 4/4, build concluído e Playwright 9/9. Playwright usa o Google Chrome já instalado no host; os testes bloqueiam chamadas externas e simulam as APIs.
+- Browser coverage inclui erro de validação da etapa, navegação, preservação do perfil já aprovado, prévia móvel, upload, refresh da lista, remoção e resposta 415.
+
+## Pendências que não podem ser fechadas por código isolado
+
+- A Eduzz exige pausa manual da assinatura no MyEduzz; a equipe precisa confirmar a operação pelo painel/API de leitura. Não foi feita nova cobrança, suspensão, cancelamento nem estorno.
+- O Client Secret Eduzz exposto anteriormente deve ser substituído pelo responsável no painel de aplicações do provedor; a VPS usa o arquivo HML root-only existente. Remover agora o segredo válido sem um substituto interromperia a leitura da integração.
+- A equipe ainda precisa aprovar formalmente retenção/exclusão de documentos, política de privacidade, critérios de anúncio por conselho e processo de revisão. O código mantém documentos privados e acesso auditável, mas não inventa prazo legal de retenção.
+- O backup de recuperação do Conecta é verificado por ferramenta isolada, mas não foi encontrado um timer de backup automático dedicado do banco HML. Será criado e validado um backup pontual antes do deploy desta versão; desenhar a rotina recorrente requer aceite operacional.
+- O domínio oficial, credenciais de produção, política comercial final e aceite de piloto seguem separados. Este ciclo publica apenas no HML.
+
+---
+
 # ATUALIZAÇÃO DA CONTINUIDADE — 29/11/2026
 
 ## Editor do profissional e preservação da versão publicada

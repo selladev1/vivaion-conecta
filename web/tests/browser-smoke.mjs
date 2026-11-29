@@ -140,12 +140,22 @@ test('draft taxonomy persists and unsaved edits block submission',async()=>{
       size_bytes:100,document_type:'professional_registration'}]}],product_access_seals:[],completed_course_seals:[]});
   });
   await page.goto(origin+'/profissional/rascunho');
-  await page.getByRole('button',{name:'Salvar rascunho',exact:false}).waitFor();
-  for(const label of ['Online','Crianças','Linguagem'])assert.equal(await page.getByRole('checkbox',{name:label,exact:true}).isChecked(),true);
+  await page.getByRole('button',{name:'Continuar'}).waitFor();
   const submit=page.getByRole('button',{name:'Enviar perfil para avaliação humana'});
   assert.equal(await submit.isEnabled(),true);
+  await page.getByLabel('Cidade').fill('');
+  await page.getByRole('button',{name:'Continuar'}).click();
+  assert.equal(await page.getByRole('heading',{name:'Identificação profissional'}).count(),1);
+  assert.equal(await page.getByLabel('Cidade').evaluate((field)=>field instanceof HTMLInputElement && field.validity.valid),false);
+  await page.getByLabel('Cidade').fill('São Paulo');
+  await page.getByRole('button',{name:'Continuar'}).click();
+  await page.getByRole('heading',{name:'Atendimento e busca'}).waitFor();
+  for(const label of ['Online','Crianças','Linguagem'])assert.equal(await page.getByRole('checkbox',{name:label,exact:true}).isChecked(),true);
   await page.getByRole('checkbox',{name:'Presencial',exact:true}).check();
   assert.equal(await submit.isDisabled(),true);
+  await page.getByRole('button',{name:'Continuar'}).click();
+  await page.getByRole('button',{name:'Continuar'}).click();
+  await page.getByRole('heading',{name:'Contato e autorizações'}).waitFor();
   await page.getByRole('button',{name:'Salvar rascunho',exact:false}).click();
   await page.getByText('Rascunho salvo. Ele continua privado e ainda não foi enviado para avaliação.').waitFor();
   assert.ok(saved);
@@ -184,10 +194,65 @@ test('approved professional profile is prefilled and edits preserve the public s
   await page.getByText('Seu perfil aprovado foi carregado.',{exact:false}).waitFor();
   await page.getByRole('heading',{name:'Dra. Marina Teste'}).waitFor();
   await page.getByText('Versão pública aprovada',{exact:true}).waitFor();
+  await page.getByRole('button',{name:'Continuar'}).click();
+  await page.getByRole('button',{name:'Continuar'}).click();
+  await page.getByRole('button',{name:'Continuar'}).click();
   await page.getByRole('button',{name:'Salvar rascunho',exact:false}).click();
   await page.getByText('Rascunho salvo. Ele continua privado e ainda não foi enviado para avaliação.',{exact:true}).waitFor();
   assert.ok(saved);assert.equal(saved.display_name,'Dra. Marina Teste');
   assert.equal(await page.getByText('mantido da versão aprovada',{exact:false}).count(),1);
+  await page.setViewportSize({width:390,height:844});
+  const previewToggle=page.getByRole('button',{name:'Ver prévia do perfil'});
+  await previewToggle.click();
+  assert.equal(await page.getByRole('button',{name:'Fechar prévia',exact:true}).getAttribute('aria-expanded'),'true');
+  await page.getByLabel('Prévia do perfil público').waitFor();
+  await page.getByRole('button',{name:'Fechar prévia'}).click();
+});
+
+test('document upload refreshes private list and removal restores the empty state', async () => {
+  /** @type {{document_id:string,scan_status:string,media_type:string,size_bytes:number,document_type:string}[]} */
+  let docs=[];
+  const page=await localPage((path,request)=>{
+    if(path==='/api/v1/auth/me')return json({account_id:'synthetic',email:'synthetic@example.test'});
+    if(path==='/api/v1/public/catalog')return json(catalog);
+    if(path==='/api/v1/referrals/code')return json({referral_url:''});
+    if(path==='/api/v1/professionals/draft'&&request.method()==='GET')return json({version_id:'version-upload',profession_code:'fono',content:{
+      display_name:'Pessoa sintética',headline:'Atendimento de teste local',city:'São Paulo',state:'SP',about:'Descrição sintética para validar o fluxo privado de documentos.',
+      registry_name:'Conselho sintético',registry_number:'TESTE',registry_state:'SP'}});
+    if(path==='/api/v1/professionals/draft'&&request.method()==='PUT')return json({version_id:'version-upload'});
+    if(path==='/api/v1/professionals/status')return json({professional_status:'draft',versions:[{version_id:'version-upload',status:'draft',documents:docs}],product_access_seals:[],completed_course_seals:[]});
+    if(path==='/api/v1/professionals/documents'&&request.method()==='POST'){
+      const body=request.postDataBuffer();
+      if(body?.toString()==='bad')return json({detail:'unsupported'},415);
+      docs=[{document_id:'document-upload',scan_status:'clean',media_type:'application/pdf',size_bytes:body?.length??0,document_type:'professional_registration'}];
+      return json({message:'Documento recebido e verificado.'});
+    }
+    if(path==='/api/v1/professionals/documents/document-upload'&&request.method()==='DELETE'){
+      docs=[];return json({ok:true});
+    }
+  });
+  await page.goto(origin+'/profissional/rascunho');
+  await page.getByRole('button',{name:'Continuar'}).click();
+  await page.getByRole('button',{name:'Continuar'}).click();
+  await page.getByRole('button',{name:'Continuar'}).click();
+  await page.getByRole('button',{name:'Salvar rascunho',exact:false}).click();
+  await page.getByRole('heading',{name:'Documentos profissionais'}).waitFor();
+  const file=page.locator('input[type="file"]');
+  await file.setInputFiles({name:'comprovante.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF synthetic content')});
+  await page.getByRole('button',{name:'Enviar documento'}).click();
+  await page.getByText('Documento recebido e verificado.',{exact:true}).waitFor();
+  await page.getByText('mantido da versão aprovada',{exact:false}).waitFor().catch(()=>{});
+  await page.locator('.documents li').getByText('Verificado',{exact:false}).waitFor();
+  assert.equal(await file.inputValue(),'');
+  assert.equal(await page.getByRole('button',{name:'Enviar perfil para avaliação humana'}).isEnabled(),true);
+  await page.getByRole('button',{name:'Remover'}).click();
+  await page.getByText('Documento removido do rascunho.',{exact:true}).waitFor();
+  await page.getByText('Nenhum documento enviado para este rascunho.',{exact:true}).waitFor();
+  await file.setInputFiles({name:'comprovante.pdf',mimeType:'application/pdf',buffer:Buffer.from('bad')});
+  await page.getByRole('button',{name:'Enviar documento'}).click();
+  await page.getByText('Formato não aceito. Envie uma imagem JPG ou PNG, ou um documento PDF.',{exact:true}).waitFor();
+  assert.equal(docs.length,0);
+  await page.context().close();
 });
 
 test('checkout renders before SDK and refresh never creates a payment',async()=>{
