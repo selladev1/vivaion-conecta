@@ -7,10 +7,10 @@ Wants=network-online.target
 Type=simple
 User=vivaion-conecta-eduzz-prod
 Group=vivaion-conecta-eduzz-prod
-WorkingDirectory=/srv/vivaion-conecta/eduzz-relay-prod/current
+WorkingDirectory=/srv/vivaion-conecta/eduzz-relay-prod/current/eduzz-production-relay
 EnvironmentFile=/etc/vivaion-conecta-eduzz-prod-relay.env
 Environment=PORT=8095
-ExecStart=/usr/bin/node /srv/vivaion-conecta/eduzz-relay-prod/current/relay-server.js
+ExecStart=/usr/bin/node /srv/vivaion-conecta/eduzz-relay-prod/current/eduzz-production-relay/relay-server.js
 Restart=on-failure
 RestartSec=3
 TimeoutStopSec=10
