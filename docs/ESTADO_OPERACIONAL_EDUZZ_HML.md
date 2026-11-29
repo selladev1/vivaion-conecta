@@ -41,4 +41,7 @@ A aba **Integrações** valida produto e oferta. Quando a API não informa a per
 - Testes de segurança do BFF: 3 aprovados.
 - Typecheck e build do Dashboard passaram; smoke pós-deploy confirmou HTML/JS 200 e API administrativa anônima 401.
 - Teste negativo da confirmação sem checkbox: HTTP 422 e zero eventos de auditoria.
+- Revalidação em 29/11/2026: suíte completa do produto `310 passed, 2 skipped`; `compileall` passou. No Dashboard, typecheck, build de produção, build do BFF, 3 testes de segurança e `git diff --check` passaram. O build frontend mantém avisos existentes de imports mistos e chunk acima de 500 kB, sem falhar.
+- Smoke do Apache local com Host HML: `/`, `/profissional/rascunho` e `/admin-dashboard/` retornaram HTTP 200; API administrativa sem sessão retornou 401. O bundle servido contém as 11 áreas administrativas e a ação de conferência auditada da recorrência.
+- Consulta de catálogo repetida na API Eduzz confirmou produto/oferta/preço e checkout configurado, sem periodicidade na resposta. Uma sonda de escrita contra identificador de assinatura reservado como inexistente retornou HTTP 405; não atingiu contrato real e não prova escopo de escrita. Nenhuma operação de assinatura foi realizada.
 
