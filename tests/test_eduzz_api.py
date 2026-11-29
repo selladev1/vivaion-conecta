@@ -376,3 +376,69 @@ def test_webhook_signing_secret_comparison_never_returns_the_secret(monkeypatch,
     status, message = asyncio.run(eduzz_api._verify_webhook_signing_secret("hml-secret"))
     assert status == expected_status
     assert provider_secret not in message
+
+
+def test_hml_webhook_creation_requires_matching_signing_key_and_never_calls_provider(monkeypatch):
+    monkeypatch.setenv("CONECTA_EDUZZ_OAUTH_CLIENT_ID", "hml-client-id")
+    monkeypatch.setenv("CONECTA_EDUZZ_OAUTH_CLIENT_SECRET", "hml-client-secret")
+
+    async def current():
+        return {"status": "configuration_missing", "signature_key_status": "mismatch"}
+
+    class Client:
+        def __init__(self, **_kwargs): raise AssertionError("provider writes are blocked before key verification")
+
+    monkeypatch.setattr(eduzz_api, "webhook_setup_status", current)
+    monkeypatch.setattr(eduzz_api.httpx, "AsyncClient", Client)
+    result = asyncio.run(eduzz_api.create_hml_webhook_configuration())
+    assert result["status"] == "signing_key_not_ready"
+    assert "chave padrão HMAC" in result["message"]
+
+
+def test_hml_webhook_creation_is_new_only_and_activates_filtered_target(monkeypatch):
+    local_secret = "synthetic-conecta-hml-signing-secret"
+    monkeypatch.setenv("CONECTA_EDUZZ_OAUTH_CLIENT_ID", "hml-client-id")
+    monkeypatch.setenv("CONECTA_EDUZZ_OAUTH_CLIENT_SECRET", "hml-client-secret")
+    monkeypatch.setenv("CONECTA_EDUZZ_WEBHOOK_SECRET", local_secret)
+    monkeypatch.setattr(eduzz_api, "_token", lambda **_kwargs: asyncio.sleep(0, result="test-token"))
+    monkeypatch.setattr(eduzz_api, "_webhook_setup_lock", asyncio.Lock())
+    statuses = [
+        {"status": "configuration_missing", "signature_key_status": "verified",
+         "endpoint_url": "https://conecta-hml.vivaion.com.br/api/v1/integrations/eduzz/webhook"},
+        {"status": "configured_active", "signature_key_status": "verified"},
+    ]
+
+    async def current(): return statuses.pop(0)
+    async def default_secret(): return "ok", "default-secret-id", local_secret
+    monkeypatch.setattr(eduzz_api, "webhook_setup_status", current)
+    monkeypatch.setattr(eduzz_api, "_default_webhook_secret", default_secret)
+    calls = []
+
+    class Response:
+        def __init__(self, status, payload): self.status_code, self.payload = status, payload
+        def json(self): return self.payload
+
+    class Client:
+        def __init__(self, **_kwargs): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *_args): return False
+        async def post(self, url, *, headers, json):
+            calls.append((url, json))
+            if url.endswith("/subscription"):
+                return Response(201, {"id": "hml-config-1", "secretId": "default-secret-id",
+                                      "url": "https://conecta-hml.vivaion.com.br/api/v1/integrations/eduzz/webhook",
+                                      "status": "disabled"})
+            return Response(201, {"status": "active"})
+
+    monkeypatch.setattr(eduzz_api.httpx, "AsyncClient", Client)
+    result = asyncio.run(eduzz_api.create_hml_webhook_configuration())
+    assert result["status"] == "created_active"
+    create_url, body = calls[0]
+    assert create_url == "https://api.eduzz.com/webhook/v1/subscription"
+    assert body["url"] == "https://conecta-hml.vivaion.com.br/api/v1/integrations/eduzz/webhook"
+    assert body["filters"] == [{"metadata": "productId", "values": ["3161694"]}]
+    assert {event["name"] for event in body["events"]} == {
+        "myeduzz.invoice_paid", "myeduzz.invoice_refunded", "myeduzz.invoice_waiting_refund",
+        "myeduzz.invoice_chargeback", "myeduzz.contract_updated",
+    }
+    assert calls[1][0] == "https://api.eduzz.com/webhook/v1/subscription/hml-config-1/status"

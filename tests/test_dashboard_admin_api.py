@@ -629,3 +629,37 @@ def test_service_review_submission_requires_recipient_confirmation():
         ServiceReviewSubmissionInput.model_validate({**payload, "confirm_service_received": False})
     accepted = ServiceReviewSubmissionInput.model_validate({**payload, "confirm_service_received": True})
     assert accepted.confirm_service_received is True
+
+
+def test_eduzz_hml_webhook_configuration_is_mfa_authorized_and_audited(monkeypatch):
+    from app.services import eduzz_api
+
+    monkeypatch.setenv("CONECTA_ADMIN_HMAC_SECRET", SECRET)
+
+    async def create():
+        return {"status": "created_active", "message": "Synthetic HML webhook configured."}
+
+    monkeypatch.setattr(eduzz_api, "create_hml_webhook_configuration", create)
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    app = create_product_app(engine=engine, allowed_origins={ORIGIN}, environment="test")
+    actor = str(uuid.uuid4())
+    path = "/api/v1/admin/integrations/eduzz/webhook-configuration"
+    body = b'{"confirmed":true}'
+    with TestClient(app, base_url=ORIGIN) as client:
+        denied = client.post(path, content=b'{"confirmed":false}', headers=sign(
+            "POST", path, b'{"confirmed":false}', "conecta:subscriptions:write", actor, str(uuid.uuid4()),
+        ))
+        assert denied.status_code == 422
+        response = client.post(path, content=body, headers=sign(
+            "POST", path, body, "conecta:subscriptions:write", actor, str(uuid.uuid4()),
+        ))
+        assert response.status_code == 201
+        assert response.json()["status"] == "created_active"
+    with Session(engine) as session:
+        actions = session.scalars(select(AuditEvent.action).where(
+            AuditEvent.action.in_(["eduzz.hml_webhook.configuration_requested", "eduzz.hml_webhook.configuration_result"])
+        )).all()
+        assert actions.count("eduzz.hml_webhook.configuration_requested") == 1
+        assert actions.count("eduzz.hml_webhook.configuration_result") == 1
+    engine.dispose()

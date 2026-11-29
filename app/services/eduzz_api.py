@@ -27,6 +27,7 @@ REACTIVATION_VERIFICATION_INTERVAL_SECONDS = 1.5
 _oauth_token_cache: str | None = None
 _oauth_token_expires_at: float | None = None
 _oauth_token_lock = asyncio.Lock()
+_webhook_setup_lock = asyncio.Lock()
 _write_oauth_token_cache: str | None = None
 _write_oauth_token_expires_at: float | None = None
 _write_oauth_token_lock = asyncio.Lock()
@@ -241,12 +242,8 @@ async def _write_token(*, force_refresh: bool = False, rejected_token: str | Non
         return _write_oauth_token_cache
 
 
-async def _verify_webhook_signing_secret(secret_id: str | None) -> tuple[str, str]:
-    local_secret = os.getenv("CONECTA_EDUZZ_WEBHOOK_SECRET", "").strip()
-    if len(local_secret) < 32:
-        return "local_secret_missing", "Chave HMAC do receptor HML não está configurada no serviço."
-    if not secret_id or len(secret_id) > 128:
-        return "provider_secret_unavailable", "A Eduzz não informou a chave associada à configuração."
+async def _fetch_webhook_secrets() -> tuple[str, list[dict[str, Any]]]:
+    """Fetch Eduzz webhook keys for internal comparison only; never log or return them."""
     try:
         async with httpx.AsyncClient(
             timeout=httpx.Timeout(5.0, connect=1.0),
@@ -265,15 +262,15 @@ async def _verify_webhook_signing_secret(secret_id: str | None) -> tuple[str, st
                     headers={"Accept": "application/json", "Authorization": f"Bearer {token}"},
                 )
     except (EduzzApiError, httpx.HTTPError):
-        return "provider_unavailable", "Não foi possível conferir a chave HMAC na Eduzz."
+        return "provider_unavailable", []
     if response.status_code == 403:
-        return "scope_missing", "O escopo webhook_read também é necessário para validar a chave de assinatura."
+        return "scope_missing", []
     if response.status_code < 200 or response.status_code >= 300:
-        return "provider_unavailable", "A Eduzz não autorizou a consulta segura da chave HMAC."
+        return "provider_unavailable", []
     try:
         payload = response.json()
     except ValueError:
-        return "provider_unavailable", "A Eduzz retornou dados de chave HMAC inválidos."
+        return "provider_unavailable", []
     if isinstance(payload, list):
         secrets = payload
     elif isinstance(payload, dict):
@@ -281,7 +278,40 @@ async def _verify_webhook_signing_secret(secret_id: str | None) -> tuple[str, st
         secrets = candidates if isinstance(candidates, list) else [payload]
     else:
         secrets = []
-    match = next((item for item in secrets if isinstance(item, dict) and item.get("id") == secret_id), None)
+    if any(not isinstance(item, dict) for item in secrets):
+        return "provider_unavailable", []
+    return "ok", secrets
+
+
+async def _default_webhook_secret() -> tuple[str, str | None, str | None]:
+    state, secrets = await _fetch_webhook_secrets()
+    if state != "ok":
+        return state, None, None
+    defaults = [item for item in secrets if item.get("default") is True]
+    if len(defaults) != 1:
+        return "provider_secret_unavailable", None, None
+    item = defaults[0]
+    secret_id = item.get("id")
+    secret = item.get("secret")
+    if not isinstance(secret_id, str) or not secret_id or len(secret_id) > 128:
+        return "provider_secret_unavailable", None, None
+    if not isinstance(secret, str) or not secret:
+        return "provider_secret_unavailable", None, None
+    return "ok", secret_id, secret
+
+
+async def _verify_webhook_signing_secret(secret_id: str | None) -> tuple[str, str]:
+    local_secret = os.getenv("CONECTA_EDUZZ_WEBHOOK_SECRET", "").strip()
+    if len(local_secret) < 32:
+        return "local_secret_missing", "Chave HMAC do receptor HML não está configurada no serviço."
+    if not secret_id or len(secret_id) > 128:
+        return "provider_secret_unavailable", "A Eduzz não informou a chave associada à configuração."
+    state, secrets = await _fetch_webhook_secrets()
+    if state == "scope_missing":
+        return "scope_missing", "O escopo webhook_read também é necessário para validar a chave de assinatura."
+    if state != "ok":
+        return "provider_unavailable", "Não foi possível conferir a chave HMAC na Eduzz."
+    match = next((item for item in secrets if item.get("id") == secret_id), None)
     provider_secret = match.get("secret") if isinstance(match, dict) else None
     if not isinstance(provider_secret, str) or not provider_secret:
         return "provider_secret_unavailable", "A chave HMAC vinculada ao webhook não pôde ser localizada na Eduzz."
@@ -358,9 +388,25 @@ async def webhook_setup_status() -> dict[str, Any]:
 
     matching = [item for item in configurations if isinstance(item, dict) and item.get("url") == expected_url]
     if not matching:
+        secret_status, _, provider_secret = await _default_webhook_secret()
+        local_secret = os.getenv("CONECTA_EDUZZ_WEBHOOK_SECRET", "").strip()
+        if secret_status == "ok":
+            if len(local_secret) < 32:
+                secret_status = "local_secret_missing"
+                secret_message = "Chave HMAC do receptor HML não está configurada no serviço."
+            elif hmac.compare_digest(local_secret.encode("utf-8"), provider_secret.encode("utf-8")):
+                secret_status = "verified"
+                secret_message = "A chave padrão HMAC da Eduzz corresponde ao receptor HML."
+            else:
+                secret_status = "mismatch"
+                secret_message = "A chave padrão HMAC da Eduzz diverge da chave configurada no receptor HML."
+        else:
+            secret_message = "A chave HMAC padrão não pôde ser consultada; confira o escopo webhook_read." if secret_status == "scope_missing" else "A chave HMAC padrão não pôde ser consultada."
         return {
             **base,
             "status": "configuration_missing",
+            "signature_key_status": secret_status,
+            "signature_key_message": secret_message,
             "message": "Nenhum webhook aponta para o receptor isolado do Conecta HML. Nenhuma configuração da Vivaion foi alterada.",
         }
     if len(matching) != 1:
@@ -393,6 +439,97 @@ async def webhook_setup_status() -> dict[str, Any]:
         "signature_key_message": secret_message,
         "message": "Webhook do Conecta HML encontrado e ativo." if active else "Configuração do webhook HML encontrada, mas não está ativa.",
     }
+
+
+async def create_hml_webhook_configuration() -> dict[str, Any]:
+    """Create and activate only a new dedicated HML webhook, never edit others."""
+    if not is_configured():
+        return {"status": "credentials_pending", "message": "Credencial OAuth Eduzz não configurada no HML."}
+    async with _webhook_setup_lock:
+        current = await webhook_setup_status()
+        if current.get("status") == "scope_missing":
+            return {"status": "scope_missing", "message": current.get("message", "Escopos webhook_read e webhook_write pendentes.")}
+        if current.get("status") == "provider_unavailable":
+            return {"status": "provider_unavailable", "message": "Não foi possível consultar a Eduzz; nenhuma configuração foi criada."}
+        if current.get("status") != "configuration_missing":
+            return {"status": "configuration_exists", "message": "Já existe configuração para o receptor HML ou a situação não está clara; nenhuma alteração foi feita."}
+        local_secret = os.getenv("CONECTA_EDUZZ_WEBHOOK_SECRET", "").strip()
+        key_status = current.get("signature_key_status")
+        if key_status != "verified":
+            return {"status": "signing_key_not_ready", "message": "A chave padrão HMAC da Eduzz precisa corresponder ao segredo do receptor HML antes da criação."}
+
+        events = [
+            "myeduzz.invoice_paid",
+            "myeduzz.invoice_refunded",
+            "myeduzz.invoice_waiting_refund",
+            "myeduzz.invoice_chargeback",
+            "myeduzz.contract_updated",
+        ]
+        expected_url = current["endpoint_url"]
+        request_body = {
+            "name": "Vivaion Conecta HML — Assinatura Profissional",
+            "url": expected_url,
+            "events": [{"name": event} for event in events],
+            "filters": [{"metadata": "productId", "values": [CONECTA_PRODUCT_ID]}],
+        }
+        try:
+            async with httpx.AsyncClient(
+                timeout=httpx.Timeout(8.0, connect=2.0),
+                trust_env=False,
+                follow_redirects=False,
+            ) as client:
+                token = await _token()
+                headers = {"Accept": "application/json", "Authorization": f"Bearer {token}"}
+                response = await client.post("https://api.eduzz.com/webhook/v1/subscription", headers=headers, json=request_body)
+                if response.status_code == 401:
+                    token = await _token(force_refresh=True, rejected_token=token)
+                    headers["Authorization"] = f"Bearer {token}"
+                    response = await client.post("https://api.eduzz.com/webhook/v1/subscription", headers=headers, json=request_body)
+                if response.status_code == 403:
+                    return {"status": "scope_missing", "message": "O aplicativo OAuth precisa do escopo webhook_write para criar a configuração HML."}
+                if response.status_code not in {200, 201}:
+                    return {"status": "provider_rejected", "message": f"A Eduzz recusou a criação do webhook (HTTP {response.status_code}); nenhuma configuração foi ativada."}
+                try:
+                    created = response.json()
+                except ValueError:
+                    return {"status": "creation_uncertain", "message": "A Eduzz respondeu sem uma confirmação legível. Atualize a validação antes de tentar novamente."}
+                if not isinstance(created, dict):
+                    return {"status": "creation_uncertain", "message": "A Eduzz respondeu sem uma confirmação legível. Atualize a validação antes de tentar novamente."}
+                config_id = created.get("id")
+                config_secret_id = created.get("secretId")
+                if (not isinstance(config_id, str) or not _SUBSCRIPTION_ID_RE.fullmatch(config_id)
+                        or created.get("url") != expected_url or config_secret_id is None):
+                    return {"status": "creation_uncertain", "message": "A Eduzz pode ter criado a configuração, mas os dados não puderam ser confirmados. Atualize a validação."}
+                default_status, default_secret_id, provider_secret = await _default_webhook_secret()
+                if (default_status != "ok" or config_secret_id != default_secret_id
+                        or not hmac.compare_digest(local_secret.encode("utf-8"), provider_secret.encode("utf-8"))):
+                    return {"status": "created_disabled", "message": "A configuração foi criada, mas a chave associada não pôde ser confirmada; ela não foi ativada."}
+                if str(created.get("status", "")).lower() not in {"active", "enabled", "ativo"}:
+                    activation = await client.post(
+                        f"https://api.eduzz.com/webhook/v1/subscription/{quote(config_id, safe='')}/status",
+                        headers=headers,
+                        json={"status": "active"},
+                    )
+                    if activation.status_code == 401:
+                        token = await _token(force_refresh=True, rejected_token=token)
+                        headers["Authorization"] = f"Bearer {token}"
+                        activation = await client.post(
+                            f"https://api.eduzz.com/webhook/v1/subscription/{quote(config_id, safe='')}/status",
+                            headers=headers, json={"status": "active"},
+                        )
+                    if activation.status_code == 403:
+                        return {"status": "created_disabled", "message": "Configuração criada e segura, mas webhook_write não autorizou a ativação."}
+                    if activation.status_code not in {200, 201}:
+                        return {"status": "created_disabled", "message": "Configuração criada, mas a ativação não foi confirmada pela Eduzz."}
+        except httpx.TimeoutException:
+            return {"status": "creation_uncertain", "message": "A conexão expirou durante a criação. Atualize a validação antes de qualquer nova tentativa."}
+        except httpx.HTTPError:
+            return {"status": "creation_uncertain", "message": "Não foi possível confirmar a resposta da Eduzz. Atualize a validação antes de qualquer nova tentativa."}
+
+        final_status = await webhook_setup_status()
+        if final_status.get("status") == "configured_active" and final_status.get("signature_key_status") == "verified":
+            return {"status": "created_active", "message": "Webhook exclusivo HML criado, ativado e com assinatura HMAC confirmada."}
+        return {"status": "created_pending_verification", "message": "A configuração foi criada; confirme seu estado e a ativação no painel de integrações."}
 
 
 async def _get_json(path: str) -> Any:

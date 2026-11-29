@@ -548,6 +548,10 @@ class EduzzRecurrenceAttestationInput(StrictModel):
     confirmed: bool
 
 
+class EduzzWebhookConfigurationInput(StrictModel):
+    confirmed: bool
+
+
 class GamificationConfigInput(StrictModel):
     config_type: str
     config_key: str = Field(min_length=2, max_length=80, pattern=r"^[a-z0-9][a-z0-9._-]*$")
@@ -2766,6 +2770,48 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             if attestation_matches:
                 message = "Produto, oferta e preço conferem. A recorrência mensal foi confirmada manualmente no MyEduzz; o checkout continua fechado até o teste autorizado."
         return {"status": status, "message": message, "catalog_validation": result, "webhook_setup": webhook_setup}
+
+    @app.post("/api/v1/admin/integrations/eduzz/webhook-configuration", status_code=201)
+    async def dashboard_admin_create_eduzz_hml_webhook(data: EduzzWebhookConfigurationInput, request: Request):
+        permission = "conecta:subscriptions:write"
+        identity = verify_dashboard_admin_request(request, permission)
+        if identity is None:
+            raise HTTPException(403, "Acesso comercial assinado pelo Dashboard necessário")
+        if data.confirmed is not True:
+            raise HTTPException(422, "Confirme a criação exclusiva do webhook HML")
+        actor, request_id = identity
+        with session_factory() as db, db.begin():
+            require_admin_actor(db, request, identity)
+            record_dashboard_admin_request(db, identity, permission)
+            db.add(AuditEvent(
+                actor_account_id=None,
+                action="eduzz.hml_webhook.configuration_requested",
+                target_type="eduzz_webhook_endpoint",
+                target_id="conecta_hml",
+                details={
+                    "dashboard_actor_id": actor,
+                    "request_id": request_id,
+                    "endpoint": "conecta-hml.vivaion.com.br/api/v1/integrations/eduzz/webhook",
+                    "product_id": eduzz_api.CONECTA_PRODUCT_ID,
+                    "operation": "create_new_only",
+                },
+            ))
+        result = await eduzz_api.create_hml_webhook_configuration()
+        with session_factory() as db, db.begin():
+            db.add(AuditEvent(
+                actor_account_id=None,
+                action="eduzz.hml_webhook.configuration_result",
+                target_type="eduzz_webhook_endpoint",
+                target_id="conecta_hml",
+                details={
+                    "dashboard_actor_id": actor,
+                    "request_id": request_id,
+                    "status": str(result.get("status", "unknown"))[:64],
+                    "message": str(result.get("message", ""))[:240],
+                    "production_modified": False,
+                },
+            ))
+        return result
 
     @app.post("/api/v1/admin/integrations/eduzz/recurrence-attestation", status_code=201)
     async def dashboard_admin_eduzz_recurrence_attestation(data: EduzzRecurrenceAttestationInput, request: Request):
