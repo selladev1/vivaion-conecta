@@ -9,6 +9,7 @@ Este documento prevalece sobre os trechos de planejamento histórico nos documen
 - Release da API HML: `a4574ed`; release do Dashboard HML: `2b23fa5`.
 - API responde `ready` com schema atual; web, BFF administrativo, relay Eduzz e API estão ativos.
 - OAuth de leitura Eduzz está configurado no arquivo root-only `/etc/vivaion-conecta-product-hml-eduzz.env` (modo `0600`) e foi usado para consultar o catálogo sem iniciar compra.
+- Em 29/11/2026, as credenciais fornecidas pelo operador foram validadas e instaladas pelo provisionador interativo, sem eco de segredo. Sondas de leitura retornaram subscriptions=422, produto=200 e ofertas=200; a API HML foi reiniciada e passou no readiness. O arquivo permaneceu `0600 root:root`.
 - Produto `3161694` está ativo como assinatura, valor BRL 9,90. Oferta `2406162` (`Oferta Base`), também BRL 9,90.
 - URL de checkout retornada pela API e configurada no HML: `https://chk.eduzz.com/u2px72ll`. O link recebido anteriormente (`6W4GK7Z30Z`) não é o checkout canônico retornado pela API atual.
 - A API de catálogo não informa a periodicidade. `catalog_details_passed=true`, `monthly_recurrence_data_available=false`, `monthly_recurrence_verified=false`; por isso a validação completa de catálogo permanece pendente.
