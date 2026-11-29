@@ -20,6 +20,13 @@ Esta seção descreve o estado observado após as releases atuais. Os trechos po
 - **Proteção da plataforma:** `plataformaVivaion` e `webhookEduzz` permaneceram `online`. Não reiniciei serviços da plataforma; somente publiquei a release estática autorizada da aba Conecta. Os serviços API, web, BFF, relay e sidecar Student HML estão ativos.
 - **Validação da interface:** typecheck passou; build de produção passou; Playwright do Conecta passou `2/2`, incluindo Integrações com dados parciais e renderização das 11 seções administrativas. O build ainda mostra avisos já existentes de chunks/imports do Dashboard.
 
+## Verificação posterior das APIs Eduzz — 29/11/2026, 09:35 UTC
+
+- A lista de webhooks foi consultada em modo somente leitura com a credencial já usada pelo processo `webhookEduzz`; a resposta contém **três configurações ativas**: uma rota de compra Meta e as rotas Vivaion `/eduzz/invoices` e `/eduzz/contracts`. Nenhuma configuração foi criada ou modificada. A aplicação OAuth exclusiva do Conecta continua sem `webhook_read`; isso não impede a inspeção pelo token do webhook existente.
+- A consulta abrangeu todas as páginas de contratos criados entre 01/11/2026 e 30/11/2026. A Eduzz retornou 20 contratos na conta nesse período, nenhum para o produto Conecta `3161694`. A consulta foi agregada em memória; dados de clientes não foram exibidos ou gravados. Portanto, não há contrato real de Conecta para conferir mensalidade ou exercitar conciliação.
+- A documentação oficial de leitura de contratos expõe frequência da recorrência, próxima cobrança, status e dados da interrupção. A API documenta reativação com `myeduzz_subscriptions_write`; esse recurso permanece desligado no HML, sem credencial de escrita. Não localizei endpoint público documentado para suspender contratos. A suspensão continua assistida/manual até confirmação da Eduzz. Referências: [consulta de contratos](https://developers.eduzz.com/reference/api/get-myeduzz-v1-subscriptions), [reativação](https://developers.eduzz.com/reference/api/post-myeduzz-v1-subscriptions-id-reactivate).
+- Estado dos serviços revalidado: API `healthz=200`, `readyz=200` com schema atual; BFF e relay `healthz=200`; página do Conecta HML `200`; resumo administrativo sem sessão `401`. Nenhum serviço foi reiniciado nesta verificação.
+
 ### Requisitos restantes para fechar a homologação financeira HML
 
 1. No MyEduzz, confirmar a assinatura mensal de R$ 9,90 e verificar se a configuração existente aponta ao ingresso Vivaion com os eventos necessários; pedir um ping de teste para comprovar entrega real. Nenhum webhook novo deve ser criado.
