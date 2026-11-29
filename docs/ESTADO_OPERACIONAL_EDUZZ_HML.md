@@ -52,3 +52,12 @@ A aba **Integrações** valida produto e oferta. Quando a API não informa a per
 - Release do painel `f6a1121cbd79d1998fbc38334d9a48670582db40` publicada em 29/11. O componente de requisitos agora normaliza campos opcionais de catálogo, evitando a exceção `guidance` indefinido que quebrava a aba. Typecheck, build e os 3 testes de segurança passaram; o SHA-256 do bundle do workspace coincide com o servido no HML. API ready, BFF healthy e as páginas HML e Dashboard principal responderam HTTP 200 após deploy.
 - A mesma release seleciona automaticamente a primeira profissão válida quando o catálogo chega após a renderização inicial. O script de deploy agora corrige a propriedade do `frontend/dist` gerado e limpa diretório staging incompleto em falhas; o deploy `f6a1121` concluiu sem staging residual, com typecheck/build e 3 testes de segurança aprovados.
 
+
+## Revalidação adicional — 29/11/2026
+
+- Suíte completa do produto reexecutada no worktree: `310 passed, 2 skipped`.
+- Dashboard HML revalidado: `pnpm --dir frontend typecheck`, build do frontend com `VITE_ROUTER_BASENAME=/admin-dashboard` e `VITE_BASE_PATH=/admin-dashboard/`, build TypeScript do BFF e `test:security` (3/3) passaram. O frontend conserva avisos não bloqueantes de imports mistos e bundle principal acima de 500 kB.
+- Worktrees de produto e Dashboard estavam limpos antes da validação. O build gerou somente artefatos ignorados em `frontend/dist`.
+- HML foi verificado diretamente no vhost local com SNI/Host corretos: `/`, `/admin-dashboard/` e API readiness 200; API administrativa sem sessão 401. A conexão do servidor para o hostname público expirou; isso é uma limitação da sondagem de saída/hairpin da VPS e não contradiz o teste TLS local.
+- Consulta PostgreSQL somente leitura da conta de teste confirmou benefício de 12 meses iniciado em `2026-12-07 00:00` no fuso de Brasília, com término em `2027-12-07 00:00`. Nenhum dado foi alterado.
+- Credencial Eduzz continuou fora do chat e protegida no arquivo `0600 root:root`; a chave exibida na conversa deve ser rotacionada antes do uso em produção. Checkout, recorrência e reativação permanecem sem homologação comercial até conferência humana no MyEduzz e teste de compra expressamente autorizado.
