@@ -55,6 +55,7 @@ def test_eduzz_offer_validation_reports_credentials_pending_without_opening_chec
         assert response.status_code == 200
         assert response.json()["status"] == "oauth_credentials_pending"
         assert response.json()["catalog_validation"] is None
+        assert response.json()["webhook_setup"]["status"] == "credentials_pending"
     engine.dispose()
 
 

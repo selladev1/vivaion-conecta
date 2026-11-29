@@ -240,6 +240,104 @@ async def _write_token(*, force_refresh: bool = False, rejected_token: str | Non
         return _write_oauth_token_cache
 
 
+async def webhook_setup_status() -> dict[str, Any]:
+    """Inspect only the Conecta HML callback without exposing other webhooks.
+
+    This is read-only. The dashboard receives only the HML target, a normalized
+    status, and expected event names; provider secrets, IDs, and unrelated URLs
+    are never returned.
+    """
+    expected_url = "https://conecta-hml.vivaion.com.br/api/v1/integrations/eduzz/webhook"
+    base = {
+        "endpoint_url": expected_url,
+        "status": "credentials_pending",
+        "events": [],
+        "matching_configurations": 0,
+        "message": "Credencial OAuth Eduzz ainda não configurada no HML.",
+    }
+    if not is_configured():
+        return base
+
+    try:
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(5.0, connect=1.0),
+            trust_env=False,
+            follow_redirects=False,
+        ) as client:
+            token = await _token()
+            response = await client.get(
+                "https://api.eduzz.com/webhook/v1/subscription",
+                headers={"Accept": "application/json", "Authorization": f"Bearer {token}"},
+            )
+            if response.status_code == 401:
+                token = await _token(force_refresh=True, rejected_token=token)
+                response = await client.get(
+                    "https://api.eduzz.com/webhook/v1/subscription",
+                    headers={"Accept": "application/json", "Authorization": f"Bearer {token}"},
+                )
+    except EduzzApiError:
+        return {**base, "status": "provider_unavailable", "message": "Não foi possível autenticar na Eduzz para consultar o webhook."}
+    except httpx.TimeoutException:
+        return {**base, "status": "provider_unavailable", "message": "A consulta de webhooks da Eduzz expirou."}
+    except httpx.HTTPError:
+        return {**base, "status": "provider_unavailable", "message": "Não foi possível consultar os webhooks da Eduzz."}
+
+    if response.status_code == 403:
+        return {
+            **base,
+            "status": "scope_missing",
+            "message": "O aplicativo OAuth precisa do escopo webhook_read para consultar configurações e webhook_write para criar a configuração HML.",
+        }
+    if response.status_code in {401, 404} or response.status_code < 200 or response.status_code >= 300:
+        return {**base, "status": "provider_unavailable", "message": f"A Eduzz não autorizou a consulta de webhooks (HTTP {response.status_code})."}
+    try:
+        payload = response.json()
+    except ValueError:
+        return {**base, "status": "provider_unavailable", "message": "A Eduzz retornou uma lista de webhooks inválida."}
+
+    if isinstance(payload, list):
+        configurations = payload
+    elif isinstance(payload, dict):
+        configurations = payload.get("data", payload.get("items", []))
+    else:
+        configurations = []
+    if not isinstance(configurations, list):
+        return {**base, "status": "provider_unavailable", "message": "A Eduzz retornou uma lista de webhooks inválida."}
+
+    matching = [item for item in configurations if isinstance(item, dict) and item.get("url") == expected_url]
+    if not matching:
+        return {
+            **base,
+            "status": "configuration_missing",
+            "message": "Nenhum webhook aponta para o receptor isolado do Conecta HML. Nenhuma configuração da Vivaion foi alterada.",
+        }
+    if len(matching) != 1:
+        return {
+            **base,
+            "status": "duplicate_configurations",
+            "matching_configurations": len(matching),
+            "message": "Há mais de uma configuração Eduzz para o receptor do Conecta HML; revise antes de ativar novas configurações.",
+        }
+
+    item = matching[0]
+    raw_events = item.get("events", [])
+    events = []
+    if isinstance(raw_events, list):
+        for event in raw_events:
+            name = event.get("name") if isinstance(event, dict) else event
+            if isinstance(name, str) and re.fullmatch(r"[a-z][a-z0-9_.-]{0,95}", name):
+                events.append(name)
+    state = str(item.get("status", "")).strip().lower()
+    active = state in {"active", "enabled", "ativo"}
+    return {
+        **base,
+        "status": "configured_active" if active else "configured_disabled",
+        "events": sorted(set(events))[:20],
+        "matching_configurations": 1,
+        "message": "Webhook do Conecta HML encontrado e ativo." if active else "Configuração do webhook HML encontrada, mas não está ativa.",
+    }
+
+
 async def _get_json(path: str) -> Any:
     url = f"{API_BASE}/{path.lstrip('/')}"
     try:

@@ -278,3 +278,65 @@ def test_product_offer_verification_fails_closed_on_wrong_checkout_or_price(monk
     assert result["checkout_url_matches"] is False
     assert result["catalog_validation_passed"] is False
     assert result["checkout_released"] is False
+
+
+def test_webhook_setup_status_reports_missing_scope_without_provider_details(monkeypatch):
+    monkeypatch.setattr(eduzz_api, "is_configured", lambda: True)
+
+    async def token(**_kwargs):
+        return "test-token"
+
+    class Response:
+        status_code = 403
+
+    class Client:
+        def __init__(self, **_kwargs): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *_args): return False
+        async def get(self, url, *, headers):
+            assert url == "https://api.eduzz.com/webhook/v1/subscription"
+            assert headers["Authorization"] == "Bearer test-token"
+            return Response()
+
+    monkeypatch.setattr(eduzz_api, "_token", token)
+    monkeypatch.setattr(eduzz_api.httpx, "AsyncClient", Client)
+    result = asyncio.run(eduzz_api.webhook_setup_status())
+    assert result["status"] == "scope_missing"
+    assert result["endpoint_url"] == "https://conecta-hml.vivaion.com.br/api/v1/integrations/eduzz/webhook"
+    assert "webhook_read" in result["message"] and "webhook_write" in result["message"]
+    assert "secret" not in str(result).lower()
+
+
+def test_webhook_setup_status_only_returns_matching_hml_configuration(monkeypatch):
+    monkeypatch.setattr(eduzz_api, "is_configured", lambda: True)
+
+    async def token(**_kwargs):
+        return "test-token"
+
+    class Response:
+        status_code = 200
+        def json(self):
+            return [
+                {"id": "production-id", "secretId": "must-not-leak", "name": "Vivaion production",
+                 "status": "active", "url": "https://conecta.vivaion.com.br/api/v1/integrations/eduzz/webhook",
+                 "events": ["myeduzz.invoice_paid"]},
+                {"id": "hml-id", "secretId": "must-not-leak-either", "name": "Conecta HML",
+                 "status": "active",
+                 "url": "https://conecta-hml.vivaion.com.br/api/v1/integrations/eduzz/webhook",
+                 "events": ["myeduzz.invoice_paid", {"name": "myeduzz.invoice_refunded"}]},
+            ]
+
+    class Client:
+        def __init__(self, **_kwargs): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *_args): return False
+        async def get(self, *_args, **_kwargs): return Response()
+
+    monkeypatch.setattr(eduzz_api, "_token", token)
+    monkeypatch.setattr(eduzz_api.httpx, "AsyncClient", Client)
+    result = asyncio.run(eduzz_api.webhook_setup_status())
+    assert result["status"] == "configured_active"
+    assert result["events"] == ["myeduzz.invoice_paid", "myeduzz.invoice_refunded"]
+    assert result["matching_configurations"] == 1
+    assert "secretId" not in str(result)
+    assert "conecta.vivaion.com.br" not in str(result)

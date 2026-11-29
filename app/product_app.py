@@ -2713,11 +2713,13 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
         identity = verify_dashboard_admin_request(request, "conecta:subscriptions:read")
         with session_factory() as db:
             require_admin_actor(db, request, identity)
+        webhook_setup = await eduzz_api.webhook_setup_status()
         if not eduzz_api.is_configured():
             return {
                 "status": "oauth_credentials_pending",
                 "message": "Crie um aplicativo Eduzz dedicado com escopos de leitura de assinaturas e produtos.",
                 "catalog_validation": None,
+                "webhook_setup": webhook_setup,
             }
         try:
             result = await eduzz_api.verify_product_offer()
@@ -2726,6 +2728,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 "status": "provider_read_failed",
                 "message": "A consulta Eduzz falhou ou o aplicativo não tem os escopos de leitura necessários.",
                 "catalog_validation": None,
+                "webhook_setup": webhook_setup,
             }
         if result["catalog_validation_passed"]:
             status = "catalog_validated"
@@ -2762,7 +2765,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             }
             if attestation_matches:
                 message = "Produto, oferta e preço conferem. A recorrência mensal foi confirmada manualmente no MyEduzz; o checkout continua fechado até o teste autorizado."
-        return {"status": status, "message": message, "catalog_validation": result}
+        return {"status": status, "message": message, "catalog_validation": result, "webhook_setup": webhook_setup}
 
     @app.post("/api/v1/admin/integrations/eduzz/recurrence-attestation", status_code=201)
     async def dashboard_admin_eduzz_recurrence_attestation(data: EduzzRecurrenceAttestationInput, request: Request):
