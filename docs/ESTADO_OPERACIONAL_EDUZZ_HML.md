@@ -61,3 +61,10 @@ A aba **Integrações** valida produto e oferta. Quando a API não informa a per
 - HML foi verificado diretamente no vhost local com SNI/Host corretos: `/`, `/admin-dashboard/` e API readiness 200; API administrativa sem sessão 401. A conexão do servidor para o hostname público expirou; isso é uma limitação da sondagem de saída/hairpin da VPS e não contradiz o teste TLS local.
 - Consulta PostgreSQL somente leitura da conta de teste confirmou benefício de 12 meses iniciado em `2026-12-07 00:00` no fuso de Brasília, com término em `2027-12-07 00:00`. Nenhum dado foi alterado.
 - Credencial Eduzz continuou fora do chat e protegida no arquivo `0600 root:root`; a chave exibida na conversa deve ser rotacionada antes do uso em produção. Checkout, recorrência e reativação permanecem sem homologação comercial até conferência humana no MyEduzz e teste de compra expressamente autorizado.
+
+## Gamificação de cursos e conferência histórica — 29/11/2026
+
+- Na conta sintética de homologação há quatro registros Student de conclusão (uma pós-graduação e três cursos livres); todos antecedem tanto a criação da conta Conecta como o marco de lançamento. A leitura foi agregada e somente leitura, sem imprimir identificador pessoal.
+- A mesma conta possui benefício ativo iniciado no marco de 07/12/2026, mas nenhum lançamento de pontos nem evento de selo. No banco HML há regras publicadas de indicação e avaliação e selos de indicação, porém ainda não existem regras publicadas de pontos nem selos para acesso/conclusão de curso.
+- Para tornar essa lacuna visível aos administradores, o Dashboard HML `7085593f19f79d6905ff40f8f1643596acc8041b` agora sinaliza regras e selos de curso ausentes na aba **Selos e pontos**, sem escolher pontuações ou nomes comerciais. O bundle servido contém o aviso; o HTML e a API readiness responderam 200.
+- A equipe deve definir e publicar os pontos e os selos de acesso/conclusão. Depois, a reconciliação histórica disponível no painel pode aplicar os novos critérios às conclusões já importadas sem reescrever lançamentos anteriores.
