@@ -4,7 +4,7 @@
 
 Este documento prevalece sobre os trechos de planejamento histórico nos documentos `EDUZZ_API_READ_ADAPTER.md`, `EDUZZ_OPERACAO_ASSISTIDA.md` e `PLANO_INTEGRACAO_EDUZZ_CONECTA.md` quando houver divergência de estado.
 
-## Estado revalidado após as releases HML — 29/11/2026, 09:22 UTC
+## Estado revalidado após as releases HML — 29/11/2026, 09:23 UTC
 
 Esta seção descreve o estado observado após as releases atuais. Os trechos posteriores registram evidências e releases anteriores; em divergência, esta seção prevalece.
 
@@ -16,6 +16,7 @@ Esta seção descreve o estado observado após as releases atuais. Os trechos po
 - **Catálogo Eduzz (somente leitura):** produto `3161694` ativo como assinatura; oferta `2406162`, BRL 9,90; URL canônica `https://chk.eduzz.com/u2px72ll`. A API de catálogo não expõe periodicidade. `monthly_recurrence_verified=false`, sem declaração auditada. Checkout Conecta permanece fechado.
 - **Operação financeira:** os timers de sincronização de assinatura, outbox de e-mail e avisos de vencimento estão ativos e os últimos serviços finalizaram com `success`. A base HML permanece sem eventos, tentativas de checkout, pagamentos ou assinaturas Eduzz reais. Não houve compra ou cobrança.
 - **Estado agregado HML:** 3 contas, 2 vínculos Student ativos, 4 conclusões acadêmicas importadas; as 4 datas de conclusão antecedem tanto a criação da conta Conecta quanto o vínculo Student. Há 45 eventos Student processados e 1 ignorado; 14 benefícios de produto (1 ativo, 13 revogados). O período ativo calculado inicia em `07/12/2026` e vence em `07/12/2027`. Há 2 perfis (1 aprovado, 1 pendente) e 3 documentos, todos com verificação `clean`. Nenhum dado pessoal ou conteúdo de documento foi lido.
+- **Entrega de e-mail:** a outbox HML registra 2 mensagens de ativação de conta entregues; não há mensagens pendentes ou em falha definitiva. Ainda não há avisos de vencimento, pois o benefício ativo só começa em dezembro de 2026.
 - **Proteção da plataforma:** `plataformaVivaion` e `webhookEduzz` permaneceram `online`. Não reiniciei serviços da plataforma; somente publiquei a release estática autorizada da aba Conecta. Os serviços API, web, BFF, relay e sidecar Student HML estão ativos.
 - **Validação da interface:** typecheck passou; build de produção passou; Playwright do Conecta passou `2/2`, incluindo Integrações com dados parciais e renderização das 11 seções administrativas. O build ainda mostra avisos já existentes de chunks/imports do Dashboard.
 
