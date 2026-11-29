@@ -27,6 +27,14 @@ Esta seção descreve o estado observado após as releases atuais. Os trechos po
 - A documentação oficial de leitura de contratos expõe frequência da recorrência, próxima cobrança, status e dados da interrupção. A API documenta reativação com `myeduzz_subscriptions_write`; esse recurso permanece desligado no HML, sem credencial de escrita. Não localizei endpoint público documentado para suspender contratos. A suspensão continua assistida/manual até confirmação da Eduzz. Referências: [consulta de contratos](https://developers.eduzz.com/reference/api/get-myeduzz-v1-subscriptions), [reativação](https://developers.eduzz.com/reference/api/post-myeduzz-v1-subscriptions-id-reactivate).
 - Estado dos serviços revalidado: API `healthz=200`, `readyz=200` com schema atual; BFF e relay `healthz=200`; página do Conecta HML `200`; resumo administrativo sem sessão `401`. Nenhum serviço foi reiniciado nesta verificação.
 
+## Suíte completa e integridade da release — 29/11/2026, 09:42 UTC
+
+- Após atualizar o verificador de release no workspace, a release HML ativa passou na validação de integridade. O verificador anterior aceitava apenas o manifesto offline schema 2, enquanto o deploy do produto gera schema 1; agora ambos são aceitos e caches Python gerados em runtime são ignorados. Quatro testes cobrem os dois formatos, conteúdo alterado e cache runtime.
+- Validação do produto: suíte completa Python `322 passed, 2 skipped`, `compileall` e verificação da release ativa passaram após a correção. O aviso remanescente é somente a depreciação do alias Starlette `anyio.abc.BlockingPortal`.
+- Validação do site: `npm test` 4/4, `svelte-check` sem erros/avisos, build SvelteKit concluído e browser smoke 7/7. Casos incluem filtros/paginação, perfil, rascunho, checkout sem criar pagamento no refresh, moderação e benefício histórico com início em 07/12.
+- Validação administrativa: build/typecheck do Dashboard concluídos; BFF TypeScript e 3 testes de segurança passaram; Playwright das 11 áreas e aba Eduzz passou 2/2. A checagem das somas SHA-256 dos arquivos da release estática ativa passou. A compilação geral mantém avisos de chunks já existentes.
+- Essas validações foram executadas em worktrees locais. Nenhum serviço foi reiniciado ou publicado durante a rodada.
+
 ### Requisitos restantes para fechar a homologação financeira HML
 
 1. No MyEduzz, confirmar a assinatura mensal de R$ 9,90 e verificar se a configuração existente aponta ao ingresso Vivaion com os eventos necessários; pedir um ping de teste para comprovar entrega real. Nenhum webhook novo deve ser criado.

@@ -1,11 +1,18 @@
-"""Verify every release payload member before an activation attempt."""
+"""Verify both offline demo and current product release manifests."""
 from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import sys
 from pathlib import Path
-from bootstrap_offline import OfflineBootstrapError, verify
+try:
+    from .bootstrap_offline import OfflineBootstrapError, verify
+except ImportError:  # Script execution from the release tools directory.
+    from bootstrap_offline import OfflineBootstrapError, verify
+
+_SHA256 = re.compile(r"^[0-9a-f]{64}$")
+
 
 def digest(path: Path) -> str:
     hasher = hashlib.sha256()
@@ -14,24 +21,60 @@ def digest(path: Path) -> str:
             hasher.update(chunk)
     return hasher.hexdigest()
 
+
+def _manifest_files(manifest: object, release: Path) -> set[str]:
+    if not isinstance(manifest, dict) or manifest.get("schema_version") not in {1, 2}:
+        raise ValueError("release_manifest_schema")
+    records = manifest.get("files")
+    if not isinstance(records, list) or not records:
+        raise ValueError("release_manifest_schema")
+
+    expected: set[str] = set()
+    for record in records:
+        if not isinstance(record, dict):
+            raise ValueError("release_manifest_record")
+        relative = record.get("path")
+        sha256 = record.get("sha256")
+        if (not isinstance(relative, str) or not relative or Path(relative).is_absolute()
+                or ".." in Path(relative).parts or "\\" in relative
+                or relative == "release-manifest.json" or relative in expected):
+            raise ValueError("release_manifest_path")
+        if not isinstance(sha256, str) or not _SHA256.fullmatch(sha256):
+            raise ValueError("release_manifest_digest")
+        member = release / relative
+        cursor = release
+        for part in Path(relative).parts:
+            cursor = cursor / part
+            if cursor.is_symlink():
+                raise ValueError("release_member_symlink")
+        if not member.is_file() or not member.resolve().is_relative_to(release.resolve()):
+            raise ValueError("release_member_invalid")
+        if manifest["schema_version"] == 2:
+            size = record.get("size")
+            if isinstance(size, bool) or not isinstance(size, int) or size < 0 or member.stat().st_size != size:
+                raise ValueError("release_member_size")
+        elif "size" in record and record["size"] != member.stat().st_size:
+            raise ValueError("release_member_size")
+        if digest(member) != sha256:
+            raise ValueError("release_member_digest")
+        expected.add(relative)
+    return expected
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("release", type=Path)
     release = parser.parse_args().release.resolve()
     try:
         manifest = json.loads((release / "release-manifest.json").read_text(encoding="utf-8"))
-        if manifest.get("schema_version") != 2 or not isinstance(manifest.get("files"), list):
-            raise ValueError("release_manifest_schema")
-        expected = set()
-        for record in manifest["files"]:
-            path = record["path"]
-            if not isinstance(path, str) or Path(path).is_absolute() or ".." in Path(path).parts:
-                raise ValueError("release_manifest_path")
-            member = release / path
-            if not member.is_file() or member.is_symlink() or member.stat().st_size != record["size"] or digest(member) != record["sha256"]:
-                raise ValueError(f"release_member_invalid:{path}")
-            expected.add(path)
-        actual = {path.relative_to(release).as_posix() for path in release.rglob("*") if path.is_file() and path.name != "release-manifest.json"}
+        expected = _manifest_files(manifest, release)
+        actual = set()
+        for path in release.rglob("*"):
+            relative = path.relative_to(release)
+            if (not path.is_file() or path.name == "release-manifest.json"
+                    or path.suffix == ".pyc" or "__pycache__" in relative.parts):
+                continue
+            actual.add(relative.as_posix())
         if actual != expected:
             raise ValueError("release_unexpected_member")
         verify(release / "vendor" / "wheels")
