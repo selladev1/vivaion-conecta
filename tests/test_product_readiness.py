@@ -30,8 +30,23 @@ def test_product_readiness_distinguishes_reachable_database_from_matching_schema
     engine.dispose()
 
 
-def test_production_gate_is_preserved():
+def test_production_requires_exact_official_origin_secure_cookies_and_mailer():
     import pytest
 
-    with pytest.raises(RuntimeError, match="not approved for production"):
-        create_product_app(environment="production", allowed_origins={"https://conecta.example.test"})
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    mailer = object()
+    with pytest.raises(RuntimeError, match="only https://conecta.vivaion.com.br"):
+        create_product_app(engine=engine, mailer=mailer,
+                           allowed_origins={"https://conecta.example.test"}, environment="production")
+    with pytest.raises(RuntimeError, match="Secure cookies"):
+        create_product_app(engine=engine, mailer=mailer,
+                           allowed_origins={"https://conecta.vivaion.com.br"},
+                           environment="production", secure_cookies=False)
+    with pytest.raises(RuntimeError, match="email delivery"):
+        create_product_app(engine=engine, allowed_origins={"https://conecta.vivaion.com.br"},
+                           environment="production")
+    app = create_product_app(engine=engine, mailer=mailer,
+                             allowed_origins={"https://conecta.vivaion.com.br"},
+                             environment="production")
+    assert app.state.secure_cookies is True
+    engine.dispose()

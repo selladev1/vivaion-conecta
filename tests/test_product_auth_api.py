@@ -278,7 +278,7 @@ def test_staging_api_fails_closed_without_https_and_mailer(setup_api):
             engine=engine, allowed_origins={"https://conecta-hml.example.test"},
             environment="staging", secure_cookies=True,
         )
-    with pytest.raises(RuntimeError, match="not approved for production"):
+    with pytest.raises(RuntimeError, match="Production origins must use HTTPS"):
         create_product_app(
             engine=engine, mailer=mailer, allowed_origins={ORIGIN}, environment="production",
         )

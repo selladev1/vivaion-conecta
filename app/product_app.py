@@ -929,16 +929,19 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
     """Create the product API; migrations are operator-run and tables are never auto-created."""
     import os
     env = environment or os.getenv("APP_ENV", "development")
-    if env not in {"development", "test", "staging"}:
-        raise RuntimeError("Product API is not approved for production deployment yet")
-    secure = secure_cookies if secure_cookies is not None else env == "staging"
-    if env == "staging" and not secure:
-        raise RuntimeError("Staging requires Secure cookies")
+    if env not in {"development", "test", "staging", "production"}:
+        raise RuntimeError("Unsupported Product API environment")
+    secure_environment = env in {"staging", "production"}
+    secure = secure_cookies if secure_cookies is not None else secure_environment
+    if secure_environment and not secure:
+        raise RuntimeError(f"{env.title()} requires Secure cookies")
     origins = _origins(allowed_origins)
-    if env == "staging" and any(urlparse(origin).scheme != "https" for origin in origins):
-        raise RuntimeError("Staging origins must use HTTPS")
-    if env == "staging" and mailer is None:
-        raise RuntimeError("Staging requires a configured email delivery adapter")
+    if secure_environment and any(urlparse(origin).scheme != "https" for origin in origins):
+        raise RuntimeError(f"{env.title()} origins must use HTTPS")
+    if env == "production" and origins != {"https://conecta.vivaion.com.br"}:
+        raise RuntimeError("Production APP_ORIGINS must contain only https://conecta.vivaion.com.br")
+    if secure_environment and mailer is None:
+        raise RuntimeError(f"{env.title()} requires a configured email delivery adapter")
     product_engine = engine or create_product_engine()
     session_factory = create_session_factory(product_engine)
     expected_revisions = expected_product_revisions()
