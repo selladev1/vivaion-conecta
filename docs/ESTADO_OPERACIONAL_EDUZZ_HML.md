@@ -9,12 +9,12 @@ Este documento prevalece sobre os trechos de planejamento histórico nos documen
 Leia esta seção como fotografia operacional atual; as seções seguintes registram evidências e releases históricas.
 
 - **API HML:** `/srv/vivaion-conecta/product-hml/current` aponta para release `67d331b`; o processo ativo está com working directory nessa release. Banco em `alembic_version=0040_course_topics`. API de saúde local `/api/v1/healthz=200`.
-- **Dashboard integrado:** `/admin-dashboard/` no vhost HML serve a microinterface do Conecta (`200`). O Dashboard principal contém o módulo e encaminha a API para o BFF HML. BFF `/healthz=200`; API administrativa sem sessão `401`. O bundle servido contém as 11 áreas administrativas.
+- **Dashboard integrado:** a release HML ativa é `platform-650b4e0-conecta-admin-hml`. O HTML de `/admin-dashboard/` agora aponta para `/admin-dashboard/assets/`; JS e CSS servidos retornam `200`. A correção evita os antigos caminhos `/assets/` que falhavam no subcaminho. O navegador chega ao login sem erros JavaScript ou recursos `4xx`. O bundle contém as 11 áreas administrativas. BFF `/healthz=200`; API administrativa sem sessão `401`.
 - **Relay Eduzz:** release `57f983d24c26`, ativo em `127.0.0.1:8094`. O HMAC entre o webhook `webhookEduzz` ativo e o relay HML coincide; as chaves do relay e do receptor têm comprimento válido. Relay e API rejeitam requisições sem assinatura (`401`). A leitura direta da lista de webhooks pela API Eduzz continua sem os escopos opcionais `webhook_read`/`webhook_write`; isso não impede o caminho via relay.
 - **Catálogo Eduzz (consulta somente leitura):** produto `3161694` ativo, do tipo assinatura, valor `BRL 9,90`; oferta `2406162`, valor `BRL 9,90`; checkout configurado corresponde à oferta. A API não informa periodicidade mensal, então `monthly_recurrence_verified=false`; a confirmação comercial no MyEduzz continua pendente.
 - **Cobrança:** `CONECTA_SUBSCRIPTION_PROVIDER=eduzz`; checkout não homologado nem liberado. Não há eventos, tentativas de checkout, pagamentos ou assinaturas Eduzz no banco HML. A existência de relay ativo não substitui uma entrega real nem uma compra conciliada.
 - **Mensagens e lembretes:** timers HML de outbox e avisos estão ativos. A fila durável consultada não tinha pendências ou falhas; não foi possível provar entrega real de um aviso de benefício porque nenhum aviso estava vencendo.
-- **Validação nesta retomada:** produto `323 passed, 2 skipped`; BFF `3/3`; typecheck do Dashboard passou; smoke Playwright `2/2`, incluindo tolerância a resposta parcial da Eduzz e renderização das 11 seções. A primeira tentativa do Playwright não encontrou o Chromium default; a execução passou ao apontar para o binário Chromium instalado no host.
+- **Validação nesta retomada:** produto `323 passed, 2 skipped`; BFF `3/3`; typecheck/build do Dashboard passaram; Playwright `2/2` cobre a aba Integrações e as 11 seções. Smoke em navegador contra o HML carregou HTML, JS e CSS, redirecionou para login e não registrou erro JavaScript nem resposta de recurso `4xx`.
 - **Documentação regulatória:** [auditoria do catálogo profissional](AUDITORIA_REGULATORIA_CATALOGO_2026-11-29.md) registrada no worktree. Ela não altera critérios ativos e deixa explícita a revisão humana e jurídica necessária.
 
 ### Próximos requisitos antes de declarar a homologação financeira completa
@@ -45,13 +45,13 @@ Em 29/11/2026, um evento sintético `myeduzz.invoice_paid`, sem PII e sem tentat
 
 ## Painel administrativo HML
 
-O painel em `/admin-dashboard/` contém as áreas Visão geral, Avaliar perfis, Avaliações de atendimento, Publicados, Benefícios, Assinaturas, Selos e pontos, Profissões e requisitos, Integrações, Acesso de revisores e Auditoria. A API administrativa retorna 401 sem sessão.
+O painel em `/admin-dashboard/` contém as áreas Visão geral, Avaliar perfis, Avaliações de atendimento, Visibilidade, Benefícios, Assinaturas, Selos e pontos, Profissões e requisitos, Integrações, Acesso de revisores e Auditoria. A API administrativa retorna 401 sem sessão.
 
 A aba **Integrações** valida produto e oferta. Quando a API não informa a periodicidade, um operador com sessão ativa e permissão comercial (`conecta:subscriptions:attest`) pode registrar uma confirmação explícita auditada no MyEduzz. Essa confirmação está vinculada à versão atual do produto/oferta, não exige MFA adicional e não libera checkout, cobrança ou acesso. Nenhuma confirmação foi registrada até a última consulta.
 
 ## Controles e lacunas
 
-1. O Client Secret foi exposto na conversa. Deve ser rotacionado no painel Eduzz e atualizado pelo provisionador root-only antes de uso em produção. Não colar o novo valor no chat.
+1. O Client ID informado coincide com o aplicativo já configurado no HML; o arquivo atual continua root-only (`0600`). Como a Secret foi exposta na conversa, deve ser rotacionada no Console Eduzz e substituída pelo provisionador root-only antes de uso em produção. Não colar o novo valor no chat.
 2. Uma pessoa autorizada deve verificar no MyEduzz que a oferta atual é mensal e registrar essa conferência na aba Integrações.
 3. O teste ponta a ponta de compra exige autorização explícita do titular para uma compra de R$ 9,90, que pode gerar cobrança. Até lá, o checkout permanece fechado.
 4. Depois da compra autorizada, verificar evento real, contrato e fatura pela API, conciliar com o ledger HML e confirmar acesso comercial.
