@@ -24,7 +24,7 @@
 
 - Product API: `332 passed, 2 skipped`; `compileall` e `git diff --check` passaram.
 - Frontend: `svelte-check` sem erros/avisos, `npm test` 4/4, build concluído e Playwright 9/9. Playwright usa o Google Chrome já instalado no host; os testes bloqueiam chamadas externas e simulam as APIs.
-- Browser coverage inclui erro de validação da etapa, navegação, preservação do perfil já aprovado, prévia móvel, upload, refresh da lista, remoção e resposta 415.
+- Browser coverage inclui erro de validação da etapa, navegação, preservação do perfil já aprovado, prévia móvel em 390 px sem overflow horizontal, upload, refresh da lista, remoção e resposta 415.
 
 ## Pendências que não podem ser fechadas por código isolado
 

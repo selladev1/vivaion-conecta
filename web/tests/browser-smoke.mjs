@@ -202,6 +202,7 @@ test('approved professional profile is prefilled and edits preserve the public s
   assert.ok(saved);assert.equal(saved.display_name,'Dra. Marina Teste');
   assert.equal(await page.getByText('mantido da versão aprovada',{exact:false}).count(),1);
   await page.setViewportSize({width:390,height:844});
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),true,'profile editor should not overflow horizontally on mobile at 390px');
   const previewToggle=page.getByRole('button',{name:'Ver prévia do perfil'});
   await previewToggle.click();
   assert.equal(await page.getByRole('button',{name:'Fechar prévia',exact:true}).getAttribute('aria-expanded'),'true');
