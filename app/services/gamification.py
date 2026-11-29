@@ -322,6 +322,9 @@ def evaluate_badges_for_event(
         if config.config_key in seen_badge_keys:
             continue
         seen_badge_keys.add(config.config_key)
+        points_awarded = config.payload.get("points_awarded")
+        if not isinstance(points_awarded, int) or isinstance(points_awarded, bool) or points_awarded < 1:
+            continue
         criteria = config.payload.get("criteria", {})
         kind = criteria.get("type")
         threshold = criteria.get("threshold")

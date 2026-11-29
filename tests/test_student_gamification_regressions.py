@@ -309,7 +309,7 @@ def test_unconfirmed_service_recipient_cannot_earn_review_points(setup_api, monk
         assert db.scalar(select(GamificationPointEntry)) is None
 
 
-def test_verified_referral_badges_do_not_require_a_points_rule(game_session):
+def test_zero_point_legacy_badge_is_not_awarded(game_session):
     from app.db.models import ReferralAttribution
     db, account_id = game_session
     now = datetime.now(timezone.utc)
@@ -330,7 +330,8 @@ def test_verified_referral_badges_do_not_require_a_points_rule(game_session):
     assert db.query(GamificationPointEntry).count() == 0
     grants = evaluate_badges_for_event(db, account_id=account_id, event_key="referral.verified",
                                       source_reference="synthetic-referral-event")
-    assert len(grants) == 1
+    assert grants == []
+    assert db.query(GamificationBadgeEvent).count() == 0
     assert db.query(GamificationPointEntry).count() == 0
 
 
