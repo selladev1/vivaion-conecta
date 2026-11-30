@@ -7,11 +7,14 @@ from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import func, select
 
-from app.db.models import CommercialSubscription, CommercialSubscriptionOperation, PaidCycleCredit
+from app.db.models import CommercialEntitlement, CommercialSubscription, CommercialSubscriptionOperation, PaidCycleCredit
 from app.db.session import create_product_engine, create_session_factory
 from app.services.appmax_api import AppmaxConfigurationError, AppmaxAmbiguousSubscriptionState, set_subscription_benefit_pause
 from app.services import eduzz_api
-from app.services.eduzz_api import EduzzApiError, EduzzReactivationPending, EduzzReactivationUncertain
+from app.services.eduzz_api import (
+    EduzzApiError, EduzzCancellationPending, EduzzCancellationUncertain,
+    EduzzReactivationPending, EduzzReactivationUncertain,
+)
 from app.services.student_benefits import refresh_student_benefit_entitlement
 from app.services.subscription_sync import appmax_sync_enabled, balance_release_homologated, _utc
 from app.services.paid_balance import (
@@ -60,12 +63,46 @@ def process_one(session_factory, operation_id) -> str:
             db.commit()
             return "review"
         provider = subscription.provider
-        if provider == "eduzz" and (operation.action != "activate" or not eduzz_api.reactivation_enabled()):
-            operation.status = "review"
-            operation.last_error_code = "eduzz_reactivation_not_enabled_or_not_authorized"
-            operation.updated_at = now
-            db.commit()
-            return "review"
+        if provider == "eduzz":
+            if operation.action == "activate" and not eduzz_api.reactivation_enabled():
+                operation.status = "review"
+                operation.last_error_code = "eduzz_reactivation_not_enabled_or_not_authorized"
+                operation.updated_at = now
+                db.commit()
+                return "review"
+            if operation.action == "cancel" and not eduzz_api.cancellation_enabled():
+                operation.status = "review"
+                operation.last_error_code = "eduzz_cancellation_not_enabled_or_not_authorized"
+                operation.updated_at = now
+                db.commit()
+                return "review"
+            if operation.action == "cancel":
+                if (subscription.professional_id is None or operation.desired_until is None
+                        or _utc(operation.desired_until) <= now):
+                    operation.status = "review"
+                    operation.last_error_code = "eduzz_cancellation_benefit_not_current"
+                    operation.updated_at = now
+                    db.commit()
+                    return "review"
+                entitlement = db.scalar(select(CommercialEntitlement.id).where(
+                    CommercialEntitlement.professional_id == subscription.professional_id,
+                    CommercialEntitlement.source == "student_link",
+                    CommercialEntitlement.status == "exemption_active",
+                    CommercialEntitlement.starts_at <= operation.desired_until,
+                    CommercialEntitlement.expires_at == operation.desired_until,
+                ).with_for_update())
+                if entitlement is None:
+                    operation.status = "review"
+                    operation.last_error_code = "eduzz_cancellation_benefit_not_current"
+                    operation.updated_at = now
+                    db.commit()
+                    return "review"
+            if operation.action not in {"activate", "cancel"}:
+                operation.status = "review"
+                operation.last_error_code = "eduzz_operation_requires_human"
+                operation.updated_at = now
+                db.commit()
+                return "review"
         if subscription.status not in {"active", "paused"}:
             operation.status = "superseded"
             operation.last_error_code = "subscription_not_eligible"
@@ -102,7 +139,7 @@ def process_one(session_factory, operation_id) -> str:
                 operation.updated_at = now
                 db.commit()
                 return "review"
-        if operation.action == "pause" and subscription.status == "active":
+        if operation.action in {"pause", "cancel"} and subscription.status == "active":
             try:
                 validate_paid_cycle_source(db, subscription, now=now)
             except PaidBalanceReviewRequired:
@@ -135,10 +172,16 @@ def process_one(session_factory, operation_id) -> str:
     verified_eduzz = None
     try:
         if provider == "eduzz":
-            verified_eduzz = asyncio.run(eduzz_api.reactivate_subscription(
-                provider_id, expected_monthly_price_cents=monthly_price_cents,
-            ))
-            confirmed = "active" if verified_eduzz.status == "upToDate" else "review"
+            if action == "cancel":
+                verified_eduzz = asyncio.run(eduzz_api.cancel_subscription(
+                    provider_id, expected_monthly_price_cents=monthly_price_cents,
+                ))
+                confirmed = "canceled" if verified_eduzz.status == "canceled" else "review"
+            else:
+                verified_eduzz = asyncio.run(eduzz_api.reactivate_subscription(
+                    provider_id, expected_monthly_price_cents=monthly_price_cents,
+                ))
+                confirmed = "active" if verified_eduzz.status == "upToDate" else "review"
         else:
             # Do not use provider paused_until as a credit release schedule: its
             # timezone/automatic billing semantics are not established by the API.
@@ -155,7 +198,7 @@ def process_one(session_factory, operation_id) -> str:
             if operation is None or subscription is None:
                 return "lost_after_provider_confirmation"
             now = datetime.now(timezone.utc)
-            expected = "paused" if action == "pause" else "active"
+            expected = "canceled" if action == "cancel" else "paused" if action == "pause" else "active"
             if confirmed != expected:
                 operation.status = "review"
                 operation.last_error_code = "provider_status_mismatch"
@@ -163,7 +206,7 @@ def process_one(session_factory, operation_id) -> str:
                 return "review"
             subscription.provider_status = verified_eduzz.status if verified_eduzz else confirmed
             subscription.last_verified_at = now
-            if verified_eduzz:
+            if verified_eduzz and action == "activate":
                 due_raw = verified_eduzz.next_due_at or verified_eduzz.current_due_at
                 try:
                     due = datetime.fromisoformat((due_raw or "").replace("Z", "+00:00"))
@@ -189,7 +232,7 @@ def process_one(session_factory, operation_id) -> str:
                 return "review"
             account_id = subscription.account_id
             stale_operation = operation.status != "processing"
-            if action == "pause":
+            if action in {"pause", "cancel"}:
                 if subscription.status == "active":
                     # Snapshot only AFTER remote pause was confirmed. A repeated
                     # provider callback cannot re-freeze the same payment.
@@ -206,6 +249,8 @@ def process_one(session_factory, operation_id) -> str:
                 subscription.paused_until = desired_until
                 subscription.benefit_pause_active = True
                 subscription.benefit_pause_until = desired_until
+                if action == "cancel":
+                    subscription.canceled_at = now
             else:
                 subscription.status = "active"
                 subscription.paused_at = None
@@ -239,6 +284,17 @@ def process_one(session_factory, operation_id) -> str:
                 operation.updated_at = datetime.now(timezone.utc)
                 db.commit()
         return "review"
+    except EduzzCancellationPending:
+        with session_factory() as db:
+            operation = db.scalar(select(CommercialSubscriptionOperation).where(
+                CommercialSubscriptionOperation.id == operation_id,
+            ).with_for_update())
+            if operation is not None and operation.status == "processing":
+                operation.status = "review"
+                operation.last_error_code = "eduzz_cancellation_pending_confirmation"
+                operation.updated_at = datetime.now(timezone.utc)
+                db.commit()
+        return "review"
     except (EduzzReactivationUncertain, EduzzApiError):
         # A retry could repeat a successful provider request and cause another
         # billing transition. Require provider review for all uncertain failures.
@@ -248,7 +304,10 @@ def process_one(session_factory, operation_id) -> str:
             ).with_for_update())
             if operation is not None and operation.status == "processing":
                 operation.status = "review"
-                operation.last_error_code = "eduzz_reactivation_requires_provider_review"
+                operation.last_error_code = (
+                    "eduzz_cancellation_requires_provider_review" if action == "cancel"
+                    else "eduzz_reactivation_requires_provider_review"
+                )
                 operation.updated_at = datetime.now(timezone.utc)
                 db.commit()
         return "review"
@@ -308,7 +367,9 @@ def main() -> None:
     try:
         session_factory = create_session_factory(engine)
         appmax_enabled = appmax_sync_enabled()
-        eduzz_enabled = eduzz_api.reactivation_enabled()
+        eduzz_reactivation_enabled = eduzz_api.reactivation_enabled()
+        eduzz_cancellation_enabled = eduzz_api.cancellation_enabled()
+        eduzz_enabled = eduzz_reactivation_enabled or eduzz_cancellation_enabled
         if not appmax_enabled and not eduzz_enabled:
             with session_factory() as db:
                 pending = int(db.scalar(select(func.count()).select_from(CommercialSubscriptionOperation).where(
@@ -345,7 +406,8 @@ def main() -> None:
             result = process_one(session_factory, operation_id)
             outcomes[result] = outcomes.get(result, 0) + 1
         print(json.dumps({"enabled": True, "appmax_enabled": appmax_enabled,
-                          "eduzz_reactivation_enabled": eduzz_enabled,
+                          "eduzz_reactivation_enabled": eduzz_reactivation_enabled,
+                          "eduzz_cancellation_enabled": eduzz_cancellation_enabled,
                           "accounts_with_benefit": reconciled,
                           "processed": len(ids), "outcomes": outcomes}, sort_keys=True))
     finally:

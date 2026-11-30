@@ -8,7 +8,7 @@ import uuid
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.db.models import CommercialSubscription, CommercialSubscriptionOperation, CommercialSubscriptionPolicy, PaidCycleCredit
+from app.db.models import CommercialEntitlement, CommercialSubscription, CommercialSubscriptionOperation, CommercialSubscriptionPolicy, PaidCycleCredit
 from app.services.paid_balance import PaidBalanceReviewRequired, reconcile_paid_credits
 
 _ACTIVE_OPERATION_STATES = ("queued", "retry", "processing")
@@ -33,6 +33,8 @@ def _queue_eduzz_manual_operations(session: Session, account_id: uuid.UUID,
                                       active_benefit_until: datetime | None,
                                       should_pause: bool, now: datetime) -> tuple[int, bool]:
     """Queue Eduzz work without changing paid credits before pause is verified."""
+    from app.services import eduzz_api
+
     subscriptions = session.scalars(select(CommercialSubscription).where(
         CommercialSubscription.account_id == account_id,
         CommercialSubscription.provider == "eduzz",
@@ -50,10 +52,16 @@ def _queue_eduzz_manual_operations(session: Session, account_id: uuid.UUID,
         desired_until = active_benefit_until
 
         if subscription.status == "active" and should_pause:
-            # Do not shift or consume the paid-cycle ledger until a later
-            # provider reconciliation confirms that the manual pause happened.
-            action = "pause"
-            error_code = "eduzz_manual_pause_required"
+            if eduzz_api.cancellation_enabled():
+                # Cancellation is permanent at Eduzz. The shared app's write
+                # scope and this dedicated feature gate must be validated in HML;
+                # the worker verifies the contract before and after mutation.
+                action = "cancel"
+            else:
+                # Keep the existing attended flow until the shared app's write
+                # scope and explicit cancellation gate are verified.
+                action = "pause"
+                error_code = "eduzz_manual_pause_required"
         elif subscription.status == "paused" and subscription.benefit_pause_active:
             # Only a provider-confirmed benefit pause may reconcile paid time.
             try:
@@ -72,9 +80,28 @@ def _queue_eduzz_manual_operations(session: Session, account_id: uuid.UUID,
                     (value for value in (active_benefit_until, credit_until) if value and value > now),
                     default=None,
                 )
-                if desired_until is None:
+                if subscription.provider_status == "canceled":
+                    future_benefit = session.scalar(select(CommercialEntitlement.id).where(
+                        CommercialEntitlement.professional_id == subscription.professional_id,
+                        CommercialEntitlement.source == "student_link",
+                        CommercialEntitlement.status == "exemption_active",
+                        CommercialEntitlement.starts_at > now,
+                        CommercialEntitlement.expires_at > now,
+                    ).limit(1)) if subscription.professional_id else None
+                    if desired_until is None and future_benefit is None:
+                        # Cancellation is terminal. Ask the professional to
+                        # choose a new offer after current and scheduled benefits
+                        # plus paid credits end; never call Eduzz reactivation.
+                        # Mark the local contract terminal so checkout can create
+                        # a distinct future subscription ID.
+                        action = "activate"
+                        error_code = "eduzz_new_contract_required"
+                        subscription.status = "canceled"
+                        subscription.benefit_pause_active = False
+                        subscription.benefit_pause_until = None
+                        subscription.paused_until = None
+                elif desired_until is None:
                     action = "activate"
-                    from app.services import eduzz_api
                     error_code = "" if eduzz_api.reactivation_enabled() else "eduzz_activation_api_requires_homologation"
 
         suffix = desired_until.isoformat() if desired_until else "now"
@@ -86,6 +113,7 @@ def _queue_eduzz_manual_operations(session: Session, account_id: uuid.UUID,
             and row.last_error_code in {
                 "eduzz_reactivation_pending_confirmation",
                 "eduzz_reactivation_requires_provider_review",
+                "eduzz_new_contract_required",
             }
         ), None)
         if blocked_review is not None:
@@ -116,6 +144,8 @@ def _queue_eduzz_manual_operations(session: Session, account_id: uuid.UUID,
             CommercialSubscriptionOperation.operation_key == operation_key,
         ).limit(1))
         target_status = "queued" if action == "activate" and not error_code else "review"
+        if action == "cancel" and eduzz_api.cancellation_enabled():
+            target_status = "queued"
         if existing is not None:
             if existing.status == "completed":
                 continue
@@ -150,14 +180,19 @@ def queue_benefit_subscription_sync(session: Session, account_id: uuid.UUID,
     now = _utc(now or datetime.now(timezone.utc))
     expires_at = _utc(expires_at)
     starts_at = _utc(starts_at)
+    benefit_window_until = expires_at if expires_at and expires_at > now else None
     active_benefit_until = (
-        expires_at if expires_at and expires_at > now and (starts_at is None or starts_at <= now)
-        else None
+        benefit_window_until if benefit_window_until and (starts_at is None or starts_at <= now) else None
     )
     policy = session.scalar(select(CommercialSubscriptionPolicy).where(
         CommercialSubscriptionPolicy.active.is_(True)
     ).order_by(CommercialSubscriptionPolicy.version.desc()).limit(1))
     should_pause = bool(policy and policy.pause_during_student_benefit and active_benefit_until)
+    # Eduzz cancellation is terminal and is requested as soon as a verified
+    # future benefit exists, so a renewal cannot slip in before its start date.
+    # The worker rechecks the exact Student entitlement immediately before the
+    # API mutation; revocation or date changes therefore block stale requests.
+    eduzz_benefit_until = benefit_window_until if policy and policy.pause_during_student_benefit else None
     # Terminal subscriptions must also cancel any queued automation. Ignoring them
     # here would allow a stale request to reactivate or pause a canceled account.
     subscriptions = session.scalars(select(CommercialSubscription).where(
@@ -242,7 +277,7 @@ def queue_benefit_subscription_sync(session: Session, account_id: uuid.UUID,
         ))
         queued += 1
     eduzz_queued, eduzz_changed = _queue_eduzz_manual_operations(
-        session, account_id, active_benefit_until, should_pause, now,
+        session, account_id, eduzz_benefit_until, bool(eduzz_benefit_until), now,
     )
     queued += eduzz_queued
     changed = changed or eduzz_changed

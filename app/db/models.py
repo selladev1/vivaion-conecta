@@ -584,7 +584,7 @@ class CommercialSubscriptionOperation(Base):
 
     subscription: Mapped[CommercialSubscription] = relationship()
     __table_args__ = (
-        CheckConstraint("action IN ('pause','activate')", name="ck_subscription_operation_action"),
+        CheckConstraint("action IN ('pause','activate','cancel')", name="ck_subscription_operation_action"),
         CheckConstraint("status IN ('queued','processing','retry','completed','review','superseded')", name="ck_subscription_operation_status"),
         CheckConstraint("attempts >= 0", name="ck_subscription_operation_attempts"),
         Index("ix_subscription_operation_due", "status", "next_attempt_at", "created_at"),

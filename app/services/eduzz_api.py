@@ -1,8 +1,9 @@
-"""Conecta HML Eduzz client with read verification and gated reactivation.
+"""Conecta Eduzz client with read verification and gated contract writes.
 
-Read operations require myeduzz_subscriptions_read. Reactivation additionally
-requires a separate write-scoped OAuth application and an explicit
-disabled-by-default feature flag.
+Read operations require myeduzz_subscriptions_read. Contract mutations require
+myeduzz_subscriptions_write on the same OAuth application and an explicit
+disabled-by-default feature flag. A single token cache is shared by reads and
+writes so refreshes cannot invalidate one another inside this process.
 This module never logs or returns buyer PII.
 """
 from __future__ import annotations
@@ -24,12 +25,11 @@ TOKEN_URL = "https://accounts-api.eduzz.com/oauth/token"
 CONECTA_PRODUCT_ID = "3161694"
 REACTIVATION_VERIFICATION_ATTEMPTS = 12
 REACTIVATION_VERIFICATION_INTERVAL_SECONDS = 1.5
+CONTRACT_WRITE_VERIFICATION_ATTEMPTS = 12
+CONTRACT_WRITE_VERIFICATION_INTERVAL_SECONDS = 1.5
 _oauth_token_cache: str | None = None
 _oauth_token_expires_at: float | None = None
 _oauth_token_lock = asyncio.Lock()
-_write_oauth_token_cache: str | None = None
-_write_oauth_token_expires_at: float | None = None
-_write_oauth_token_lock = asyncio.Lock()
 _SUBSCRIPTION_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,96}$")
 _ALLOWED_SUBSCRIPTION_STATUSES = frozenset({
     "upToDate", "awaitingPayment", "late", "canceled", "defaulter",
@@ -47,6 +47,14 @@ class EduzzReactivationUncertain(EduzzApiError):
 
 class EduzzReactivationPending(EduzzApiError):
     """Eduzz accepted reactivation, but a read has not confirmed the new state."""
+
+
+class EduzzCancellationUncertain(EduzzApiError):
+    """A cancellation may have reached Eduzz; never retry it blindly."""
+
+
+class EduzzCancellationPending(EduzzApiError):
+    """Eduzz accepted cancellation, but a read has not confirmed the new state."""
 
 
 @dataclass(frozen=True)
@@ -86,19 +94,18 @@ def _oauth_client_credentials() -> tuple[str, str] | None:
     return (client_id, client_secret) if client_id and client_secret else None
 
 
-def _write_oauth_client_credentials() -> tuple[str, str] | None:
-    client_id = os.getenv("CONECTA_EDUZZ_WRITE_OAUTH_CLIENT_ID", "").strip()
-    client_secret = os.getenv("CONECTA_EDUZZ_WRITE_OAUTH_CLIENT_SECRET", "").strip()
-    return (client_id, client_secret) if client_id and client_secret else None
-
-
 def is_configured() -> bool:
     return _oauth_client_credentials() is not None
 
 
 def reactivation_enabled() -> bool:
     enabled = os.getenv("CONECTA_EDUZZ_REACTIVATION_ENABLED", "").strip().lower() in {"1", "true", "yes"}
-    return enabled and _write_oauth_client_credentials() is not None
+    return enabled and _oauth_client_credentials() is not None
+
+
+def cancellation_enabled() -> bool:
+    enabled = os.getenv("CONECTA_EDUZZ_CANCELLATION_ENABLED", "").strip().lower() in {"1", "true", "yes"}
+    return enabled and _oauth_client_credentials() is not None
 
 
 def _identifier(value: str, label: str) -> str:
@@ -109,11 +116,7 @@ def _identifier(value: str, label: str) -> str:
 
 
 async def _token(*, force_refresh: bool = False, rejected_token: str | None = None) -> str:
-    """Get a read token; cache the dedicated app token in this single API process.
-
-    Eduzz allows one active token per application. Do not share the HML app with
-    production or another process, and never request a token for every API call.
-    """
+    """Get and cache the shared read/write app token in this API process."""
     global _oauth_token_cache, _oauth_token_expires_at
     credentials = _oauth_client_credentials()
     if credentials is None:
@@ -176,69 +179,8 @@ async def _token(*, force_refresh: bool = False, rejected_token: str | None = No
 
 
 async def _write_token(*, force_refresh: bool = False, rejected_token: str | None = None) -> str:
-    """Get a write-scoped app token independently from the read-only app.
-
-    Eduzz keeps one active token per app, so the credential pair must belong
-    to a dedicated HML app. The token stays in memory and is renewed after
-    expiry or one HTTP 401.
-    """
-    global _write_oauth_token_cache, _write_oauth_token_expires_at
-    credentials = _write_oauth_client_credentials()
-    if credentials is None:
-        raise EduzzApiError("Credencial OAuth de escrita Eduzz não configurada")
-
-    now = time.monotonic()
-    if rejected_token and _write_oauth_token_cache != rejected_token and _write_oauth_token_cache:
-        return _write_oauth_token_cache
-    if not force_refresh and _write_oauth_token_cache and (
-        _write_oauth_token_expires_at is None or now < _write_oauth_token_expires_at
-    ):
-        return _write_oauth_token_cache
-
-    async with _write_oauth_token_lock:
-        now = time.monotonic()
-        if rejected_token and _write_oauth_token_cache != rejected_token and _write_oauth_token_cache:
-            return _write_oauth_token_cache
-        if not force_refresh and _write_oauth_token_cache and (
-            _write_oauth_token_expires_at is None or now < _write_oauth_token_expires_at
-        ):
-            return _write_oauth_token_cache
-        client_id, client_secret = credentials
-        try:
-            async with httpx.AsyncClient(
-                timeout=httpx.Timeout(5.0, connect=1.0),
-                trust_env=False,
-                follow_redirects=False,
-            ) as client:
-                response = await client.post(
-                    TOKEN_URL,
-                    headers={"Accept": "application/json"},
-                    json={"grant_type": "client_credentials", "client_id": client_id, "client_secret": client_secret},
-                )
-            if response.status_code in {401, 403}:
-                raise EduzzApiError("Aplicativo Eduzz sem autorização para emitir token de escrita")
-            if response.status_code < 200 or response.status_code >= 300:
-                raise EduzzApiError(f"Autenticação de escrita Eduzz falhou (HTTP {response.status_code})")
-            payload = response.json()
-        except EduzzApiError:
-            raise
-        except httpx.TimeoutException:
-            raise EduzzApiError("Tempo esgotado ao autenticar a escrita na Eduzz") from None
-        except (httpx.HTTPError, ValueError):
-            raise EduzzApiError("Não foi possível autenticar a escrita na Eduzz") from None
-
-        token = payload.get("access_token") if isinstance(payload, dict) else None
-        token_type = payload.get("token_type") if isinstance(payload, dict) else None
-        if (not isinstance(token, str) or not token.strip() or len(token) > 8192
-                or (token_type is not None and str(token_type).lower() != "bearer")):
-            raise EduzzApiError("A Eduzz retornou uma credencial de escrita inválida")
-        try:
-            ttl = max(0, int(payload.get("expires_in", 0)))
-        except (TypeError, ValueError, OverflowError):
-            ttl = 0
-        _write_oauth_token_cache = token.strip()
-        _write_oauth_token_expires_at = time.monotonic() + max(1, ttl - min(60, max(5, ttl * 0.1))) if ttl else None
-        return _write_oauth_token_cache
+    """Use the same refreshed token for reads and contract writes."""
+    return await _token(force_refresh=force_refresh, rejected_token=rejected_token)
 
 
 async def _get_json(path: str) -> Any:
@@ -517,6 +459,75 @@ async def verify_subscription(subscription_id: str) -> VerifiedSubscription:
         price_currency=currency,
         price_value=_money(price.get("value")),
     )
+
+
+async def cancel_subscription(subscription_id: str, *, expected_monthly_price_cents: int) -> VerifiedSubscription:
+    """Permanently cancel one verified Conecta subscription and verify it.
+
+    Eduzz exposes cancellation as a bulk endpoint; sending a one-item list keeps
+    the operation bounded to the contract already stored by Conecta. A 202 is
+    only an acknowledgement. The local worker must wait for GET to confirm the
+    terminal canceled state before changing its ledger. Ambiguous writes are
+    quarantined and never retried automatically.
+    """
+    import asyncio
+
+    sub_id = _identifier(subscription_id, "da assinatura")
+    if not cancellation_enabled():
+        raise EduzzApiError("Cancelamento Eduzz desabilitado ou sem credencial OAuth de escrita")
+    if (isinstance(expected_monthly_price_cents, bool)
+            or not isinstance(expected_monthly_price_cents, int)
+            or not 100 <= expected_monthly_price_cents <= 1_000_000):
+        raise EduzzApiError("Valor mensal esperado inválido")
+
+    before = await verify_subscription(sub_id)
+    if (not before.product_verified or before.status not in {"upToDate", "awaitingPayment"}
+            or before.frequency_type != "monthly" or before.frequency_value != 1
+            or before.price_currency != "BRL" or before.price_value is None
+            or int(before.price_value * 100) != expected_monthly_price_cents):
+        raise EduzzApiError("Contrato não está ativo ou diverge do produto, preço ou recorrência aprovados")
+    if before.pending_charges != 0 or not await verify_no_pending_invoices(sub_id):
+        raise EduzzApiError("Contrato possui cobrança pendente ou estado financeiro não verificável")
+
+    url = f"{API_BASE}/subscriptions/bulk-cancel"
+    body = {"subscriptions": [sub_id], "cancelReason": "Benefício Vivaion Conecta"}
+    try:
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(6.0, connect=1.0), trust_env=False, follow_redirects=False,
+        ) as client:
+            token = await _write_token()
+            response = await client.post(
+                url, headers={"Accept": "application/json", "Authorization": f"Bearer {token}"}, json=body,
+            )
+            if response.status_code == 401:
+                token = await _write_token(force_refresh=True, rejected_token=token)
+                response = await client.post(
+                    url, headers={"Accept": "application/json", "Authorization": f"Bearer {token}"}, json=body,
+                )
+        if response.status_code in {401, 403}:
+            raise EduzzApiError("Token Eduzz sem autenticação ou escopo de cancelamento necessário")
+        if response.status_code == 422:
+            # A contract may have changed between the preflight GET and POST.
+            current = await verify_subscription(sub_id)
+            if current.status == "canceled" and current.interruption_type == "cancel" and current.product_verified:
+                return current
+            raise EduzzApiError("Eduzz recusou o cancelamento; contrato permaneceu sem confirmação")
+        if response.status_code < 200 or response.status_code >= 300:
+            raise EduzzApiError(f"Solicitação de cancelamento Eduzz recusada (HTTP {response.status_code})")
+    except EduzzApiError:
+        raise
+    except (httpx.TimeoutException, httpx.HTTPError):
+        raise EduzzCancellationUncertain("Resultado do cancelamento é incerto; não repetir automaticamente") from None
+
+    for attempt in range(CONTRACT_WRITE_VERIFICATION_ATTEMPTS):
+        if attempt:
+            await asyncio.sleep(CONTRACT_WRITE_VERIFICATION_INTERVAL_SECONDS)
+        verified = await verify_subscription(sub_id)
+        if verified.status == "canceled" and verified.interruption_type == "cancel" and verified.product_verified:
+            return verified
+        if verified.status not in {"upToDate", "awaitingPayment", "late", "defaulter"}:
+            raise EduzzCancellationUncertain("Estado do contrato mudou sem confirmação segura do cancelamento")
+    raise EduzzCancellationPending("Eduzz aceitou a solicitação, mas ainda não confirmou o cancelamento")
 
 
 async def reactivate_subscription(subscription_id: str, *, expected_monthly_price_cents: int) -> VerifiedSubscription:

@@ -7,7 +7,11 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app.db.models import Account, Base, CommercialSubscription, CommercialSubscriptionOperation, CommercialSubscriptionPolicy
+from app.db.models import (
+    Account, Base, CommercialEntitlement, CommercialSubscription,
+    CommercialSubscriptionOperation, CommercialSubscriptionPolicy, ProfessionalProfile,
+    StudentAffiliation, StudentProductBenefit,
+)
 from app.services.appmax_api import AppmaxConfigurationError
 from tools import process_subscription_sync as worker
 
@@ -171,3 +175,92 @@ def test_remote_activation_state_ambiguous_requires_review_without_second_patch(
         assert operation.last_error_code == "provider_activation_ambiguous"
         assert operation.status == "review"
         assert subscription.status == "paused" and subscription.benefit_pause_active
+
+
+def test_eduzz_cancellation_requires_gate_and_records_only_verified_terminal_state(worker_state, monkeypatch):
+    from types import SimpleNamespace
+
+    factory, subscription_id, operation_id = worker_state
+    professional_id = uuid.uuid4()
+    with factory() as db:
+        account_id = db.get(CommercialSubscription, subscription_id).account_id
+        db.add(ProfessionalProfile(
+            id=professional_id, account_id=account_id, profession_code="fono",
+            professional_status="pending", suspended=False,
+        ))
+        db.flush()
+        subscription = db.get(CommercialSubscription, subscription_id)
+        subscription.provider = "eduzz"
+        subscription.provider_subscription_id = "synthetic-eduzz-cancel"
+        subscription.professional_id = professional_id
+        operation = db.get(CommercialSubscriptionOperation, operation_id)
+        operation.action = "cancel"
+        operation.desired_until = NOW.replace(month=12, day=7) + timedelta(days=90)
+        student_start = NOW.replace(month=12, day=7)
+        db.add(StudentAffiliation(
+            account_id=account_id, issuer="https://student.example.test",
+            subject="synthetic-student-subject", status="active",
+            last_event_id="synthetic-student-link", source_changed_at=NOW,
+        ))
+        db.add(StudentProductBenefit(
+            account_id=account_id, provider="vivaion_student",
+            source_reference="synthetic-student-product", product_type="curso_livre",
+            status="active", purchased_at=NOW, access_released_at=NOW,
+            benefit_fraction=1, source_changed_at=NOW,
+            last_event_id="synthetic-student-product-event", benefit_months=3, rule_version=1,
+        ))
+        db.add(CommercialEntitlement(
+            professional_id=professional_id, status="exemption_active", source="student_link",
+            starts_at=student_start, expires_at=operation.desired_until, rule_version=1,
+        ))
+        db.commit()
+    monkeypatch.setattr(worker.eduzz_api, "cancellation_enabled", lambda: True)
+
+    async def verified_cancel(*_args, **_kwargs):
+        return SimpleNamespace(status="canceled", interruption_type="cancel")
+
+    monkeypatch.setattr(worker.eduzz_api, "cancel_subscription", verified_cancel)
+    assert worker.process_one(factory, operation_id) == "completed"
+    with factory() as db:
+        subscription = db.get(CommercialSubscription, subscription_id)
+        operation = db.get(CommercialSubscriptionOperation, operation_id)
+        assert operation.status == "completed"
+        assert subscription.provider_status == "canceled"
+        assert subscription.status == "paused" and subscription.benefit_pause_active
+
+
+def test_eduzz_cancellation_unconfirmed_is_reviewed_and_never_retried(worker_state, monkeypatch):
+    from app.services.eduzz_api import EduzzCancellationUncertain
+
+    factory, subscription_id, operation_id = worker_state
+    with factory() as db:
+        professional_id = uuid.uuid4()
+        account_id = db.get(CommercialSubscription, subscription_id).account_id
+        db.add(ProfessionalProfile(
+            id=professional_id, account_id=account_id, profession_code="fono",
+            professional_status="pending", suspended=False,
+        ))
+        db.flush()
+        subscription = db.get(CommercialSubscription, subscription_id)
+        subscription.provider = "eduzz"
+        subscription.provider_subscription_id = "synthetic-eduzz-uncertain"
+        subscription.professional_id = professional_id
+        operation = db.get(CommercialSubscriptionOperation, operation_id)
+        operation.action = "cancel"
+        operation.desired_until = NOW + timedelta(days=30)
+        db.add(CommercialEntitlement(
+            professional_id=professional_id, status="exemption_active", source="student_link",
+            starts_at=NOW, expires_at=operation.desired_until, rule_version=1,
+        ))
+        db.commit()
+    monkeypatch.setattr(worker.eduzz_api, "cancellation_enabled", lambda: True)
+
+    async def uncertain_cancel(*_args, **_kwargs):
+        raise EduzzCancellationUncertain("synthetic ambiguous result")
+
+    monkeypatch.setattr(worker.eduzz_api, "cancel_subscription", uncertain_cancel)
+    assert worker.process_one(factory, operation_id) == "review"
+    with factory() as db:
+        operation = db.get(CommercialSubscriptionOperation, operation_id)
+        assert operation.status == "review"
+        assert operation.last_error_code == "eduzz_cancellation_requires_provider_review"
