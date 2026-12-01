@@ -84,3 +84,71 @@ def test_untrusted_or_incomplete_claims_fail_closed(session, changes, expected):
 
     assert session.scalar(select(Account)) is None
     assert session.scalar(select(ExternalIdentity)) is None
+
+
+def test_explicit_link_attaches_verified_subject_to_authenticated_target(session):
+    account = Account(id=uuid.uuid4(), email_normalized="legacy@example.test", status="active")
+    session.add(account)
+    session.commit()
+
+    from app.services.vivaion_identity import link_vivaion_identity
+
+    result = link_vivaion_identity(
+        session, claims(email="different-verified@example.test"),
+        expected_issuer=ISSUER, target_account_id=str(account.id),
+    )
+    session.commit()
+
+    identity = session.scalar(select(ExternalIdentity))
+    assert result.account.id == account.id
+    assert result.created is False
+    assert result.linked is True
+    assert identity.account_id == account.id
+    assert identity.subject == "opaque-vivaion-subject-1"
+
+
+def test_explicit_link_is_idempotent_for_same_account(session):
+    account = Account(id=uuid.uuid4(), email_normalized="legacy@example.test", status="active")
+    session.add(account)
+    session.add(ExternalIdentity(
+        id=uuid.uuid4(), account_id=account.id, issuer=ISSUER,
+        subject="opaque-vivaion-subject-1", provider="vivaion_oidc",
+    ))
+    session.commit()
+
+    from app.services.vivaion_identity import link_vivaion_identity
+
+    result = link_vivaion_identity(
+        session, claims(), expected_issuer=ISSUER, target_account_id=str(account.id),
+    )
+    assert result.linked is True
+    assert result.account.id == account.id
+    assert len(session.scalars(select(ExternalIdentity)).all()) == 1
+
+
+def test_identity_already_linked_to_another_account_is_never_reassigned(session):
+    owner = Account(id=uuid.uuid4(), email_normalized="owner@example.test", status="active")
+    target = Account(id=uuid.uuid4(), email_normalized="target@example.test", status="active")
+    session.add_all([owner, target])
+    session.add(ExternalIdentity(
+        id=uuid.uuid4(), account_id=owner.id, issuer=ISSUER,
+        subject="opaque-vivaion-subject-1", provider="vivaion_oidc",
+    ))
+    session.commit()
+
+    from app.services.vivaion_identity import link_vivaion_identity
+
+    with pytest.raises(IdentityResolutionError, match="IDENTITY_ALREADY_LINKED"):
+        link_vivaion_identity(
+            session, claims(), expected_issuer=ISSUER, target_account_id=str(target.id),
+        )
+    assert session.scalar(select(ExternalIdentity)).account_id == owner.id
+
+
+def test_linking_requires_a_valid_active_target(session):
+    from app.services.vivaion_identity import link_vivaion_identity
+
+    with pytest.raises(IdentityResolutionError, match="IDENTITY_LINK_TARGET_INVALID"):
+        link_vivaion_identity(
+            session, claims(), expected_issuer=ISSUER, target_account_id="bad-target",
+        )

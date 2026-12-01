@@ -1,0 +1,57 @@
+import pytest
+
+from app.services.vivaion_oidc import load_vivaion_oidc_settings
+
+
+BASE = {
+    "VIVAION_OIDC_ENABLED": "1",
+    "VIVAION_IDENTITY_ISSUER": "https://identity-hml.example.test",
+    "VIVAION_OIDC_CLIENT_ID": "conecta-hml",
+    "VIVAION_OIDC_CLIENT_SECRET": "x" * 40,
+    "VIVAION_OIDC_REDIRECT_URI": "https://conecta-hml.example.test/auth/vivaion/callback",
+    "VIVAION_OIDC_FLOW_SECRET": "y" * 40,
+}
+ORIGINS = {"https://conecta-hml.example.test"}
+
+
+def test_oidc_is_disabled_unless_explicitly_enabled():
+    assert load_vivaion_oidc_settings({}, environment="production", allowed_origins=ORIGINS) is None
+
+
+def test_complete_configuration_is_accepted():
+    config = load_vivaion_oidc_settings(BASE, environment="staging", allowed_origins=ORIGINS)
+    assert config is not None
+    assert config.issuer == BASE["VIVAION_IDENTITY_ISSUER"]
+    assert config.redirect_uri == BASE["VIVAION_OIDC_REDIRECT_URI"]
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "message"),
+    [
+        ("VIVAION_IDENTITY_ISSUER", "http://identity.example.test", "issuer"),
+        ("VIVAION_IDENTITY_ISSUER", "https://identity.example.test/", "issuer"),
+        ("VIVAION_OIDC_CLIENT_SECRET", "short", "CLIENT_SECRET"),
+        ("VIVAION_OIDC_FLOW_SECRET", "short", "FLOW_SECRET"),
+        ("VIVAION_OIDC_REDIRECT_URI", "https://other.example.test/auth/vivaion/callback", "allowed application origin"),
+        ("VIVAION_OIDC_REDIRECT_URI", "https://conecta-hml.example.test/auth/vivaion/callback?next=https://evil.test", "exact safe callback"),
+        ("VIVAION_OIDC_REDIRECT_URI", "https://conecta-hml.example.test/callback", "registered callback path"),
+    ],
+)
+def test_unsafe_or_partial_configuration_fails_closed(key, value, message):
+    config = dict(BASE)
+    config[key] = value
+    with pytest.raises(RuntimeError, match=message):
+        load_vivaion_oidc_settings(config, environment="staging", allowed_origins=ORIGINS)
+
+
+def test_loopback_http_is_allowed_only_for_local_development():
+    config = dict(BASE)
+    config["VIVAION_IDENTITY_ISSUER"] = "http://127.0.0.1:9010"
+    config["VIVAION_OIDC_REDIRECT_URI"] = "http://127.0.0.1:8000/auth/vivaion/callback"
+    assert load_vivaion_oidc_settings(
+        config, environment="test", allowed_origins={"http://127.0.0.1:8000"},
+    ) is not None
+    with pytest.raises(RuntimeError):
+        load_vivaion_oidc_settings(
+            config, environment="production", allowed_origins={"http://127.0.0.1:8000"},
+        )

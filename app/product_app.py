@@ -20,7 +20,7 @@ from urllib.parse import parse_qsl, urlencode, urlparse, urlsplit, urlunsplit
 
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from pathlib import Path
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from sqlalchemy import select, and_, or_, func, text
@@ -28,6 +28,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.middleware.sessions import SessionMiddleware
 
 from app.db.session import create_product_engine, create_session_factory
 from app.commercial_access import commercial_entitlement_accessible
@@ -53,6 +54,8 @@ from app.services.email_outbox import derive_password_setup_token, password_setu
 from app.services.documents import MAX_DOCUMENT_BYTES, detect_media_type, remove_private_document, scan_private_file, store_private_document
 from app.services.professionals import decide_profile_version, submit_profile_version
 from app.services.professional_review_checks import build_professional_pre_review
+from app.services.vivaion_identity import IdentityResolutionError, link_vivaion_identity, resolve_vivaion_identity
+from app.services.vivaion_oidc import load_vivaion_oidc_settings, register_vivaion_oidc_client
 from app.services.auth import (
     authenticate,
     check_csrf,
@@ -803,7 +806,7 @@ class ProductRequestGuard(BaseHTTPMiddleware):
         if request.url.path.startswith("/api/v1/"):
             client = request.client.host if request.client else "unknown"
             route = request.url.path.rsplit("/", 1)[-1]
-            limits = {"register": 5, "login": 10, "verify-email": 10, "set-password": 5, "request-reset": 3, "reset-password": 5, "events": 60, "webhook": 120, "validate": 5, "draft": 30, "logout": 30, "search": 60, "documents": 8, "submit": 5, "decision": 30, "student-link": 5, "billing-identity": 5, "checkout": 5, "pay": 5, "invitations": 20, "service-reviews": 5}
+            limits = {"register": 5, "login": 10, "verify-email": 10, "set-password": 5, "request-reset": 3, "reset-password": 5, "events": 60, "webhook": 120, "validate": 5, "draft": 30, "logout": 30, "search": 60, "documents": 8, "submit": 5, "decision": 30, "student-link": 5, "billing-identity": 5, "checkout": 5, "pay": 5, "invitations": 20, "service-reviews": 5, "link": 5}
             if request.method in {"POST", "PUT"} and route in limits and not self.limiter.allow(client, route, limits[route]):
                 return JSONResponse({"detail": "Muitas tentativas. Tente novamente em um minuto."}, 429,
                                     headers={"Retry-After": "60", "Cache-Control": "no-store"})
@@ -953,6 +956,21 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
     app.state.secure_cookies = secure
     app.state.limiter = RequestLimiter()
     app.add_middleware(ProductRequestGuard, origins=origins, limiter=app.state.limiter, secure=secure)
+    oidc_settings = load_vivaion_oidc_settings(
+        os.environ, environment=env, allowed_origins=origins,
+    )
+    app.state.vivaion_oidc_settings = oidc_settings
+    app.state.vivaion_oidc_client = register_vivaion_oidc_client(oidc_settings) if oidc_settings else None
+    if oidc_settings:
+        app.add_middleware(
+            SessionMiddleware,
+            secret_key=oidc_settings.flow_secret,
+            session_cookie="vivaion_oidc_flow",
+            max_age=300,
+            path="/auth/vivaion",
+            same_site="lax",
+            https_only=secure,
+        )
 
     def verify_dashboard_admin_request(request: Request, permission: str) -> tuple[str, str] | None:
         header_names = (
@@ -5583,6 +5601,91 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             httponly=False, secure=secure, samesite="lax", path="/",
         )
         return {"account_id": account_id}
+
+    @app.get("/auth/vivaion/start")
+    async def vivaion_oidc_start(request: Request):
+        client = request.app.state.vivaion_oidc_client
+        settings = request.app.state.vivaion_oidc_settings
+        if client is None or settings is None:
+            raise HTTPException(503, "A conexão Vivaion ainda não está disponível")
+        return await client.authorize_redirect(request, settings.redirect_uri)
+
+    @app.post("/api/v1/auth/vivaion/link")
+    async def vivaion_oidc_link_start(request: Request):
+        client = request.app.state.vivaion_oidc_client
+        settings = request.app.state.vivaion_oidc_settings
+        if client is None or settings is None:
+            raise HTTPException(503, "A conexão Vivaion ainda não está disponível")
+        raw_session = request.cookies.get("conecta_session", "")
+        csrf_cookie = request.cookies.get("conecta_csrf", "")
+        csrf_header = request.headers.get("x-csrf-token", "")
+        with session_factory() as db:
+            current = get_session(db, raw_session) if raw_session else None
+            if current is None:
+                raise HTTPException(401, "Autenticação necessária")
+            session_row, account = current
+            if not check_csrf(session_row, csrf_cookie, csrf_header):
+                raise HTTPException(403, "Validação de segurança necessária")
+            request.session["vivaion_link_target_account_id"] = str(account.id)
+            request.session["vivaion_link_session_id"] = str(session_row.id)
+
+        authorization = await client.authorize_redirect(request, settings.redirect_uri)
+        return JSONResponse({"authorization_url": authorization.headers["location"]})
+
+    @app.get("/auth/vivaion/callback")
+    async def vivaion_oidc_callback(request: Request):
+        client = request.app.state.vivaion_oidc_client
+        settings = request.app.state.vivaion_oidc_settings
+        if client is None or settings is None:
+            raise HTTPException(503, "A conexão Vivaion ainda não está disponível")
+        link_target_id = request.session.pop("vivaion_link_target_account_id", None)
+        link_session_id = request.session.pop("vivaion_link_session_id", None)
+        try:
+            token = await client.authorize_access_token(request)
+            claims = token.get("userinfo")
+            if claims is None or not isinstance(claims, dict):
+                raise ValueError("OIDC_USERINFO_MISSING")
+            raw_session = raw_csrf = None
+            if link_target_id or link_session_id:
+                if not link_target_id or not link_session_id:
+                    raise IdentityResolutionError("IDENTITY_LINK_SESSION_INVALID")
+                current_token = request.cookies.get("conecta_session", "")
+                with session_factory() as db, db.begin():
+                    current = get_session(db, current_token) if current_token else None
+                    if (current is None or str(current[1].id) != link_target_id
+                            or str(current[0].id) != link_session_id):
+                        raise IdentityResolutionError("IDENTITY_LINK_SESSION_INVALID")
+                    link_vivaion_identity(
+                        db, claims, expected_issuer=settings.issuer,
+                        target_account_id=link_target_id,
+                    )
+                response = RedirectResponse("/?auth=linked", status_code=303)
+            else:
+                with session_factory() as db, db.begin():
+                    resolution = resolve_vivaion_identity(
+                        db, claims, expected_issuer=settings.issuer,
+                    )
+                    raw_session, raw_csrf, _row = create_session(db, resolution.account.id)
+                response = RedirectResponse("/", status_code=303)
+        except IdentityResolutionError as exc:
+            safe_code = "account_link_required" if exc.code == "IDENTITY_ACCOUNT_LINK_REQUIRED" else "unavailable"
+            response = RedirectResponse(f"/conta?auth={safe_code}", status_code=303)
+        except Exception:
+            response = RedirectResponse("/conta?auth=unavailable", status_code=303)
+
+        if raw_session and raw_csrf:
+            response.set_cookie(
+                "conecta_session", raw_session, max_age=12 * 60 * 60,
+                httponly=True, secure=secure, samesite="lax", path="/",
+            )
+            response.set_cookie(
+                "conecta_csrf", raw_csrf, max_age=12 * 60 * 60,
+                httponly=False, secure=secure, samesite="lax", path="/",
+            )
+        response.delete_cookie("vivaion_oidc_flow", path="/auth/vivaion")
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        return response
 
     @app.get("/api/v1/auth/me")
     def me(request: Request):

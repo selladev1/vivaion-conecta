@@ -27,6 +27,7 @@ class IdentityResolutionError(Exception):
 class IdentityResolution:
     account: Account
     created: bool
+    linked: bool = False
 
 
 def _valid_issuer(value: str) -> bool:
@@ -45,18 +46,7 @@ def _valid_issuer(value: str) -> bool:
         return False
 
 
-def resolve_vivaion_identity(
-    session: Session,
-    claims: dict[str, object],
-    *,
-    expected_issuer: str,
-) -> IdentityResolution:
-    """Return an existing linked account or provision a new empty Conecta account.
-
-    `claims` must come only from a cryptographically validated OIDC ID token.
-    `vivaion_cpf_verified` is an issuer assertion, not a CPF value; Conecta
-    receives no CPF and stores no CPF fingerprint as a side effect of SSO.
-    """
+def _validate_claims(claims: dict[str, object], expected_issuer: str) -> tuple[str, str]:
     if not _valid_issuer(expected_issuer) or claims.get("iss") != expected_issuer:
         raise IdentityResolutionError("IDENTITY_ISSUER_INVALID")
 
@@ -79,15 +69,31 @@ def resolve_vivaion_identity(
         or not re.fullmatch(r"[^@\s]{1,64}@[^@\s.]+(?:\.[^@\s.]+)+", normalized_email)
     ):
         raise IdentityResolutionError("IDENTITY_EMAIL_INVALID")
+    return subject, normalized_email
 
-    linked = session.scalar(
+
+def _find_identity(session: Session, issuer: str, subject: str) -> ExternalIdentity | None:
+    return session.scalar(
         select(ExternalIdentity)
-        .where(
-            ExternalIdentity.issuer == expected_issuer,
-            ExternalIdentity.subject == subject,
-        )
+        .where(ExternalIdentity.issuer == issuer, ExternalIdentity.subject == subject)
         .with_for_update()
     )
+
+
+def resolve_vivaion_identity(
+    session: Session,
+    claims: dict[str, object],
+    *,
+    expected_issuer: str,
+) -> IdentityResolution:
+    """Return a linked account or provision a new empty Conecta account.
+
+    `claims` must come only from a cryptographically validated OIDC ID token.
+    `vivaion_cpf_verified` is an issuer assertion, not a CPF value; Conecta
+    receives no CPF and stores no CPF fingerprint as a side effect of SSO.
+    """
+    subject, email = _validate_claims(claims, expected_issuer)
+    linked = _find_identity(session, expected_issuer, subject)
     if linked is not None:
         account = session.scalar(
             select(Account).where(Account.id == linked.account_id).with_for_update()
@@ -97,28 +103,54 @@ def resolve_vivaion_identity(
         return IdentityResolution(account=account, created=False)
 
     existing_account = session.scalar(
-        select(Account)
-        .where(Account.email_normalized == normalized_email)
-        .with_for_update()
+        select(Account).where(Account.email_normalized == email).with_for_update()
     )
     if existing_account is not None:
         # Email match is only a conflict signal. It cannot prove account control.
         raise IdentityResolutionError("IDENTITY_ACCOUNT_LINK_REQUIRED")
 
     account = Account(
-        id=uuid.uuid4(),
-        email_normalized=normalized_email,
-        status="active",
-        cpf_fingerprint=None,
+        id=uuid.uuid4(), email_normalized=email, status="active", cpf_fingerprint=None,
     )
     session.add(account)
     session.flush()
     session.add(ExternalIdentity(
-        id=uuid.uuid4(),
-        account_id=account.id,
-        issuer=expected_issuer,
-        subject=subject,
-        provider="vivaion_oidc",
+        id=uuid.uuid4(), account_id=account.id, issuer=expected_issuer,
+        subject=subject, provider="vivaion_oidc",
     ))
     session.flush()
     return IdentityResolution(account=account, created=True)
+
+
+def link_vivaion_identity(
+    session: Session,
+    claims: dict[str, object],
+    *,
+    expected_issuer: str,
+    target_account_id: str,
+) -> IdentityResolution:
+    """Attach an OIDC subject only to an already authenticated target account."""
+    subject, _email = _validate_claims(claims, expected_issuer)
+    try:
+        account_uuid = uuid.UUID(target_account_id)
+    except (TypeError, ValueError, AttributeError):
+        raise IdentityResolutionError("IDENTITY_LINK_TARGET_INVALID") from None
+
+    account = session.scalar(
+        select(Account).where(Account.id == account_uuid).with_for_update()
+    )
+    if account is None or account.status != "active":
+        raise IdentityResolutionError("IDENTITY_ACCOUNT_UNAVAILABLE")
+
+    existing = _find_identity(session, expected_issuer, subject)
+    if existing is not None:
+        if existing.account_id != account.id:
+            raise IdentityResolutionError("IDENTITY_ALREADY_LINKED")
+        return IdentityResolution(account=account, created=False, linked=True)
+
+    session.add(ExternalIdentity(
+        id=uuid.uuid4(), account_id=account.id, issuer=expected_issuer,
+        subject=subject, provider="vivaion_oidc",
+    ))
+    session.flush()
+    return IdentityResolution(account=account, created=False, linked=True)
