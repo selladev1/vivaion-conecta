@@ -1,4 +1,5 @@
 from urllib.parse import urlparse
+import re
 import uuid
 
 from fastapi.testclient import TestClient
@@ -60,18 +61,18 @@ def test_link_start_requires_authentication_and_valid_csrf(monkeypatch):
                 "Origin": ORIGIN, "X-Conecta-Request": "product",
                 "Content-Type": "application/json",
             }
-            response = client.post("/api/v1/auth/vivaion/link", json={}, headers=headers)
+            response = client.post("/api/v1/auth/vivaion/link", json={"consent": True}, headers=headers)
             assert response.status_code == 401
 
             client.cookies.set("conecta_session", raw_session)
             client.cookies.set("conecta_csrf", raw_csrf)
             response = client.post(
-                "/api/v1/auth/vivaion/link", json={}, headers={**headers, "X-CSRF-Token": "wrong"},
+                "/api/v1/auth/vivaion/link", json={"consent": True}, headers={**headers, "X-CSRF-Token": "wrong"},
             )
             assert response.status_code == 403
 
             response = client.post(
-                "/api/v1/auth/vivaion/link", json={},
+                "/api/v1/auth/vivaion/link", json={"consent": True},
                 headers={**headers, "X-CSRF-Token": raw_csrf},
             )
             assert response.status_code == 200
@@ -84,6 +85,46 @@ def test_link_start_requires_authentication_and_valid_csrf(monkeypatch):
         engine.dispose()
 
 
+
+def test_signup_requires_explicit_consent_before_oidc_and_provisions_only_after_acceptance(monkeypatch):
+    engine, app, _raw_session, _raw_csrf = setup_link_client(monkeypatch)
+    try:
+        with TestClient(app, base_url=ORIGIN) as client:
+            consent_page = client.get("/auth/vivaion/start")
+            assert consent_page.status_code == 200
+            assert "não cria perfil profissional" in consent_page.text
+            assert "Sua senha não será copiada" in consent_page.text
+            nonce = consent_page.headers["content-security-policy"].split("script-src 'nonce-", 1)[1].split("'", 1)[0]
+            assert nonce
+            token = re.search(r"consent_token:'([A-Za-z0-9_-]+)'", consent_page.text).group(1)
+            headers = {
+                "Origin": ORIGIN, "X-Conecta-Request": "product",
+                "Content-Type": "application/json",
+            }
+            rejected = client.post(
+                "/api/v1/auth/vivaion/consent", json={"consent_token": "wrong"}, headers=headers,
+            )
+            assert rejected.status_code == 403
+            accepted = client.post(
+                "/api/v1/auth/vivaion/consent", json={"consent_token": token}, headers=headers,
+            )
+            assert accepted.status_code == 200
+            callback = client.get(
+                "/auth/vivaion/callback?code=synthetic&state=signed-test-state",
+                follow_redirects=False,
+            )
+            assert callback.status_code == 303
+            assert callback.headers["location"] == "/"
+            assert client.cookies.get("conecta_session")
+
+        with Session(engine) as db:
+            identity = db.query(ExternalIdentity).filter_by(subject="opaque-vivaion-subject-test").one()
+            assert db.get(Account, identity.account_id).email_normalized == "verified@example.test"
+            assert db.query(Account).count() == 2
+    finally:
+        engine.dispose()
+
+
 def test_oidc_callback_links_to_the_same_still_authenticated_account(monkeypatch):
     engine, app, raw_session, raw_csrf = setup_link_client(monkeypatch)
     try:
@@ -91,7 +132,7 @@ def test_oidc_callback_links_to_the_same_still_authenticated_account(monkeypatch
             client.cookies.set("conecta_session", raw_session)
             client.cookies.set("conecta_csrf", raw_csrf)
             response = client.post(
-                "/api/v1/auth/vivaion/link", json={},
+                "/api/v1/auth/vivaion/link", json={"consent": True},
                 headers={
                     "Origin": ORIGIN, "X-Conecta-Request": "product",
                     "Content-Type": "application/json", "X-CSRF-Token": raw_csrf,

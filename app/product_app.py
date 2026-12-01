@@ -20,7 +20,7 @@ from urllib.parse import parse_qsl, urlencode, urlparse, urlsplit, urlunsplit
 
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from pathlib import Path
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from sqlalchemy import select, and_, or_, func, text
@@ -806,7 +806,7 @@ class ProductRequestGuard(BaseHTTPMiddleware):
         if request.url.path.startswith("/api/v1/"):
             client = request.client.host if request.client else "unknown"
             route = request.url.path.rsplit("/", 1)[-1]
-            limits = {"register": 5, "login": 10, "verify-email": 10, "set-password": 5, "request-reset": 3, "reset-password": 5, "events": 60, "webhook": 120, "validate": 5, "draft": 30, "logout": 30, "search": 60, "documents": 8, "submit": 5, "decision": 30, "student-link": 5, "billing-identity": 5, "checkout": 5, "pay": 5, "invitations": 20, "service-reviews": 5, "link": 5}
+            limits = {"register": 5, "login": 10, "verify-email": 10, "set-password": 5, "request-reset": 3, "reset-password": 5, "events": 60, "webhook": 120, "validate": 5, "draft": 30, "logout": 30, "search": 60, "documents": 8, "submit": 5, "decision": 30, "student-link": 5, "billing-identity": 5, "checkout": 5, "pay": 5, "invitations": 20, "service-reviews": 5, "link": 5, "consent": 5}
             if request.method in {"POST", "PUT"} and route in limits and not self.limiter.allow(client, route, limits[route]):
                 return JSONResponse({"detail": "Muitas tentativas. Tente novamente em um minuto."}, 429,
                                     headers={"Retry-After": "60", "Cache-Control": "no-store"})
@@ -816,7 +816,14 @@ class ProductRequestGuard(BaseHTTPMiddleware):
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["X-Frame-Options"] = "DENY"
-        response.headers["Content-Security-Policy"] = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'"
+        if request.url.path == "/auth/vivaion/start" and getattr(request.state, "vivaion_consent_nonce", None):
+            nonce = request.state.vivaion_consent_nonce
+            response.headers["Content-Security-Policy"] = (
+                f"default-src 'none'; script-src 'nonce-{nonce}'; "
+                "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+            )
+        else:
+            response.headers["Content-Security-Policy"] = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'"
         if request.url.path.startswith("/api/"):
             response.headers["X-Robots-Tag"] = "noindex, nofollow, noarchive"
         if self.secure:
@@ -967,7 +974,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             secret_key=oidc_settings.flow_secret,
             session_cookie="vivaion_oidc_flow",
             max_age=300,
-            path="/auth/vivaion",
+            path="/",
             same_site="lax",
             https_only=secure,
         )
@@ -5608,7 +5615,43 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
         settings = request.app.state.vivaion_oidc_settings
         if client is None or settings is None:
             raise HTTPException(503, "A conexão Vivaion ainda não está disponível")
-        return await client.authorize_redirect(request, settings.redirect_uri)
+        consent_token = secrets.token_urlsafe(32)
+        nonce = secrets.token_urlsafe(24)
+        request.session.clear()
+        request.session["vivaion_signup_consent_token"] = consent_token
+        request.state.vivaion_consent_nonce = nonce
+        html = f"""<!doctype html>
+<html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Conectar com Vivaion</title>
+<style>body{{font:16px system-ui,sans-serif;background:#071d3b;color:#f5f8ff;margin:0;min-height:100vh;display:grid;place-items:center}}main{{max-width:600px;margin:24px;padding:32px;border:1px solid #385677;border-radius:18px;background:#0c2b4d}}h1{{font-size:1.7rem}}p{{line-height:1.6}}button{{border:0;border-radius:8px;padding:13px 18px;background:#ffad69;color:#082342;font-weight:700;cursor:pointer}}a{{color:#b5d8ee;margin-left:16px}}#status{{color:#ffc0a9}}</style>
+<main><p>VIVAION CONECTA</p><h1>Entrar com sua conta Vivaion</h1>
+<p>Ao continuar, você autoriza a Vivaion a entrar no Conecta com sua identidade verificada. Se ainda não existir uma conta Conecta vinculada, será criada uma conta básica e vazia para você.</p>
+<p>Essa conta não cria perfil profissional, matrícula, acesso acadêmico, publicação nem consentimento de marketing. Sua senha não será copiada ou compartilhada com o Conecta.</p>
+<p id="status" role="status"></p><button id="continue" type="button">Continuar e autorizar</button><a href="/conta">Cancelar</a></main>
+<script nonce="{nonce}">
+const button=document.querySelector('#continue'), status=document.querySelector('#status');
+button.addEventListener('click',async()=>{{button.disabled=true;status.textContent='Conectando com a Vivaion…';try{{const response=await fetch('/api/v1/auth/vivaion/consent',{{method:'POST',credentials:'same-origin',headers:{{'Content-Type':'application/json','X-Conecta-Request':'product'}},body:JSON.stringify({{consent_token:'{consent_token}'}})}});const data=await response.json();if(!response.ok||!data.authorization_url)throw new Error();window.location.assign(data.authorization_url)}}catch{{button.disabled=false;status.textContent='Não foi possível iniciar agora. Atualize a página e tente novamente.'}}}});
+</script></html>"""
+        response = HTMLResponse(html)
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @app.post("/api/v1/auth/vivaion/consent")
+    async def vivaion_oidc_signup_consent(request: Request):
+        client = request.app.state.vivaion_oidc_client
+        settings = request.app.state.vivaion_oidc_settings
+        if client is None or settings is None:
+            raise HTTPException(503, "A conexão Vivaion ainda não está disponível")
+        data = await request.json()
+        consent_token = data.get("consent_token") if isinstance(data, dict) else None
+        expected_token = request.session.get("vivaion_signup_consent_token")
+        if (not isinstance(consent_token, str) or not isinstance(expected_token, str)
+                or not hmac.compare_digest(consent_token, expected_token)):
+            raise HTTPException(403, "Confirmação necessária. Atualize a página e tente novamente.")
+        request.session.pop("vivaion_signup_consent_token", None)
+        request.session["vivaion_oidc_signup_consent"] = True
+        authorization = await client.authorize_redirect(request, settings.redirect_uri)
+        return JSONResponse({"authorization_url": authorization.headers["location"]})
 
     @app.post("/api/v1/auth/vivaion/link")
     async def vivaion_oidc_link_start(request: Request):
@@ -5626,6 +5669,9 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             session_row, account = current
             if not check_csrf(session_row, csrf_cookie, csrf_header):
                 raise HTTPException(403, "Validação de segurança necessária")
+            data = await request.json()
+            if not isinstance(data, dict) or data.get("consent") is not True:
+                raise HTTPException(400, "Confirme a conexão para continuar")
             request.session["vivaion_link_target_account_id"] = str(account.id)
             request.session["vivaion_link_session_id"] = str(session_row.id)
 
@@ -5640,6 +5686,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             raise HTTPException(503, "A conexão Vivaion ainda não está disponível")
         link_target_id = request.session.pop("vivaion_link_target_account_id", None)
         link_session_id = request.session.pop("vivaion_link_session_id", None)
+        signup_consented = request.session.pop("vivaion_oidc_signup_consent", False) is True
         try:
             token = await client.authorize_access_token(request)
             claims = token.get("userinfo")
@@ -5661,6 +5708,8 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     )
                 response = RedirectResponse("/?auth=linked", status_code=303)
             else:
+                if not signup_consented:
+                    raise IdentityResolutionError("IDENTITY_CONSENT_REQUIRED")
                 with session_factory() as db, db.begin():
                     resolution = resolve_vivaion_identity(
                         db, claims, expected_issuer=settings.issuer,
@@ -5682,7 +5731,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 "conecta_csrf", raw_csrf, max_age=12 * 60 * 60,
                 httponly=False, secure=secure, samesite="lax", path="/",
             )
-        response.delete_cookie("vivaion_oidc_flow", path="/auth/vivaion")
+        response.delete_cookie("vivaion_oidc_flow", path="/")
         response.headers["Cache-Control"] = "no-store"
         response.headers["Referrer-Policy"] = "no-referrer"
         return response
