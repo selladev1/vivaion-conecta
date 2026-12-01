@@ -10,6 +10,8 @@
   let message = $state('');
   let error = $state('');
   let referralCode = $state('');
+  let vivaionOidcEnabled = $state(false);
+  let authNotice = $state('');
   let nextPath = '/conta/painel';
 
   function requestHeaders() {
@@ -21,11 +23,21 @@
     nextPath = safeNextPath(params.get('next'));
     if (params.get('mode') === 'register') mode = 'register';
     referralCode = params.get('ref') ?? '';
+    if (params.get('auth') === 'account_link_required') {
+      authNotice = 'Sua conta Conecta existente precisa ser associada com segurança. Entre abaixo; depois, em Minha conta, escolha Conectar identidade Vivaion.';
+    } else if (params.get('auth') === 'unavailable') {
+      authNotice = 'Não foi possível concluir a conexão agora. Tente novamente mais tarde.';
+    }
     try {
-      const response = await fetch('/api/v1/auth/me', { credentials: 'same-origin' });
-      if (response.ok) window.location.replace(nextPath);
+      const [statusResponse, accountResponse] = await Promise.all([
+        fetch('/api/v1/auth/vivaion/status'),
+        fetch('/api/v1/auth/me', { credentials: 'same-origin' }),
+      ]);
+      const status = await statusResponse.json().catch(() => ({}));
+      vivaionOidcEnabled = statusResponse.ok && status.enabled === true;
+      if (accountResponse.ok) window.location.replace(nextPath);
     } catch {
-      // Keep the form available if the product API is temporarily unreachable.
+      // Keep the ordinary sign-in form available if the product API is temporarily unavailable.
     }
   });
 
@@ -69,6 +81,8 @@
     <p class="eyebrow">SUA CONTA CONECTA</p>
     <h1>{mode === 'login' ? 'Que bom ter você de volta.' : 'Comece seu cadastro.'}</h1>
     <p class="intro">{mode === 'login' ? 'Entre para acompanhar sua conta, benefícios e avaliações.' : 'Crie uma conta para preparar seu perfil profissional.'}</p>
+    {#if authNotice}<p class="alert" role="status">{authNotice}</p>{/if}
+    {#if vivaionOidcEnabled}<a class="vivaion-login" href="/auth/vivaion/start">Continuar com a identidade Vivaion <span aria-hidden="true">→</span></a><p class="privacy">A senha da sua conta não é compartilhada com o Conecta.</p><div class="divider"><span>ou entre com sua conta Conecta</span></div>{/if}
     <form onsubmit={submit}>
       <label>E-mail<input bind:value={email} type="email" autocomplete="email" required maxlength="320" /></label>
       <label>Senha<input bind:value={password} type="password" autocomplete={mode === 'login' ? 'current-password' : 'new-password'} required minlength="12" maxlength="128" /><small>Use pelo menos 12 caracteres.</small></label>
@@ -84,5 +98,6 @@
 <footer>VIVAION <strong>conecta.</strong></footer>
 
 <style>
+  .vivaion-login{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:48px;padding:0 16px;border:1px solid #b8cbd3;border-radius:7px;background:#eef5f6;color:var(--color-vivaion-navy);font-weight:750;text-decoration:none}.vivaion-login:hover,.vivaion-login:focus-visible{background:#e2eef0;outline:3px solid #9db6c1;outline-offset:2px}.divider{display:flex;align-items:center;gap:12px;margin:20px 0;color:#74828a;font-size:12px}.divider:before,.divider:after{content:"";height:1px;background:#e5e9e8;flex:1}
   .top-line{height:18px;background:var(--color-vivaion-navy)}header{max-width:1120px;margin:auto;padding:24px 26px;display:flex;align-items:center;justify-content:space-between}header>a:last-child{color:#31556d;text-decoration:none;font-size:14px;font-weight:650}.brand{display:flex;gap:9px;align-items:center;text-decoration:none;color:var(--color-vivaion-navy)}.brand img{object-fit:contain}.brand span{display:grid}.brand small{font-size:9px;font-weight:800;letter-spacing:.24em}.brand strong{font-size:23px;letter-spacing:-.06em}.brand strong span,footer strong{color:var(--color-vivaion-orange)}main{min-height:calc(100vh - 150px);padding:40px 20px 80px;display:grid;place-items:start center}.panel{width:min(100%,540px);background:white;border:1px solid #e8e5dc;border-radius:16px;padding:clamp(25px,6vw,48px);box-shadow:0 12px 40px #193b5010}.eyebrow{font-size:10px;font-weight:800;letter-spacing:.18em;color:#39728c}h1{font-size:clamp(32px,7vw,47px);letter-spacing:-.055em;line-height:1.02;color:var(--color-vivaion-navy);margin:15px 0}.intro{color:#536671;line-height:1.6;margin-bottom:28px}form{display:grid;gap:18px}label{display:grid;gap:8px;font-size:13px;font-weight:700;color:#334e5e}input{height:48px;border:1px solid #cbd2d6;border-radius:7px;padding:0 13px;color:#102530;background:white}label small{font-weight:400;color:#697984}form button{height:48px;border:0;border-radius:7px;background:var(--color-vivaion-navy);color:white;font-weight:750;cursor:pointer}form button:disabled{opacity:.65}.alert,.success{padding:13px;border-radius:8px;line-height:1.5;font-size:13px}.alert{background:#fff1e8;color:#803d16}.success{background:#edf6ef;color:#245937}.switch{margin:24px 0;color:#536671;font-size:13px}.switch a{color:#0b5880;font-weight:700}.text-button{border:0;padding:0;background:none;color:#0b5880;text-decoration:underline;font:inherit;font-weight:700;cursor:pointer}.privacy{border-top:1px solid #edf0ed;padding-top:18px;color:#72808a;font-size:12px;line-height:1.55}footer{max-width:1120px;margin:auto;padding:20px 26px;color:#61717b;font-size:12px}footer strong{color:var(--color-vivaion-navy)}
 </style>

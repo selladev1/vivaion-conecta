@@ -5706,7 +5706,7 @@ button.addEventListener('click',async()=>{{button.disabled=true;status.textConte
                         db, claims, expected_issuer=settings.issuer,
                         target_account_id=link_target_id,
                     )
-                response = RedirectResponse("/?auth=linked", status_code=303)
+                response = RedirectResponse("/conta/painel?auth=linked", status_code=303)
             else:
                 if not signup_consented:
                     raise IdentityResolutionError("IDENTITY_CONSENT_REQUIRED")
@@ -5736,6 +5736,10 @@ button.addEventListener('click',async()=>{{button.disabled=true;status.textConte
         response.headers["Referrer-Policy"] = "no-referrer"
         return response
 
+    @app.get("/api/v1/auth/vivaion/status")
+    def vivaion_oidc_status(request: Request):
+        return {"enabled": request.app.state.vivaion_oidc_settings is not None}
+
     @app.get("/api/v1/auth/me")
     def me(request: Request):
         raw_session = request.cookies.get("conecta_session", "")
@@ -5744,7 +5748,18 @@ button.addEventListener('click',async()=>{{button.disabled=true;status.textConte
             if result is None:
                 raise HTTPException(401, "Autenticação necessária")
             _session_row, account = result
-            return {"account_id": str(account.id), "email": account.email_normalized}
+            identity_linked = db.scalar(select(ExternalIdentity.id).where(
+                ExternalIdentity.account_id == account.id,
+                ExternalIdentity.provider == "vivaion_oidc",
+            ).limit(1)) is not None
+            return {
+                "account_id": str(account.id),
+                "email": account.email_normalized,
+                "vivaion_identity": {
+                    "enabled": request.app.state.vivaion_oidc_settings is not None,
+                    "linked": identity_linked,
+                },
+            }
 
     @app.get("/api/v1/account/overview")
     def account_overview(request: Request):

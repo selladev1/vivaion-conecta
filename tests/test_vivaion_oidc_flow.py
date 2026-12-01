@@ -131,6 +131,12 @@ def test_oidc_callback_links_to_the_same_still_authenticated_account(monkeypatch
         with TestClient(app, base_url=ORIGIN) as client:
             client.cookies.set("conecta_session", raw_session)
             client.cookies.set("conecta_csrf", raw_csrf)
+            identity_status = client.get("/api/v1/auth/vivaion/status")
+            assert identity_status.status_code == 200
+            assert identity_status.json() == {"enabled": True}
+            before_link = client.get("/api/v1/auth/me")
+            assert before_link.status_code == 200
+            assert before_link.json()["vivaion_identity"] == {"enabled": True, "linked": False}
             response = client.post(
                 "/api/v1/auth/vivaion/link", json={"consent": True},
                 headers={
@@ -141,7 +147,10 @@ def test_oidc_callback_links_to_the_same_still_authenticated_account(monkeypatch
             assert response.status_code == 200
             callback = client.get("/auth/vivaion/callback?code=synthetic&state=signed-test-state", follow_redirects=False)
             assert callback.status_code == 303
-            assert callback.headers["location"] == "/?auth=linked"
+            assert callback.headers["location"] == "/conta/painel?auth=linked"
+            after_link = client.get("/api/v1/auth/me")
+            assert after_link.status_code == 200
+            assert after_link.json()["vivaion_identity"] == {"enabled": True, "linked": True}
 
         with Session(engine) as db:
             identity = db.query(ExternalIdentity).one()
