@@ -15,6 +15,7 @@ class VivaionOidcSettings:
     client_secret: str
     redirect_uri: str
     flow_secret: str
+    allow_loopback_http: bool = False
 
 
 def _https_url(value: str, *, allow_loopback_http: bool = False) -> bool:
@@ -77,6 +78,7 @@ def load_vivaion_oidc_settings(
         client_secret=client_secret,
         redirect_uri=redirect_uri,
         flow_secret=flow_secret,
+        allow_loopback_http=allow_loopback_http,
     )
 
 

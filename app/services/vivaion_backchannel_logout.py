@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import time
+from urllib.parse import urlsplit
 
 import httpx
 from joserfc import jwk, jwt
@@ -17,12 +18,27 @@ class VivaionLogoutJwksUnavailable(RuntimeError):
     pass
 
 
-def _key_set(issuer: str) -> jwk.KeySet:
+def _is_allowed_issuer(issuer: str, *, allow_loopback_http: bool) -> bool:
+    try:
+        parsed = urlsplit(issuer)
+        if not parsed.hostname or parsed.path not in {"", "/"} or parsed.username or parsed.password or parsed.query or parsed.fragment:
+            return False
+        return parsed.scheme == "https" or (
+            allow_loopback_http and parsed.scheme == "http"
+            and parsed.hostname in {"localhost", "127.0.0.1", "::1"}
+        )
+    except ValueError:
+        return False
+
+
+def _key_set(issuer: str, *, allow_loopback_http: bool = False) -> jwk.KeySet:
     cached = _JWKS_CACHE.get(issuer)
     if cached and cached[0] > time.monotonic():
         return cached[1]
     url = issuer.rstrip("/") + "/jwks.json"
     try:
+        if not _is_allowed_issuer(issuer, allow_loopback_http=allow_loopback_http):
+            raise VivaionLogoutJwksUnavailable("LOGOUT_ISSUER_UNSAFE")
         response = httpx.get(url, timeout=httpx.Timeout(3.0, connect=1.0), trust_env=False, follow_redirects=False)
         if response.status_code != 200:
             raise VivaionLogoutJwksUnavailable("LOGOUT_JWKS_UNAVAILABLE")
@@ -38,10 +54,12 @@ def _key_set(issuer: str) -> jwk.KeySet:
     return key_set
 
 
-def verify_vivaion_logout_token(raw_token: str, *, issuer: str, client_id: str) -> dict[str, object]:
-    if not issuer.startswith("https://") or not client_id:
+def verify_vivaion_logout_token(
+    raw_token: str, *, issuer: str, client_id: str, allow_loopback_http: bool = False,
+) -> dict[str, object]:
+    if not _is_allowed_issuer(issuer, allow_loopback_http=allow_loopback_http) or not client_id:
         raise ValueError("LOGOUT_CLIENT_NOT_CONFIGURED")
-    token = jwt.decode(raw_token, _key_set(issuer), algorithms=["RS256"])
+    token = jwt.decode(raw_token, _key_set(issuer, allow_loopback_http=allow_loopback_http), algorithms=["RS256"])
     claims = token.claims
     header = token.header
     if header.get("alg") != "RS256" or header.get("typ") != "logout+jwt" or not header.get("kid"):

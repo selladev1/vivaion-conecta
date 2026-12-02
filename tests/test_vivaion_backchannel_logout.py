@@ -46,7 +46,7 @@ def test_logout_token_verifier_checks_signature_issuer_audience_and_event(monkey
 
     monkeypatch.setattr(logout_service.httpx, "get", lambda *args, **kwargs: Response())
     verified = logout_service.verify_vivaion_logout_token(
-        make_logout_token(private_key), issuer=ISSUER, client_id=CLIENT_ID,
+        make_logout_token(private_key), issuer=ISSUER, client_id=CLIENT_ID, allow_loopback_http=True,
     )
     assert verified["sub"] == "opaque-vivaion-subject-test"
     assert verified["aud"] == CLIENT_ID
@@ -61,7 +61,7 @@ def test_logout_token_verifier_checks_signature_issuer_audience_and_event(monkey
         make_logout_token(private_key, sid="unsupported"),
     ):
         try:
-            logout_service.verify_vivaion_logout_token(token, issuer=ISSUER, client_id=CLIENT_ID)
+            logout_service.verify_vivaion_logout_token(token, issuer=ISSUER, client_id=CLIENT_ID, allow_loopback_http=True)
         except Exception:
             pass
         else:
@@ -75,6 +75,31 @@ def test_logout_token_verifier_checks_signature_issuer_audience_and_event(monkey
         pass
     else:
         raise AssertionError("token signed by an unknown key was accepted")
+
+
+def test_loopback_http_issuer_is_allowed_only_when_explicit(monkeypatch):
+    private_key = jwk.generate_key("RSA", 2048, private=True)
+    public_jwk = private_key.as_dict(private=False, kid="idp-test-key", use="sig", alg="RS256")
+    logout_service._JWKS_CACHE.clear()
+
+    class Response:
+        status_code = 200
+        def json(self):
+            return {"keys": [public_jwk]}
+
+    monkeypatch.setattr(logout_service.httpx, "get", lambda *args, **kwargs: Response())
+    issuer = "http://127.0.0.1:19121"
+    token = make_logout_token(private_key, iss=issuer)
+    claims = logout_service.verify_vivaion_logout_token(
+        token, issuer=issuer, client_id=CLIENT_ID, allow_loopback_http=True,
+    )
+    assert claims["iss"] == issuer
+    try:
+        logout_service.verify_vivaion_logout_token(token, issuer=issuer, client_id=CLIENT_ID)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("loopback HTTP issuer was accepted without the test-only opt-in")
 
 
 def test_backchannel_logout_revokes_all_conecta_sessions_and_replay_is_idempotent(monkeypatch):

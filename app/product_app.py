@@ -6737,7 +6737,7 @@ button.addEventListener('click',async()=>{{button.disabled=true;status.textConte
             if len(fields) != 1 or len(tokens) != 1 or not tokens[0] or len(tokens[0]) > 7000:
                 raise ValueError("LOGOUT_FORM_INVALID")
             claims = verify_vivaion_logout_token(
-                tokens[0], issuer=settings.issuer, client_id=settings.client_id,
+                tokens[0], issuer=settings.issuer, client_id=settings.client_id, allow_loopback_http=settings.allow_loopback_http,
             )
         except VivaionLogoutJwksUnavailable:
             raise HTTPException(503, "Logout temporariamente indisponível") from None
