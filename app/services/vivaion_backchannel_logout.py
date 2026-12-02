@@ -13,18 +13,27 @@ MAX_LOGOUT_TOKEN_AGE_SECONDS = 300
 _JWKS_CACHE: dict[str, tuple[float, jwk.KeySet]] = {}
 
 
+class VivaionLogoutJwksUnavailable(RuntimeError):
+    pass
+
+
 def _key_set(issuer: str) -> jwk.KeySet:
     cached = _JWKS_CACHE.get(issuer)
     if cached and cached[0] > time.monotonic():
         return cached[1]
     url = issuer.rstrip("/") + "/jwks.json"
-    response = httpx.get(url, timeout=httpx.Timeout(3.0, connect=1.0), trust_env=False, follow_redirects=False)
-    if response.status_code != 200:
-        raise ValueError("LOGOUT_JWKS_UNAVAILABLE")
-    payload = response.json()
-    if not isinstance(payload, dict) or not isinstance(payload.get("keys"), list):
-        raise ValueError("LOGOUT_JWKS_INVALID")
-    key_set = jwk.KeySet.import_key_set(payload)
+    try:
+        response = httpx.get(url, timeout=httpx.Timeout(3.0, connect=1.0), trust_env=False, follow_redirects=False)
+        if response.status_code != 200:
+            raise VivaionLogoutJwksUnavailable("LOGOUT_JWKS_UNAVAILABLE")
+        payload = response.json()
+        if not isinstance(payload, dict) or not isinstance(payload.get("keys"), list) or not payload["keys"]:
+            raise VivaionLogoutJwksUnavailable("LOGOUT_JWKS_INVALID")
+        key_set = jwk.KeySet.import_key_set(payload)
+    except VivaionLogoutJwksUnavailable:
+        raise
+    except Exception:
+        raise VivaionLogoutJwksUnavailable("LOGOUT_JWKS_UNAVAILABLE") from None
     _JWKS_CACHE[issuer] = (time.monotonic() + 300, key_set)
     return key_set
 

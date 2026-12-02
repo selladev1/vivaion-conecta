@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from app.db.models import Account, AccountSession, ExternalIdentity, VivaionLogoutEvent
 from app.product_app import create_product_app
 from app.services import vivaion_backchannel_logout as logout_service
+from app.services.vivaion_backchannel_logout import VivaionLogoutJwksUnavailable
 from app.services.auth import create_session
 from tests.test_vivaion_oidc_flow import ORIGIN, setup_link_client
 
@@ -122,5 +123,14 @@ def test_backchannel_logout_revokes_all_conecta_sessions_and_replay_is_idempoten
                 "/api/v1/auth/backchannel-logout", content=urlencode({"logout_token": "bad"}), headers=headers,
             )
             assert invalid.status_code == 400
+
+            monkeypatch.setattr(
+                "app.product_app.verify_vivaion_logout_token",
+                lambda *args, **kwargs: (_ for _ in ()).throw(VivaionLogoutJwksUnavailable()),
+            )
+            unavailable = client.post(
+                "/api/v1/auth/backchannel-logout", content=payload, headers=headers,
+            )
+            assert unavailable.status_code == 503
     finally:
         engine.dispose()

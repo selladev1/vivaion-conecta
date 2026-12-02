@@ -56,7 +56,7 @@ from app.services.documents import MAX_DOCUMENT_BYTES, detect_media_type, remove
 from app.services.professionals import decide_profile_version, submit_profile_version
 from app.services.professional_review_checks import build_professional_pre_review
 from app.services.vivaion_identity import IdentityResolutionError, link_vivaion_identity, resolve_vivaion_identity
-from app.services.vivaion_backchannel_logout import verify_vivaion_logout_token
+from app.services.vivaion_backchannel_logout import VivaionLogoutJwksUnavailable, verify_vivaion_logout_token
 from app.services.vivaion_oidc import load_vivaion_oidc_settings, register_vivaion_oidc_client
 from app.services.auth import (
     authenticate,
@@ -6739,6 +6739,8 @@ button.addEventListener('click',async()=>{{button.disabled=true;status.textConte
             claims = verify_vivaion_logout_token(
                 tokens[0], issuer=settings.issuer, client_id=settings.client_id,
             )
+        except VivaionLogoutJwksUnavailable:
+            raise HTTPException(503, "Logout temporariamente indisponível") from None
         except Exception:
             raise HTTPException(400, "Logout Token inválido") from None
 
