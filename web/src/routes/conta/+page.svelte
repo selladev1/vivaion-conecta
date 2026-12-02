@@ -83,10 +83,10 @@
     <p class="intro">{mode === 'login' ? 'Entre para acompanhar sua conta, benefícios e avaliações.' : 'Crie uma conta para preparar seu perfil profissional.'}</p>
     {#if authNotice}<p class="alert" role="status">{authNotice}</p>{/if}
     {#if vivaionOidcEnabled && mode === 'register'}
-      <a class="vivaion-login" href="/auth/vivaion/start">Criar com a identidade Vivaion <span aria-hidden="true">→</span></a>
+      <a class="vivaion-login" href="/api/v1/auth/vivaion/start">Criar com a identidade Vivaion <span aria-hidden="true">→</span></a>
       <p class="privacy">Sua identidade verificada será usada para entrar no Conecta. Se ainda não houver uma conta Conecta vinculada, criaremos uma conta básica e vazia. A senha não é compartilhada.</p>
     {:else}
-      {#if vivaionOidcEnabled}<a class="vivaion-login" href="/auth/vivaion/start">Continuar com a identidade Vivaion <span aria-hidden="true">→</span></a><p class="privacy">A senha da sua conta não é compartilhada com o Conecta.</p><div class="divider"><span>ou entre com sua conta Conecta</span></div>{/if}
+      {#if vivaionOidcEnabled}<a class="vivaion-login" href="/api/v1/auth/vivaion/start">Continuar com a identidade Vivaion <span aria-hidden="true">→</span></a><p class="privacy">A senha da sua conta não é compartilhada com o Conecta.</p><div class="divider"><span>ou entre com sua conta Conecta</span></div>{/if}
       <form onsubmit={submit}>
         <label>E-mail<input bind:value={email} type="email" autocomplete="email" required maxlength="320" /></label>
         <label>Senha<input bind:value={password} type="password" autocomplete={mode === 'login' ? 'current-password' : 'new-password'} required minlength="12" maxlength="128" /><small>Use pelo menos 12 caracteres.</small></label>

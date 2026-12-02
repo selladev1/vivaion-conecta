@@ -67,7 +67,7 @@ def load_vivaion_oidc_settings(
     origin = f"{callback.scheme}://{callback.netloc}"
     if origin.rstrip("/") not in {value.rstrip("/") for value in allowed_origins}:
         raise RuntimeError("VIVAION_OIDC_REDIRECT_URI origin must match an allowed application origin")
-    if callback.path != "/auth/vivaion/callback" or callback.query or callback.fragment:
+    if callback.path != "/api/v1/auth/vivaion/callback" or callback.query or callback.fragment:
         raise RuntimeError("VIVAION_OIDC_REDIRECT_URI must use the registered callback path")
     if environment in {"staging", "production"} and callback.scheme != "https":
         raise RuntimeError("Secure environments require an HTTPS OIDC callback")

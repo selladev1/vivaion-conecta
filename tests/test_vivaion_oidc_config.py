@@ -8,7 +8,7 @@ BASE = {
     "VIVAION_IDENTITY_ISSUER": "https://identity-hml.example.test",
     "VIVAION_OIDC_CLIENT_ID": "conecta-hml",
     "VIVAION_OIDC_CLIENT_SECRET": "x" * 40,
-    "VIVAION_OIDC_REDIRECT_URI": "https://conecta-hml.example.test/auth/vivaion/callback",
+    "VIVAION_OIDC_REDIRECT_URI": "https://conecta-hml.example.test/api/v1/auth/vivaion/callback",
     "VIVAION_OIDC_FLOW_SECRET": "y" * 40,
 }
 ORIGINS = {"https://conecta-hml.example.test"}
@@ -32,9 +32,10 @@ def test_complete_configuration_is_accepted():
         ("VIVAION_IDENTITY_ISSUER", "https://identity.example.test/", "issuer"),
         ("VIVAION_OIDC_CLIENT_SECRET", "short", "CLIENT_SECRET"),
         ("VIVAION_OIDC_FLOW_SECRET", "short", "FLOW_SECRET"),
-        ("VIVAION_OIDC_REDIRECT_URI", "https://other.example.test/auth/vivaion/callback", "allowed application origin"),
-        ("VIVAION_OIDC_REDIRECT_URI", "https://conecta-hml.example.test/auth/vivaion/callback?next=https://evil.test", "exact safe callback"),
+        ("VIVAION_OIDC_REDIRECT_URI", "https://other.example.test/api/v1/auth/vivaion/callback", "allowed application origin"),
+        ("VIVAION_OIDC_REDIRECT_URI", "https://conecta-hml.example.test/api/v1/auth/vivaion/callback?next=https://evil.test", "exact safe callback"),
         ("VIVAION_OIDC_REDIRECT_URI", "https://conecta-hml.example.test/callback", "registered callback path"),
+        ("VIVAION_OIDC_REDIRECT_URI", "https://conecta-hml.example.test/auth/vivaion/callback", "registered callback path"),
     ],
 )
 def test_unsafe_or_partial_configuration_fails_closed(key, value, message):
@@ -47,7 +48,7 @@ def test_unsafe_or_partial_configuration_fails_closed(key, value, message):
 def test_loopback_http_is_allowed_only_for_local_development():
     config = dict(BASE)
     config["VIVAION_IDENTITY_ISSUER"] = "http://127.0.0.1:9010"
-    config["VIVAION_OIDC_REDIRECT_URI"] = "http://127.0.0.1:8000/auth/vivaion/callback"
+    config["VIVAION_OIDC_REDIRECT_URI"] = "http://127.0.0.1:8000/api/v1/auth/vivaion/callback"
     assert load_vivaion_oidc_settings(
         config, environment="test", allowed_origins={"http://127.0.0.1:8000"},
     ) is not None

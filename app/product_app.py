@@ -823,7 +823,7 @@ class ProductRequestGuard(BaseHTTPMiddleware):
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["X-Frame-Options"] = "DENY"
-        if request.url.path == "/auth/vivaion/start" and getattr(request.state, "vivaion_consent_nonce", None):
+        if request.url.path == "/api/v1/auth/vivaion/start" and getattr(request.state, "vivaion_consent_nonce", None):
             nonce = request.state.vivaion_consent_nonce
             response.headers["Content-Security-Policy"] = (
                 f"default-src 'none'; script-src 'nonce-{nonce}'; "
@@ -5621,7 +5621,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
         )
         return {"account_id": account_id}
 
-    @app.get("/auth/vivaion/start")
+    @app.get("/api/v1/auth/vivaion/start")
     async def vivaion_oidc_start(request: Request):
         client = request.app.state.vivaion_oidc_client
         settings = request.app.state.vivaion_oidc_settings
@@ -5643,7 +5643,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
 <p>Detectamos uma sessão ativa do Conecta neste navegador. Se esta é a conta que você quer manter, autorize associá-la à sua identidade Vivaion. Vamos confirmar sua identidade Vivaion antes de salvar o vínculo.</p>
 <p>O Conecta não receberá sua senha Vivaion. Esta ação não cria outra conta, não transfere dados entre contas e não concede consentimento de marketing. Se o vínculo já pertencer a outra conta, ele será preservado e a conexão será recusada.</p>
 <label><input id="consent" type="checkbox">Autorizo associar minha identidade Vivaion a esta conta Conecta.</label>
-<p id="status" role="status"></p><button id="continue" type="button" disabled>Conectar conta existente</button><a href="/auth/vivaion/cancel">Cancelar</a></main>
+<p id="status" role="status"></p><button id="continue" type="button" disabled>Conectar conta existente</button><a href="/api/v1/auth/vivaion/cancel">Cancelar</a></main>
 <script nonce="{nonce}">
 const button=document.querySelector('#continue'), consent=document.querySelector('#consent'), status=document.querySelector('#status');
 consent.addEventListener('change',()=>{{button.disabled=!consent.checked}});
@@ -5659,7 +5659,7 @@ button.addEventListener('click',async()=>{{if(!consent.checked)return;button.dis
 <main><p>VIVAION CONECTA</p><h1>Entrar com sua conta Vivaion</h1>
 <p>Ao continuar, você autoriza a Vivaion a entrar no Conecta com sua identidade verificada. Se ainda não existir uma conta Conecta vinculada, será criada uma conta básica e vazia para você.</p>
 <p>Essa conta não cria perfil profissional, matrícula, acesso acadêmico, publicação nem consentimento de marketing. Sua senha não será copiada ou compartilhada com o Conecta.</p>
-<p id="status" role="status"></p><button id="continue" type="button">Continuar e autorizar</button><a href="/auth/vivaion/cancel">Cancelar</a></main>
+<p id="status" role="status"></p><button id="continue" type="button">Continuar e autorizar</button><a href="/api/v1/auth/vivaion/cancel">Cancelar</a></main>
 <script nonce="{nonce}">
 const button=document.querySelector('#continue'), status=document.querySelector('#status');
 button.addEventListener('click',async()=>{{button.disabled=true;status.textContent='Conectando com a Vivaion…';try{{const response=await fetch('/api/v1/auth/vivaion/consent',{{method:'POST',credentials:'same-origin',headers:{{'Content-Type':'application/json','X-Conecta-Request':'product'}},body:JSON.stringify({{consent_token:'{consent_token}'}})}});const data=await response.json();if(!response.ok||!data.authorization_url)throw new Error();window.location.assign(data.authorization_url)}}catch{{button.disabled=false;status.textContent='Não foi possível iniciar agora. Atualize a página e tente novamente.'}}}});
@@ -5668,7 +5668,7 @@ button.addEventListener('click',async()=>{{button.disabled=true;status.textConte
         response.headers["Cache-Control"] = "no-store"
         return response
 
-    @app.get("/auth/vivaion/cancel")
+    @app.get("/api/v1/auth/vivaion/cancel")
     async def vivaion_oidc_signup_cancel(request: Request):
         request.session.clear()
         response = RedirectResponse("/conta", status_code=303)
@@ -5717,7 +5717,7 @@ button.addEventListener('click',async()=>{{button.disabled=true;status.textConte
         authorization = await client.authorize_redirect(request, settings.redirect_uri)
         return JSONResponse({"authorization_url": authorization.headers["location"]})
 
-    @app.get("/auth/vivaion/callback")
+    @app.get("/api/v1/auth/vivaion/callback")
     async def vivaion_oidc_callback(request: Request):
         client = request.app.state.vivaion_oidc_client
         settings = request.app.state.vivaion_oidc_settings

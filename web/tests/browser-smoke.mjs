@@ -80,7 +80,7 @@ test('new Conecta accounts use Vivaion identity when OIDC is enabled',async()=>{
   await page.getByRole('heading',{name:'Comece seu cadastro.'}).waitFor();
   const signup=page.getByRole('link',{name:/Criar com a identidade Vivaion/});
   await signup.waitFor();
-  assert.equal(await signup.getAttribute('href'),'/auth/vivaion/start');
+  assert.equal(await signup.getAttribute('href'),'/api/v1/auth/vivaion/start');
   assert.equal(await page.locator('form').count(),0,'local email/password registration is hidden for canonical signup');
   assert.equal(await page.getByRole('textbox',{name:'E-mail'}).count(),0);
   await page.context().close();

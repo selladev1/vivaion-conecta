@@ -42,7 +42,7 @@ def setup_link_client(monkeypatch):
     monkeypatch.setenv("VIVAION_IDENTITY_ISSUER", "https://identity.example.test")
     monkeypatch.setenv("VIVAION_OIDC_CLIENT_ID", "conecta-test")
     monkeypatch.setenv("VIVAION_OIDC_CLIENT_SECRET", "c" * 40)
-    monkeypatch.setenv("VIVAION_OIDC_REDIRECT_URI", ORIGIN + "/auth/vivaion/callback")
+    monkeypatch.setenv("VIVAION_OIDC_REDIRECT_URI", ORIGIN + "/api/v1/auth/vivaion/callback")
     monkeypatch.setenv("VIVAION_OIDC_FLOW_SECRET", "f" * 40)
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(engine)
@@ -93,7 +93,7 @@ def test_signup_requires_explicit_consent_before_oidc_and_provisions_only_after_
     engine, app, _raw_session, _raw_csrf = setup_link_client(monkeypatch)
     try:
         with TestClient(app, base_url=ORIGIN) as client:
-            consent_page = client.get("/auth/vivaion/start")
+            consent_page = client.get("/api/v1/auth/vivaion/start")
             assert consent_page.status_code == 200
             assert "não cria perfil profissional" in consent_page.text
             assert "Sua senha não será copiada" in consent_page.text
@@ -113,7 +113,7 @@ def test_signup_requires_explicit_consent_before_oidc_and_provisions_only_after_
             )
             assert accepted.status_code == 200
             callback = client.get(
-                "/auth/vivaion/callback?code=synthetic&state=signed-test-state",
+                "/api/v1/auth/vivaion/callback?code=synthetic&state=signed-test-state",
                 follow_redirects=False,
             )
             assert callback.status_code == 303
@@ -132,12 +132,12 @@ def test_signup_cancel_invalidates_pending_consent_without_oidc_or_provisioning(
     engine, app, _raw_session, _raw_csrf = setup_link_client(monkeypatch)
     try:
         with TestClient(app, base_url=ORIGIN) as client:
-            consent_page = client.get("/auth/vivaion/start")
+            consent_page = client.get("/api/v1/auth/vivaion/start")
             assert consent_page.status_code == 200
-            assert 'href="/auth/vivaion/cancel">Cancelar</a>' in consent_page.text
+            assert 'href="/api/v1/auth/vivaion/cancel">Cancelar</a>' in consent_page.text
             token = re.search(r"consent_token:'([A-Za-z0-9_-]+)'", consent_page.text).group(1)
 
-            canceled = client.get("/auth/vivaion/cancel", follow_redirects=False)
+            canceled = client.get("/api/v1/auth/vivaion/cancel", follow_redirects=False)
             assert canceled.status_code == 303
             assert canceled.headers["location"] == "/conta"
 
@@ -168,7 +168,7 @@ def test_oidc_callback_fails_closed_when_token_exchange_fails(monkeypatch):
     app.state.vivaion_oidc_client.authorize_access_token = reject_token_exchange
     try:
         with TestClient(app, base_url=ORIGIN) as client:
-            response = client.get("/auth/vivaion/callback?code=synthetic&state=invalid", follow_redirects=False)
+            response = client.get("/api/v1/auth/vivaion/callback?code=synthetic&state=invalid", follow_redirects=False)
             assert response.status_code == 303
             assert response.headers["location"] == "/conta?auth=unavailable"
             assert "conecta_session" not in response.cookies
@@ -192,7 +192,7 @@ def test_oidc_callback_links_to_the_same_still_authenticated_account(monkeypatch
             before_link = client.get("/api/v1/auth/me")
             assert before_link.status_code == 200
             assert before_link.json()["vivaion_identity"] == {"enabled": True, "linked": False}
-            handoff = client.get("/auth/vivaion/start")
+            handoff = client.get("/api/v1/auth/vivaion/start")
             assert handoff.status_code == 200
             assert "Conecte sua conta existente" in handoff.text
             assert "Autorizo associar minha identidade Vivaion a esta conta Conecta." in handoff.text
@@ -206,7 +206,7 @@ def test_oidc_callback_links_to_the_same_still_authenticated_account(monkeypatch
                 },
             )
             assert response.status_code == 200
-            callback = client.get("/auth/vivaion/callback?code=synthetic&state=signed-test-state", follow_redirects=False)
+            callback = client.get("/api/v1/auth/vivaion/callback?code=synthetic&state=signed-test-state", follow_redirects=False)
             assert callback.status_code == 303
             assert callback.headers["location"] == "/conta/painel?auth=linked"
             after_link = client.get("/api/v1/auth/me")
@@ -236,7 +236,7 @@ def test_authenticated_existing_account_link_callback_persists_identity_without_
             assert started.status_code == 200
             assert client.cookies.get("vivaion_oidc_flow")
             callback = client.get(
-                "/auth/vivaion/callback?code=synthetic&state=signed-test-state",
+                "/api/v1/auth/vivaion/callback?code=synthetic&state=signed-test-state",
                 follow_redirects=False,
             )
             assert callback.status_code == 303
@@ -273,7 +273,7 @@ def test_link_callback_never_reassigns_identity_owned_by_another_account(monkeyp
             started = client.post("/api/v1/auth/vivaion/link", json={"consent": True}, headers=headers)
             assert started.status_code == 200
             callback = client.get(
-                "/auth/vivaion/callback?code=synthetic&state=signed-test-state",
+                "/api/v1/auth/vivaion/callback?code=synthetic&state=signed-test-state",
                 follow_redirects=False,
             )
             assert callback.status_code == 303
@@ -292,13 +292,13 @@ def test_oidc_callback_state_mismatch_does_not_provision_or_link(monkeypatch):
     engine, app, _raw_session, _raw_csrf = setup_link_client(monkeypatch)
     try:
         with TestClient(app, base_url=ORIGIN) as client:
-            page = client.get("/auth/vivaion/start")
+            page = client.get("/api/v1/auth/vivaion/start")
             consent_token = re.search(r"consent_token:'([A-Za-z0-9_-]+)'", page.text).group(1)
             headers = {"Origin": ORIGIN, "X-Conecta-Request": "product", "Content-Type": "application/json"}
             accepted = client.post("/api/v1/auth/vivaion/consent", json={"consent_token": consent_token}, headers=headers)
             assert accepted.status_code == 200
             response = client.get(
-                "/auth/vivaion/callback?code=synthetic&state=attacker-state", follow_redirects=False,
+                "/api/v1/auth/vivaion/callback?code=synthetic&state=attacker-state", follow_redirects=False,
             )
             assert response.status_code == 303
             assert response.headers["location"] == "/conta?auth=unavailable"
@@ -314,19 +314,19 @@ def test_oidc_callback_replay_cannot_create_a_second_account_or_identity(monkeyp
     engine, app, _raw_session, _raw_csrf = setup_link_client(monkeypatch)
     try:
         with TestClient(app, base_url=ORIGIN) as client:
-            page = client.get("/auth/vivaion/start")
+            page = client.get("/api/v1/auth/vivaion/start")
             consent_token = re.search(r"consent_token:'([A-Za-z0-9_-]+)'", page.text).group(1)
             headers = {"Origin": ORIGIN, "X-Conecta-Request": "product", "Content-Type": "application/json"}
             accepted = client.post("/api/v1/auth/vivaion/consent", json={"consent_token": consent_token}, headers=headers)
             assert accepted.status_code == 200
             first = client.get(
-                "/auth/vivaion/callback?code=synthetic&state=signed-test-state", follow_redirects=False,
+                "/api/v1/auth/vivaion/callback?code=synthetic&state=signed-test-state", follow_redirects=False,
             )
             assert first.status_code == 303
             assert first.headers["location"] == "/"
             assert client.cookies.get("conecta_session")
             replay = client.get(
-                "/auth/vivaion/callback?code=synthetic&state=signed-test-state", follow_redirects=False,
+                "/api/v1/auth/vivaion/callback?code=synthetic&state=signed-test-state", follow_redirects=False,
             )
             assert replay.status_code == 303
             assert replay.headers["location"] == "/conta?auth=unavailable"
@@ -353,13 +353,13 @@ def test_oidc_unverified_identity_claims_never_provision(monkeypatch, claim, val
     app.state.vivaion_oidc_client.authorize_access_token = unverified_claims
     try:
         with TestClient(app, base_url=ORIGIN) as client:
-            page = client.get("/auth/vivaion/start")
+            page = client.get("/api/v1/auth/vivaion/start")
             consent_token = re.search(r"consent_token:'([A-Za-z0-9_-]+)'", page.text).group(1)
             headers = {"Origin": ORIGIN, "X-Conecta-Request": "product", "Content-Type": "application/json"}
             accepted = client.post("/api/v1/auth/vivaion/consent", json={"consent_token": consent_token}, headers=headers)
             assert accepted.status_code == 200
             response = client.get(
-                "/auth/vivaion/callback?code=synthetic&state=signed-test-state", follow_redirects=False,
+                "/api/v1/auth/vivaion/callback?code=synthetic&state=signed-test-state", follow_redirects=False,
             )
             assert response.status_code == 303
             assert response.headers["location"] == "/conta?auth=unavailable"
