@@ -152,3 +152,14 @@ def test_linking_requires_a_valid_active_target(session):
         link_vivaion_identity(
             session, claims(), expected_issuer=ISSUER, target_account_id="bad-target",
         )
+
+
+def test_identity_issuer_allows_http_only_for_loopback_sandbox(session):
+    issuer = "http://127.0.0.1:18768"
+    result = resolve_vivaion_identity(session, claims(iss=issuer), expected_issuer=issuer)
+    assert result.created is True
+    assert result.account.status == "active"
+
+    remote_issuer = "http://identity.example.test"
+    with pytest.raises(IdentityResolutionError, match="IDENTITY_ISSUER_INVALID"):
+        resolve_vivaion_identity(session, claims(iss=remote_issuer), expected_issuer=remote_issuer)

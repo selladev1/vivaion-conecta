@@ -33,8 +33,10 @@ class IdentityResolution:
 def _valid_issuer(value: str) -> bool:
     try:
         parsed = urlsplit(value)
+        secure_origin = parsed.scheme == "https"
+        loopback_http = parsed.scheme == "http" and parsed.hostname in {"127.0.0.1", "localhost"}
         return (
-            parsed.scheme == "https"
+            (secure_origin or loopback_http)
             and bool(parsed.hostname)
             and not parsed.username
             and not parsed.password
