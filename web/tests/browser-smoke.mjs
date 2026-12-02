@@ -341,3 +341,40 @@ test('account explains legacy student benefits scheduled for the launch date',as
   await page.getByRole('heading',{name:'Começa em 10 dias'}).waitFor();
   await page.getByText('Seu período gratuito começa em 07/12/2026 e vai até 07/12/2027.',{exact:false}).waitFor();
 });
+
+
+test('Vivaion identity linking requires explicit consent and hands off to OIDC', async () => {
+  let linkPayload;
+  const authorizationUrl = origin + '/synthetic-oidc/authorize?client_id=conecta-hml&scope=openid';
+  const page = await localPage((path, request) => {
+    if (path === '/api/v1/account/overview') return json({
+      account: { email: 'synthetic-link@example.test', status: 'active' },
+      student: { linked: false, benefit_status: 'none', benefit_starts_at: null, benefit_days_until_start: null, benefit_expires_at: null, benefit_days_remaining: null },
+      gamification: { points_total: 0, verified_referrals: 0, points_history: [], badges: [] },
+      student_products: [], course_completions: [], paid_balance: [],
+    });
+    if (path === '/api/v1/auth/me') return json({
+      account_id: 'synthetic-account',
+      vivaion_identity: { enabled: true, linked: false },
+    });
+    if (path === '/api/v1/referrals/code') return json({ referral_url: '' });
+    if (path === '/api/v1/auth/vivaion/link' && request.method() === 'POST') {
+      linkPayload = request.postDataJSON();
+      return json({ authorization_url: authorizationUrl });
+    }
+  });
+
+  await page.goto(origin + '/conta/painel');
+  await page.getByRole('heading', { name: 'Identidade Vivaion' }).waitFor();
+  const consent = page.getByRole('checkbox');
+  const connect = page.getByRole('button', { name: 'Conectar identidade Vivaion' });
+  assert.equal(await connect.isDisabled(), true);
+  await consent.check();
+  assert.equal(await connect.isDisabled(), false);
+  await Promise.all([
+    page.waitForURL(url => url.pathname === '/synthetic-oidc/authorize'),
+    connect.click(),
+  ]);
+  assert.deepEqual(linkPayload, { consent: true });
+  assert.equal(new URL(page.url()).searchParams.get('client_id'), 'conecta-hml');
+});
