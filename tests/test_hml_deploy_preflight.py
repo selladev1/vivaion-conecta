@@ -1,0 +1,72 @@
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+HELPER = ROOT / "ops" / "check-product-hml-target.sh"
+DEPLOY = ROOT / "ops" / "deploy-product-hml.sh"
+DOMAIN = "conecta-hml.vivaion.com.br"
+ORIGIN = f"https://{DOMAIN}/"
+
+
+class ProductHmlPreflightTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.bin = Path(self.temp.name) / "bin"
+        self.bin.mkdir()
+        fake_curl = self.bin / "curl"
+        fake_curl.write_text(
+            "#!/bin/sh\n"
+            "printf '%s|%s|%s' \"${FAKE_STATUS:-200}\" \"${FAKE_EFFECTIVE:-https://conecta-hml.vivaion.com.br/}\" \"${FAKE_REDIRECT:-}\"\n"
+            "exit \"${FAKE_CURL_EXIT:-0}\"\n"
+        )
+        fake_curl.chmod(0o755)
+        self.env = os.environ.copy()
+        self.env["PATH"] = f"{self.bin}:{self.env['PATH']}"
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def run_helper(self, **values):
+        env = self.env.copy()
+        env.update(values)
+        return subprocess.run([str(HELPER)], env=env, text=True, capture_output=True)
+
+    def test_accepts_only_healthy_hml_origin(self):
+        result = self.run_helper()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("preflight passed", result.stdout)
+        self.assertIn("--resolve", HELPER.read_text())
+        self.assertIn('--resolve "${DOMAIN}:443:127.0.0.1"', HELPER.read_text())
+
+    def test_rejects_redirect_to_production_before_deploy_mutations(self):
+        result = self.run_helper(
+            FAKE_STATUS="308",
+            FAKE_REDIRECT="https://conecta.vivaion.com.br/",
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("https://conecta.vivaion.com.br/", result.stderr)
+
+    def test_rejects_invalid_tls_or_unreachable_vhost(self):
+        result = self.run_helper(FAKE_CURL_EXIT="60")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("TLS check failed", result.stderr)
+
+    def test_deploy_runs_preflight_before_any_mutating_step(self):
+        source = DEPLOY.read_text()
+        preflight = source.index('"$SOURCE_DIR/ops/check-product-hml-target.sh"')
+        for marker in (
+            "npm run check",
+            "sudo -u vscdev ln -s",
+            'mkdir -m 0755 "$STAGING"',
+            "alembic -c alembic.ini upgrade head",
+            "install -o root -g root",
+        ):
+            self.assertLess(preflight, source.index(marker), marker)
+
+
+if __name__ == "__main__":
+    unittest.main()

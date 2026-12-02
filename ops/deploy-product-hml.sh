@@ -24,6 +24,9 @@ if [[ -n "$(sudo -u vscdev git -C "$SOURCE_DIR" status --porcelain)" ]]; then
   echo "Source worktree must be clean before release." >&2
   exit 2
 fi
+# Refuse an HML vhost that is unavailable, has invalid TLS, or redirects elsewhere.
+# This must precede frontend builds, source-tree changes, staging, migrations and unit installs.
+"$SOURCE_DIR/ops/check-product-hml-target.sh"
 TARGET="$RELEASES/$SHORT_SHA"
 if [[ -e "$TARGET" ]]; then
   echo "Release directory already exists: $SHORT_SHA" >&2

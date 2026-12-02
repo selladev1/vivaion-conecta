@@ -32,7 +32,7 @@ pip install -r requirements.lock
 cd web && npm ci && npm run check && npm run build
 ```
 
-O processo de publicacao em HML usa `ops/deploy-product-hml.sh`, aceita apenas worktree isolada e aplica migracoes somente ao banco `vivaion_conecta_hml`. Nao execute contra o banco do Dashboard/Student.
+O processo de publicacao em HML usa `ops/deploy-product-hml.sh`, aceita apenas worktree isolada e aplica migracoes somente ao banco `vivaion_conecta_hml`. Nao execute contra o banco do Dashboard/Student. Antes de qualquer build, staging, migracao ou instalacao de unit, o publisher exige que o vhost local `conecta-hml.vivaion.com.br` tenha TLS valido e responda HTTP 200 sem redirect. Se o host estiver indisponivel ou redirecionar para producao, o deploy aborta sem mutacoes.
 
 ## Operacao HML
 
