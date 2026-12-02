@@ -192,6 +192,12 @@ def test_oidc_callback_links_to_the_same_still_authenticated_account(monkeypatch
             before_link = client.get("/api/v1/auth/me")
             assert before_link.status_code == 200
             assert before_link.json()["vivaion_identity"] == {"enabled": True, "linked": False}
+            handoff = client.get("/auth/vivaion/start")
+            assert handoff.status_code == 200
+            assert "Conecte sua conta existente" in handoff.text
+            assert "Autorizo associar minha identidade Vivaion a esta conta Conecta." in handoff.text
+            assert "será criada uma conta básica e vazia" not in handoff.text
+            assert client.get("/api/v1/auth/me").status_code == 200
             response = client.post(
                 "/api/v1/auth/vivaion/link", json={"consent": True},
                 headers={

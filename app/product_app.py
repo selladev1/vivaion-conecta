@@ -5627,12 +5627,32 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
         settings = request.app.state.vivaion_oidc_settings
         if client is None or settings is None:
             raise HTTPException(503, "A conexão Vivaion ainda não está disponível")
-        consent_token = secrets.token_urlsafe(32)
-        nonce = secrets.token_urlsafe(24)
         request.session.clear()
-        request.session["vivaion_signup_consent_token"] = consent_token
+        nonce = secrets.token_urlsafe(24)
         request.state.vivaion_consent_nonce = nonce
-        html = f"""<!doctype html>
+        raw_session = request.cookies.get("conecta_session", "")
+        with session_factory() as db:
+            authenticated = bool(raw_session and get_session(db, raw_session))
+
+        if authenticated:
+            html = f"""<!doctype html>
+<html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Conectar conta existente — Vivaion Conecta</title>
+<style>body{{font:16px system-ui,sans-serif;background:#071d3b;color:#f5f8ff;margin:0;min-height:100vh;display:grid;place-items:center}}main{{max-width:600px;margin:24px;padding:32px;border:1px solid #385677;border-radius:18px;background:#0c2b4d}}h1{{font-size:1.7rem}}p{{line-height:1.6}}button{{border:0;border-radius:8px;padding:13px 18px;background:#ffad69;color:#082342;font-weight:700;cursor:pointer}}button:disabled{{opacity:.55;cursor:not-allowed}}a{{color:#b5d8ee;margin-left:16px}}#status{{color:#ffc0a9}}label{{display:flex;gap:10px;align-items:flex-start;margin:22px 0;line-height:1.5}}label input{{margin-top:4px}}</style>
+<main><p>VIVAION CONECTA</p><h1>Conecte sua conta existente</h1>
+<p>Detectamos uma sessão ativa do Conecta neste navegador. Se esta é a conta que você quer manter, autorize associá-la à sua identidade Vivaion. Vamos confirmar sua identidade Vivaion antes de salvar o vínculo.</p>
+<p>O Conecta não receberá sua senha Vivaion. Esta ação não cria outra conta, não transfere dados entre contas e não concede consentimento de marketing. Se o vínculo já pertencer a outra conta, ele será preservado e a conexão será recusada.</p>
+<label><input id="consent" type="checkbox">Autorizo associar minha identidade Vivaion a esta conta Conecta.</label>
+<p id="status" role="status"></p><button id="continue" type="button" disabled>Conectar conta existente</button><a href="/auth/vivaion/cancel">Cancelar</a></main>
+<script nonce="{nonce}">
+const button=document.querySelector('#continue'), consent=document.querySelector('#consent'), status=document.querySelector('#status');
+consent.addEventListener('change',()=>{{button.disabled=!consent.checked}});
+button.addEventListener('click',async()=>{{if(!consent.checked)return;button.disabled=true;status.textContent='Conectando com a Vivaion…';try{{const csrf=document.cookie.split('; ').find(part=>part.startsWith('conecta_csrf='))?.slice('conecta_csrf='.length);if(!csrf)throw new Error();const response=await fetch('/api/v1/auth/vivaion/link',{{method:'POST',credentials:'same-origin',headers:{{'Content-Type':'application/json','X-Conecta-Request':'product','X-CSRF-Token':decodeURIComponent(csrf)}},body:JSON.stringify({{consent:true}})}});const data=await response.json();if(!response.ok||!data.authorization_url)throw new Error();window.location.assign(data.authorization_url)}}catch{{button.disabled=!consent.checked;status.textContent='Não foi possível iniciar agora. Atualize a página e tente novamente.'}}}});
+</script></html>"""
+        else:
+            consent_token = secrets.token_urlsafe(32)
+            request.session["vivaion_signup_consent_token"] = consent_token
+            html = f"""<!doctype html>
 <html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Conectar com Vivaion</title>
 <style>body{{font:16px system-ui,sans-serif;background:#071d3b;color:#f5f8ff;margin:0;min-height:100vh;display:grid;place-items:center}}main{{max-width:600px;margin:24px;padding:32px;border:1px solid #385677;border-radius:18px;background:#0c2b4d}}h1{{font-size:1.7rem}}p{{line-height:1.6}}button{{border:0;border-radius:8px;padding:13px 18px;background:#ffad69;color:#082342;font-weight:700;cursor:pointer}}a{{color:#b5d8ee;margin-left:16px}}#status{{color:#ffc0a9}}</style>
