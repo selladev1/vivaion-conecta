@@ -8,6 +8,7 @@ import hmac
 import httpx
 import ipaddress
 import json
+import logging
 import os
 import secrets
 import uuid
@@ -65,6 +66,9 @@ from app.services.auth import (
     hash_password,
     verify_email,
 )
+
+
+logger = logging.getLogger(__name__)
 
 
 class VerificationMailer(Protocol):
@@ -5717,9 +5721,11 @@ button.addEventListener('click',async()=>{{button.disabled=true;status.textConte
                     raw_session, raw_csrf, _row = create_session(db, resolution.account.id)
                 response = RedirectResponse("/", status_code=303)
         except IdentityResolutionError as exc:
+            logger.info("Vivaion OIDC callback rejected: %s", exc.code)
             safe_code = "account_link_required" if exc.code == "IDENTITY_ACCOUNT_LINK_REQUIRED" else "unavailable"
             response = RedirectResponse(f"/conta?auth={safe_code}", status_code=303)
-        except Exception:
+        except Exception as exc:
+            logger.warning("Vivaion OIDC callback failed (%s)", type(exc).__name__)
             response = RedirectResponse("/conta?auth=unavailable", status_code=303)
 
         if raw_session and raw_csrf:
