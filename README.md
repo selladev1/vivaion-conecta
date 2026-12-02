@@ -32,7 +32,7 @@ pip install -r requirements.lock
 cd web && npm ci && npm run check && npm run build
 ```
 
-O processo de publicacao em HML usa `ops/deploy-product-hml.sh`, aceita apenas worktree isolada e aplica migracoes somente ao banco `vivaion_conecta_hml`. Nao execute contra o banco do Dashboard/Student. Antes de qualquer build, staging, migracao ou instalacao de unit, o publisher exige que o vhost local `conecta-hml.vivaion.com.br` tenha TLS valido e responda HTTP 200 sem redirect. Se o host estiver indisponivel ou redirecionar para producao, o deploy aborta sem mutacoes.
+O processo de publicacao em HML usa `ops/deploy-product-hml.sh`, aceita apenas worktree isolada e aplica migracoes somente ao banco `vivaion_conecta_hml`. Nao execute contra o banco do Dashboard/Student. Antes de qualquer build, staging ou migracao, o publisher exige que o vhost local `conecta-hml.vivaion.com.br` tenha TLS valido e responda HTTP 200 sem redirect; tambem recusa timers/servicos HML de efeitos externos ativos. Antes da primeira migracao, cria e verifica um dump completo do banco HML em `/srv/vivaion-conecta/product-hml/rollback/<commit>`. Em falha, `ops/rollback-product-hml.sh <commit>` restaura o banco e release anterior, com healthcheck. Depois da ativacao, o comando manual e `sudo /srv/vivaion-conecta/product-hml/current/ops/rollback-product-hml.sh <commit-completo>`. A ativacao HML nao liga jobs de e-mail, benefícios, sincronizacao ou egress externo; esses jobs requerem sink/configuracao isolada e ativacao operacional separada.
 
 ## Operacao HML
 
