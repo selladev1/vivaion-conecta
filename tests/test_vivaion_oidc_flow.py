@@ -159,3 +159,68 @@ def test_oidc_callback_links_to_the_same_still_authenticated_account(monkeypatch
             assert identity.subject == "opaque-vivaion-subject-test"
     finally:
         engine.dispose()
+
+
+def test_authenticated_existing_account_link_callback_persists_identity_without_replacing_session(monkeypatch):
+    engine, app, raw_session, raw_csrf = setup_link_client(monkeypatch)
+    try:
+        with TestClient(app, base_url=ORIGIN) as client:
+            client.cookies.set("conecta_session", raw_session)
+            client.cookies.set("conecta_csrf", raw_csrf)
+            headers = {
+                "Origin": ORIGIN, "X-Conecta-Request": "product",
+                "Content-Type": "application/json", "X-CSRF-Token": raw_csrf,
+            }
+            started = client.post("/api/v1/auth/vivaion/link", json={"consent": True}, headers=headers)
+            assert started.status_code == 200
+            assert client.cookies.get("vivaion_oidc_flow")
+            callback = client.get(
+                "/auth/vivaion/callback?code=synthetic&state=signed-test-state",
+                follow_redirects=False,
+            )
+            assert callback.status_code == 303
+            assert callback.headers["location"] == "/conta/painel?auth=linked"
+            assert client.cookies.get("conecta_session") == raw_session
+
+        with Session(engine) as db:
+            identity = db.query(ExternalIdentity).filter_by(subject="opaque-vivaion-subject-test").one()
+            account = db.get(Account, identity.account_id)
+            assert account.email_normalized == "legacy@example.test"
+            assert db.query(Account).count() == 1
+    finally:
+        engine.dispose()
+
+
+def test_link_callback_never_reassigns_identity_owned_by_another_account(monkeypatch):
+    engine, app, raw_session, raw_csrf = setup_link_client(monkeypatch)
+    owner_id = uuid.uuid4()
+    try:
+        with Session(engine) as db, db.begin():
+            db.add(Account(id=owner_id, email_normalized="identity-owner@example.test", status="active"))
+            db.add(ExternalIdentity(
+                id=uuid.uuid4(), account_id=owner_id,
+                issuer="https://identity.example.test",
+                subject="opaque-vivaion-subject-test", provider="vivaion_oidc",
+            ))
+        with TestClient(app, base_url=ORIGIN) as client:
+            client.cookies.set("conecta_session", raw_session)
+            client.cookies.set("conecta_csrf", raw_csrf)
+            headers = {
+                "Origin": ORIGIN, "X-Conecta-Request": "product",
+                "Content-Type": "application/json", "X-CSRF-Token": raw_csrf,
+            }
+            started = client.post("/api/v1/auth/vivaion/link", json={"consent": True}, headers=headers)
+            assert started.status_code == 200
+            callback = client.get(
+                "/auth/vivaion/callback?code=synthetic&state=signed-test-state",
+                follow_redirects=False,
+            )
+            assert callback.status_code == 303
+            assert callback.headers["location"] == "/conta?auth=unavailable"
+
+        with Session(engine) as db:
+            identity = db.query(ExternalIdentity).filter_by(subject="opaque-vivaion-subject-test").one()
+            assert identity.account_id == owner_id
+            assert db.query(Account).count() == 2
+    finally:
+        engine.dispose()
