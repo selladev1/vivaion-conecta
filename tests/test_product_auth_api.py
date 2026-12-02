@@ -215,6 +215,19 @@ def test_registration_is_generic_for_duplicate_email_and_rolls_back_if_mail_fail
     engine.dispose()
 
 
+def test_registration_requires_canonical_vivaion_identity_when_oidc_is_enabled(setup_api):
+    engine, mailer, client = setup_api
+    client.app.state.vivaion_oidc_settings = object()
+    response = client.post("/api/v1/auth/register", json={
+        "email": "canonical-only@example.test", "password": "a-long-password-for-testing",
+    }, headers=WRITE_HEADERS)
+    assert response.status_code == 409
+    assert "identidade Vivaion" in response.json()["detail"]
+    assert mailer.sent == []
+    with Session(engine) as db:
+        assert db.scalar(select(Account).where(Account.email_normalized == "canonical-only@example.test")) is None
+
+
 def test_unverified_or_wrong_password_login_is_generic(setup_api):
     _engine, _mailer, client = setup_api
     payload = {"email": "not-yet@example.test", "password": "a-long-password-for-testing"}

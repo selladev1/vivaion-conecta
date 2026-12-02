@@ -71,6 +71,21 @@ async function localPage(responder) {
   page.setDefaultTimeout(5000);
   return page;
 }
+test('new Conecta accounts use Vivaion identity when OIDC is enabled',async()=>{
+  const page=await localPage(path=>{
+    if(path==='/api/v1/auth/vivaion/status')return json({enabled:true});
+    if(path==='/api/v1/auth/me')return json({detail:'Autenticação necessária'},401);
+  });
+  await page.goto(origin+'/conta?mode=register');
+  await page.getByRole('heading',{name:'Comece seu cadastro.'}).waitFor();
+  const signup=page.getByRole('link',{name:/Criar com a identidade Vivaion/});
+  await signup.waitFor();
+  assert.equal(await signup.getAttribute('href'),'/auth/vivaion/start');
+  assert.equal(await page.locator('form').count(),0,'local email/password registration is hidden for canonical signup');
+  assert.equal(await page.getByRole('textbox',{name:'E-mail'}).count(),0);
+  await page.context().close();
+});
+
 test('search paginates and retains submitted filters', async () => {
   /** @type {{query: string, page: number}[]} */
   const searches=[];

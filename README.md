@@ -9,6 +9,7 @@ Aplicacao web para descoberta de profissionais, cadastro privado, verificacao do
 - PostgreSQL isolado, migrações Alembic (`alembic/`).
 - Arquivos profissionais em armazenamento privado, com verificacao antimalware antes da revisao.
 - Login e sessoes proprios do Conecta. A plataforma Student nao recebe senha do Conecta nem acesso ao banco do Conecta.
+- Com `VIVAION_OIDC_ENABLED=1`, novos cadastros passam obrigatoriamente pelo provedor canônico Vivaion; o Conecta cria apenas uma conta básica e vazia após consentimento. A criação local por e-mail/senha é recusada nesse modo, enquanto contas existentes podem entrar com suas credenciais e vincular explicitamente a identidade Vivaion.
 - A integracao Student usa identificador CPF protegido por HMAC e eventos idempotentes; documentos e dados de perfil nao sao sincronizados.
 
 ## Regras de produto implementadas

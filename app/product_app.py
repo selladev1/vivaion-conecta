@@ -5522,6 +5522,11 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
 
     @app.post("/api/v1/auth/register", status_code=202)
     def register(data: RegistrationInput):
+        if app.state.vivaion_oidc_settings is not None:
+            raise HTTPException(
+                409,
+                "Crie sua conta com a identidade Vivaion para manter um único acesso.",
+            )
         if app.state.mailer is None:
             raise HTTPException(503, "Cadastro temporariamente indisponível")
         try:
