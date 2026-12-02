@@ -2,6 +2,8 @@ from urllib.parse import urlparse
 import re
 import uuid
 
+import pytest
+
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
@@ -25,6 +27,7 @@ class FakeOidcClient:
 
     async def authorize_access_token(self, request):
         assert request.session.get("state") == "signed-test-state"
+        assert request.query_params.get("state") == request.session.get("state")
         return {"userinfo": {
             "iss": "https://identity.example.test",
             "sub": "opaque-vivaion-subject-test",
@@ -243,5 +246,89 @@ def test_link_callback_never_reassigns_identity_owned_by_another_account(monkeyp
             identity = db.query(ExternalIdentity).filter_by(subject="opaque-vivaion-subject-test").one()
             assert identity.account_id == owner_id
             assert db.query(Account).count() == 2
+    finally:
+        engine.dispose()
+
+
+
+def test_oidc_callback_state_mismatch_does_not_provision_or_link(monkeypatch):
+    engine, app, _raw_session, _raw_csrf = setup_link_client(monkeypatch)
+    try:
+        with TestClient(app, base_url=ORIGIN) as client:
+            page = client.get("/auth/vivaion/start")
+            consent_token = re.search(r"consent_token:'([A-Za-z0-9_-]+)'", page.text).group(1)
+            headers = {"Origin": ORIGIN, "X-Conecta-Request": "product", "Content-Type": "application/json"}
+            accepted = client.post("/api/v1/auth/vivaion/consent", json={"consent_token": consent_token}, headers=headers)
+            assert accepted.status_code == 200
+            response = client.get(
+                "/auth/vivaion/callback?code=synthetic&state=attacker-state", follow_redirects=False,
+            )
+            assert response.status_code == 303
+            assert response.headers["location"] == "/conta?auth=unavailable"
+            assert "conecta_session" not in response.cookies
+        with Session(engine) as db:
+            assert db.query(Account).count() == 1
+            assert db.query(ExternalIdentity).count() == 0
+    finally:
+        engine.dispose()
+
+
+def test_oidc_callback_replay_cannot_create_a_second_account_or_identity(monkeypatch):
+    engine, app, _raw_session, _raw_csrf = setup_link_client(monkeypatch)
+    try:
+        with TestClient(app, base_url=ORIGIN) as client:
+            page = client.get("/auth/vivaion/start")
+            consent_token = re.search(r"consent_token:'([A-Za-z0-9_-]+)'", page.text).group(1)
+            headers = {"Origin": ORIGIN, "X-Conecta-Request": "product", "Content-Type": "application/json"}
+            accepted = client.post("/api/v1/auth/vivaion/consent", json={"consent_token": consent_token}, headers=headers)
+            assert accepted.status_code == 200
+            first = client.get(
+                "/auth/vivaion/callback?code=synthetic&state=signed-test-state", follow_redirects=False,
+            )
+            assert first.status_code == 303
+            assert first.headers["location"] == "/"
+            assert client.cookies.get("conecta_session")
+            replay = client.get(
+                "/auth/vivaion/callback?code=synthetic&state=signed-test-state", follow_redirects=False,
+            )
+            assert replay.status_code == 303
+            assert replay.headers["location"] == "/conta?auth=unavailable"
+        with Session(engine) as db:
+            assert db.query(Account).count() == 2
+            assert db.query(ExternalIdentity).filter_by(subject="opaque-vivaion-subject-test").count() == 1
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.parametrize(
+    ("claim", "value"),
+    [("email_verified", False), ("vivaion_cpf_verified", False)],
+)
+def test_oidc_unverified_identity_claims_never_provision(monkeypatch, claim, value):
+    engine, app, _raw_session, _raw_csrf = setup_link_client(monkeypatch)
+    original = app.state.vivaion_oidc_client.authorize_access_token
+
+    async def unverified_claims(request):
+        token = await original(request)
+        token["userinfo"][claim] = value
+        return token
+
+    app.state.vivaion_oidc_client.authorize_access_token = unverified_claims
+    try:
+        with TestClient(app, base_url=ORIGIN) as client:
+            page = client.get("/auth/vivaion/start")
+            consent_token = re.search(r"consent_token:'([A-Za-z0-9_-]+)'", page.text).group(1)
+            headers = {"Origin": ORIGIN, "X-Conecta-Request": "product", "Content-Type": "application/json"}
+            accepted = client.post("/api/v1/auth/vivaion/consent", json={"consent_token": consent_token}, headers=headers)
+            assert accepted.status_code == 200
+            response = client.get(
+                "/auth/vivaion/callback?code=synthetic&state=signed-test-state", follow_redirects=False,
+            )
+            assert response.status_code == 303
+            assert response.headers["location"] == "/conta?auth=unavailable"
+            assert "conecta_session" not in response.cookies
+        with Session(engine) as db:
+            assert db.query(Account).count() == 1
+            assert db.query(ExternalIdentity).count() == 0
     finally:
         engine.dispose()
