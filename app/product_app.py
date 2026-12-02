@@ -5687,12 +5687,12 @@ button.addEventListener('click',async()=>{{button.disabled=true;status.textConte
         link_target_id = request.session.pop("vivaion_link_target_account_id", None)
         link_session_id = request.session.pop("vivaion_link_session_id", None)
         signup_consented = request.session.pop("vivaion_oidc_signup_consent", False) is True
+        raw_session = raw_csrf = None
         try:
             token = await client.authorize_access_token(request)
             claims = token.get("userinfo")
             if claims is None or not isinstance(claims, dict):
                 raise ValueError("OIDC_USERINFO_MISSING")
-            raw_session = raw_csrf = None
             if link_target_id or link_session_id:
                 if not link_target_id or not link_session_id:
                     raise IdentityResolutionError("IDENTITY_LINK_SESSION_INVALID")

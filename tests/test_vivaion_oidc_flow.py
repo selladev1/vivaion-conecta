@@ -125,6 +125,27 @@ def test_signup_requires_explicit_consent_before_oidc_and_provisions_only_after_
         engine.dispose()
 
 
+def test_oidc_callback_fails_closed_when_token_exchange_fails(monkeypatch):
+    engine, app, _raw_session, _raw_csrf = setup_link_client(monkeypatch)
+
+    async def reject_token_exchange(_request):
+        raise ValueError("synthetic token exchange failure")
+
+    app.state.vivaion_oidc_client.authorize_access_token = reject_token_exchange
+    try:
+        with TestClient(app, base_url=ORIGIN) as client:
+            response = client.get("/auth/vivaion/callback?code=synthetic&state=invalid", follow_redirects=False)
+            assert response.status_code == 303
+            assert response.headers["location"] == "/conta?auth=unavailable"
+            assert "conecta_session" not in response.cookies
+            assert "conecta_csrf" not in response.cookies
+        with Session(engine) as db:
+            assert db.query(Account).count() == 1
+            assert db.query(ExternalIdentity).count() == 0
+    finally:
+        engine.dispose()
+
+
 def test_oidc_callback_links_to_the_same_still_authenticated_account(monkeypatch):
     engine, app, raw_session, raw_csrf = setup_link_client(monkeypatch)
     try:
