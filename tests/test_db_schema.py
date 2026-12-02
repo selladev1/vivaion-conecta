@@ -21,7 +21,7 @@ def test_product_metadata_creates_complete_isolated_schema_on_sqlite():
         "professional_requirements", "profile_versions", "provider_events", "referral_attributions",
         "review_decisions", "service_review_invitations", "service_reviews", "staff_memberships",
         "student_affiliations", "student_benefit_ledger_entries", "student_course_catalog_mappings", "student_course_completions",
-        "student_product_benefits", "profile_version_document_references",
+        "student_product_benefits", "profile_version_document_references", "vivaion_logout_events",
     }
 
 

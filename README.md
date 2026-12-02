@@ -10,6 +10,7 @@ Aplicacao web para descoberta de profissionais, cadastro privado, verificacao do
 - Arquivos profissionais em armazenamento privado, com verificacao antimalware antes da revisao.
 - Login e sessoes proprios do Conecta. A plataforma Student nao recebe senha do Conecta nem acesso ao banco do Conecta.
 - Com `VIVAION_OIDC_ENABLED=1`, novos cadastros passam obrigatoriamente pelo provedor canônico Vivaion; o Conecta cria apenas uma conta básica e vazia após consentimento. A criação local por e-mail/senha é recusada nesse modo, enquanto contas existentes podem entrar com suas credenciais e vincular explicitamente a identidade Vivaion.
+- O endpoint servidor-servidor `POST /api/v1/auth/backchannel-logout` valida Logout Tokens OIDC RS256 pelo JWKS do issuer, audience do client Conecta, janela temporal, evento e `jti`; registra o identificador deduplicado e revoga as sessões locais do subject mapeado. Reentrega válida recebe 204 sem revogar sessões criadas depois do primeiro evento. A migration `0043_vivaion_backchannel_logout` precisa ser aplicada antes de habilitar o endpoint; registrar o callback no Identity Provider e validar a configuração isolada antes de ativar. Tokens e claims não são registrados em log.
 - A integracao Student usa identificador CPF protegido por HMAC e eventos idempotentes; documentos e dados de perfil nao sao sincronizados.
 
 ## Regras de produto implementadas

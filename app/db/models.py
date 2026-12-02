@@ -202,6 +202,16 @@ class StaffMembership(Base):
     __table_args__ = (CheckConstraint("role IN ('reviewer','admin')", name="ck_staff_membership_role"),)
 
 
+class VivaionLogoutEvent(Base):
+    __tablename__ = "vivaion_logout_events"
+
+    jti_sha256: Mapped[str] = mapped_column(String(64), primary_key=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (Index("ix_vivaion_logout_events_expires_at", "expires_at"),)
+
+
 class ExternalIdentity(Base):
     __tablename__ = "external_identities"
 

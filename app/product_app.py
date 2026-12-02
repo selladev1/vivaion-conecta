@@ -24,7 +24,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from pathlib import Path
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
-from sqlalchemy import select, and_, or_, func, text
+from sqlalchemy import select, and_, or_, func, text, update
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -34,7 +34,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from app.db.session import create_product_engine, create_session_factory
 from app.commercial_access import commercial_entitlement_accessible
 from app.db.models import (
-    Account, AccountBillingProfile, AccountContact, AccountCredential, AccountSession, AccountNotification, AccountReferralCode, AuditEvent, BenefitRule, CommercialCheckoutAttempt, CommercialEntitlement, CommercialPayment, CommercialSubscription, CommercialSubscriptionOperation, CommercialSubscriptionPolicy, DashboardAdminRequest, DashboardReviewerLink, EmailOutbox, EmailVerificationToken, ExternalIdentity, GamificationBadgeEvent, GamificationConfig, GamificationPointEntry, PasswordSetupToken, PasswordResetToken, ReferralAttribution, ServiceReview, ServiceReviewInvitation,
+    Account, AccountBillingProfile, AccountContact, AccountCredential, AccountSession, VivaionLogoutEvent, AccountNotification, AccountReferralCode, AuditEvent, BenefitRule, CommercialCheckoutAttempt, CommercialEntitlement, CommercialPayment, CommercialSubscription, CommercialSubscriptionOperation, CommercialSubscriptionPolicy, DashboardAdminRequest, DashboardReviewerLink, EmailOutbox, EmailVerificationToken, ExternalIdentity, GamificationBadgeEvent, GamificationConfig, GamificationPointEntry, PasswordSetupToken, PasswordResetToken, ReferralAttribution, ServiceReview, ServiceReviewInvitation,
     ProfessionalDocument, ProfessionalProfile, ProfessionalRequirement, ProfileVersion, ProfileVersionDocumentReference, ProviderEvent, ReviewDecision, StaffMembership,
     StudentAffiliation, StudentCourseCatalogMapping, StudentCourseCompletion, StudentProductBenefit, StudentBenefitLedgerEntry, PaidCycleCredit, PaidCycleCreditEvent,
 )
@@ -56,6 +56,7 @@ from app.services.documents import MAX_DOCUMENT_BYTES, detect_media_type, remove
 from app.services.professionals import decide_profile_version, submit_profile_version
 from app.services.professional_review_checks import build_professional_pre_review
 from app.services.vivaion_identity import IdentityResolutionError, link_vivaion_identity, resolve_vivaion_identity
+from app.services.vivaion_backchannel_logout import verify_vivaion_logout_token
 from app.services.vivaion_oidc import load_vivaion_oidc_settings, register_vivaion_oidc_client
 from app.services.auth import (
     authenticate,
@@ -777,14 +778,15 @@ class ProductRequestGuard(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
         if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
             signed_student_event = request.method == "POST" and request.url.path == "/api/v1/integrations/vivaion/events"
+            signed_identity_logout = request.method == "POST" and request.url.path == "/api/v1/auth/backchannel-logout"
             signed_eduzz_event = request.method == "POST" and request.url.path == "/api/v1/integrations/eduzz/webhook"
             appmax_event = request.method == "POST" and request.url.path == "/api/v1/integrations/appmax/webhook"
             appmax_validation = request.method == "POST" and request.url.path == "/api/v1/integrations/appmax/validate"
             signed_dashboard_admin = request.url.path.startswith("/api/v1/admin/") and bool(request.headers.get("x-conecta-dashboard-signature"))
             document_upload = request.method == "POST" and request.url.path == "/api/v1/professionals/documents"
-            if not signed_student_event and not signed_eduzz_event and not appmax_event and not appmax_validation and not signed_dashboard_admin and request.headers.get("origin") not in self.origins:
+            if not signed_student_event and not signed_identity_logout and not signed_eduzz_event and not appmax_event and not appmax_validation and not signed_dashboard_admin and request.headers.get("origin") not in self.origins:
                 return JSONResponse({"detail": "Origem não autorizada"}, 403, headers={"Cache-Control": "no-store"})
-            if not signed_student_event and not signed_eduzz_event and not appmax_event and not appmax_validation and not signed_dashboard_admin and request.headers.get("x-conecta-request") != "product":
+            if not signed_student_event and not signed_identity_logout and not signed_eduzz_event and not appmax_event and not appmax_validation and not signed_dashboard_admin and request.headers.get("x-conecta-request") != "product":
                 return JSONResponse({"detail": "Cabeçalho de requisição ausente"}, 403)
             content_type = request.headers.get("content-type", "").split(";")[0].strip().lower()
             if document_upload:
@@ -792,8 +794,9 @@ class ProductRequestGuard(BaseHTTPMiddleware):
                     return JSONResponse({"detail": "Envie o documento como application/octet-stream"}, 415)
                 max_body_size = MAX_DOCUMENT_BYTES
             else:
-                if content_type != "application/json":
-                    return JSONResponse({"detail": "Use application/json"}, 415)
+                expected_content_type = "application/x-www-form-urlencoded" if signed_identity_logout else "application/json"
+                if content_type != expected_content_type:
+                    return JSONResponse({"detail": "Tipo de conteúdo inválido"}, 415)
                 max_body_size = 65536 if signed_eduzz_event or appmax_event else 16384
             size = 0
             chunks = []
@@ -6718,6 +6721,49 @@ button.addEventListener('click',async()=>{{button.disabled=true;status.textConte
                 },
             ))
             return {"document_id": str(document.id), "scan_status": scan_status, "outcome": outcome}
+
+    @app.post("/api/v1/auth/backchannel-logout")
+    async def vivaion_backchannel_logout(request: Request):
+        settings = request.app.state.vivaion_oidc_settings
+        if settings is None:
+            raise HTTPException(503, "Logout OIDC não configurado")
+        raw_body = await request.body()
+        if len(raw_body) > 8192:
+            raise HTTPException(413, "Corpo muito grande")
+        try:
+            from urllib.parse import parse_qs
+            fields = parse_qs(raw_body.decode("ascii"), keep_blank_values=True, strict_parsing=True)
+            tokens = fields.get("logout_token", [])
+            if len(fields) != 1 or len(tokens) != 1 or not tokens[0] or len(tokens[0]) > 7000:
+                raise ValueError("LOGOUT_FORM_INVALID")
+            claims = verify_vivaion_logout_token(
+                tokens[0], issuer=settings.issuer, client_id=settings.client_id,
+            )
+        except Exception:
+            raise HTTPException(400, "Logout Token inválido") from None
+
+        digest = hashlib.sha256(str(claims["jti"]).encode("utf-8")).hexdigest()
+        expires_at = datetime.fromtimestamp(int(claims["exp"]), tz=timezone.utc)
+        now = datetime.now(timezone.utc)
+        try:
+            with session_factory() as db, db.begin():
+                if db.get(VivaionLogoutEvent, digest) is None:
+                    db.add(VivaionLogoutEvent(jti_sha256=digest, expires_at=expires_at))
+                    db.flush()
+                    account_ids = db.scalars(select(ExternalIdentity.account_id).where(
+                        ExternalIdentity.issuer == settings.issuer,
+                        ExternalIdentity.subject == claims["sub"],
+                    )).all()
+                    if account_ids:
+                        db.execute(
+                            update(AccountSession)
+                            .where(AccountSession.account_id.in_(account_ids), AccountSession.revoked_at.is_(None))
+                            .values(revoked_at=now)
+                        )
+        except Exception as exc:
+            logger.warning("Vivaion back-channel logout persistence failed (%s)", type(exc).__name__)
+            raise HTTPException(503, "Logout temporariamente indisponível") from None
+        return Response(status_code=204)
 
     @app.post("/api/v1/auth/logout")
     def logout(request: Request, response: Response):
