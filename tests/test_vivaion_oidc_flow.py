@@ -128,6 +128,37 @@ def test_signup_requires_explicit_consent_before_oidc_and_provisions_only_after_
         engine.dispose()
 
 
+def test_signup_cancel_invalidates_pending_consent_without_oidc_or_provisioning(monkeypatch):
+    engine, app, _raw_session, _raw_csrf = setup_link_client(monkeypatch)
+    try:
+        with TestClient(app, base_url=ORIGIN) as client:
+            consent_page = client.get("/auth/vivaion/start")
+            assert consent_page.status_code == 200
+            assert 'href="/auth/vivaion/cancel">Cancelar</a>' in consent_page.text
+            token = re.search(r"consent_token:'([A-Za-z0-9_-]+)'", consent_page.text).group(1)
+
+            canceled = client.get("/auth/vivaion/cancel", follow_redirects=False)
+            assert canceled.status_code == 303
+            assert canceled.headers["location"] == "/conta"
+
+            stale_consent = client.post(
+                "/api/v1/auth/vivaion/consent",
+                json={"consent_token": token},
+                headers={
+                    "Origin": ORIGIN, "X-Conecta-Request": "product",
+                    "Content-Type": "application/json",
+                },
+            )
+            assert stale_consent.status_code == 403
+            assert not client.cookies.get("vivaion_oidc_flow")
+
+        with Session(engine) as db:
+            assert db.query(Account).count() == 1
+            assert db.query(ExternalIdentity).count() == 0
+    finally:
+        engine.dispose()
+
+
 def test_oidc_callback_fails_closed_when_token_exchange_fails(monkeypatch):
     engine, app, _raw_session, _raw_csrf = setup_link_client(monkeypatch)
 

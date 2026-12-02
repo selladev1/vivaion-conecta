@@ -5636,12 +5636,19 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
 <main><p>VIVAION CONECTA</p><h1>Entrar com sua conta Vivaion</h1>
 <p>Ao continuar, você autoriza a Vivaion a entrar no Conecta com sua identidade verificada. Se ainda não existir uma conta Conecta vinculada, será criada uma conta básica e vazia para você.</p>
 <p>Essa conta não cria perfil profissional, matrícula, acesso acadêmico, publicação nem consentimento de marketing. Sua senha não será copiada ou compartilhada com o Conecta.</p>
-<p id="status" role="status"></p><button id="continue" type="button">Continuar e autorizar</button><a href="/conta">Cancelar</a></main>
+<p id="status" role="status"></p><button id="continue" type="button">Continuar e autorizar</button><a href="/auth/vivaion/cancel">Cancelar</a></main>
 <script nonce="{nonce}">
 const button=document.querySelector('#continue'), status=document.querySelector('#status');
 button.addEventListener('click',async()=>{{button.disabled=true;status.textContent='Conectando com a Vivaion…';try{{const response=await fetch('/api/v1/auth/vivaion/consent',{{method:'POST',credentials:'same-origin',headers:{{'Content-Type':'application/json','X-Conecta-Request':'product'}},body:JSON.stringify({{consent_token:'{consent_token}'}})}});const data=await response.json();if(!response.ok||!data.authorization_url)throw new Error();window.location.assign(data.authorization_url)}}catch{{button.disabled=false;status.textContent='Não foi possível iniciar agora. Atualize a página e tente novamente.'}}}});
 </script></html>"""
         response = HTMLResponse(html)
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @app.get("/auth/vivaion/cancel")
+    async def vivaion_oidc_signup_cancel(request: Request):
+        request.session.clear()
+        response = RedirectResponse("/conta", status_code=303)
         response.headers["Cache-Control"] = "no-store"
         return response
 
