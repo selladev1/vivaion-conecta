@@ -11,7 +11,7 @@ import re
 import uuid
 from urllib.parse import urlsplit
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.db.models import Account, ExternalIdentity
@@ -74,6 +74,14 @@ def _validate_claims(claims: dict[str, object], expected_issuer: str) -> tuple[s
     return subject, normalized_email
 
 
+def _lock_identity_resolution(session: Session, issuer: str, subject: str) -> None:
+    """Serialize create/link callbacks for the same canonical identity on PostgreSQL."""
+    bind = session.get_bind()
+    if bind.dialect.name == "postgresql":
+        lock_key = f"conecta-vivaion-identity:{issuer}:{subject}"
+        session.execute(select(func.pg_advisory_xact_lock(func.hashtext(lock_key))))
+
+
 def _find_identity(session: Session, issuer: str, subject: str) -> ExternalIdentity | None:
     return session.scalar(
         select(ExternalIdentity)
@@ -95,6 +103,7 @@ def resolve_vivaion_identity(
     receives no CPF and stores no CPF fingerprint as a side effect of SSO.
     """
     subject, email = _validate_claims(claims, expected_issuer)
+    _lock_identity_resolution(session, expected_issuer, subject)
     linked = _find_identity(session, expected_issuer, subject)
     if linked is not None:
         account = session.scalar(
@@ -138,6 +147,7 @@ def link_vivaion_identity(
     except (TypeError, ValueError, AttributeError):
         raise IdentityResolutionError("IDENTITY_LINK_TARGET_INVALID") from None
 
+    _lock_identity_resolution(session, expected_issuer, subject)
     account = session.scalar(
         select(Account).where(Account.id == account_uuid).with_for_update()
     )
