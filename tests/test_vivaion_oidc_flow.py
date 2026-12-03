@@ -99,6 +99,8 @@ def test_signup_requires_explicit_consent_before_oidc_and_provisions_only_after_
             assert "Sua senha não será copiada" in consent_page.text
             nonce = consent_page.headers["content-security-policy"].split("script-src 'nonce-", 1)[1].split("'", 1)[0]
             assert nonce
+            assert f"style-src 'nonce-{nonce}'" in consent_page.headers["content-security-policy"]
+            assert f'<style nonce="{nonce}">' in consent_page.text
             token = re.search(r"consent_token:'([A-Za-z0-9_-]+)'", consent_page.text).group(1)
             headers = {
                 "Origin": ORIGIN, "X-Conecta-Request": "product",

@@ -826,7 +826,7 @@ class ProductRequestGuard(BaseHTTPMiddleware):
         if request.url.path == "/api/v1/auth/vivaion/start" and getattr(request.state, "vivaion_consent_nonce", None):
             nonce = request.state.vivaion_consent_nonce
             response.headers["Content-Security-Policy"] = (
-                f"default-src 'none'; script-src 'nonce-{nonce}'; "
+                f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; "
                 "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
             )
         else:
@@ -5638,7 +5638,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             html = f"""<!doctype html>
 <html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Conectar conta existente — Vivaion Conecta</title>
-<style>body{{font:16px system-ui,sans-serif;background:#071d3b;color:#f5f8ff;margin:0;min-height:100vh;display:grid;place-items:center}}main{{max-width:600px;margin:24px;padding:32px;border:1px solid #385677;border-radius:18px;background:#0c2b4d}}h1{{font-size:1.7rem}}p{{line-height:1.6}}button{{border:0;border-radius:8px;padding:13px 18px;background:#ffad69;color:#082342;font-weight:700;cursor:pointer}}button:disabled{{opacity:.55;cursor:not-allowed}}a{{color:#b5d8ee;margin-left:16px}}#status{{color:#ffc0a9}}label{{display:flex;gap:10px;align-items:flex-start;margin:22px 0;line-height:1.5}}label input{{margin-top:4px}}</style>
+<style nonce="{nonce}">body{{font:16px system-ui,sans-serif;background:#071d3b;color:#f5f8ff;margin:0;min-height:100vh;display:grid;place-items:center}}main{{max-width:600px;margin:24px;padding:32px;border:1px solid #385677;border-radius:18px;background:#0c2b4d}}h1{{font-size:1.7rem}}p{{line-height:1.6}}button{{border:0;border-radius:8px;padding:13px 18px;background:#ffad69;color:#082342;font-weight:700;cursor:pointer}}button:disabled{{opacity:.55;cursor:not-allowed}}a{{color:#b5d8ee;margin-left:16px}}#status{{color:#ffc0a9}}label{{display:flex;gap:10px;align-items:flex-start;margin:22px 0;line-height:1.5}}label input{{margin-top:4px}}</style>
 <main><p>VIVAION CONECTA</p><h1>Conecte sua conta existente</h1>
 <p>Detectamos uma sessão ativa do Conecta neste navegador. Se esta é a conta que você quer manter, autorize associá-la à sua identidade Vivaion. Vamos confirmar sua identidade Vivaion antes de salvar o vínculo.</p>
 <p>O Conecta não receberá sua senha Vivaion. Esta ação não cria outra conta, não transfere dados entre contas e não concede consentimento de marketing. Se o vínculo já pertencer a outra conta, ele será preservado e a conexão será recusada.</p>
@@ -5655,7 +5655,7 @@ button.addEventListener('click',async()=>{{if(!consent.checked)return;button.dis
             html = f"""<!doctype html>
 <html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Conectar com Vivaion</title>
-<style>body{{font:16px system-ui,sans-serif;background:#071d3b;color:#f5f8ff;margin:0;min-height:100vh;display:grid;place-items:center}}main{{max-width:600px;margin:24px;padding:32px;border:1px solid #385677;border-radius:18px;background:#0c2b4d}}h1{{font-size:1.7rem}}p{{line-height:1.6}}button{{border:0;border-radius:8px;padding:13px 18px;background:#ffad69;color:#082342;font-weight:700;cursor:pointer}}a{{color:#b5d8ee;margin-left:16px}}#status{{color:#ffc0a9}}</style>
+<style nonce="{nonce}">body{{font:16px system-ui,sans-serif;background:#071d3b;color:#f5f8ff;margin:0;min-height:100vh;display:grid;place-items:center}}main{{max-width:600px;margin:24px;padding:32px;border:1px solid #385677;border-radius:18px;background:#0c2b4d}}h1{{font-size:1.7rem}}p{{line-height:1.6}}button{{border:0;border-radius:8px;padding:13px 18px;background:#ffad69;color:#082342;font-weight:700;cursor:pointer}}a{{color:#b5d8ee;margin-left:16px}}#status{{color:#ffc0a9}}</style>
 <main><p>VIVAION CONECTA</p><h1>Entrar com sua conta Vivaion</h1>
 <p>Ao continuar, você autoriza a Vivaion a entrar no Conecta com sua identidade verificada. Se ainda não existir uma conta Conecta vinculada, será criada uma conta básica e vazia para você.</p>
 <p>Essa conta não cria perfil profissional, matrícula, acesso acadêmico, publicação nem consentimento de marketing. Sua senha não será copiada ou compartilhada com o Conecta.</p>
