@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { appPath } from '../../lib/app-path.js';
   import { apiErrorMessage } from '../../lib/api-error.js';
   import { onMount } from 'svelte';
   import { safeNextPath } from '../../lib/navigation.js';
@@ -80,7 +81,7 @@
 </svelte:head>
 
 <div class="top-line"></div>
-<header><a class="brand" href="/" aria-label="Vivaion Conecta início"><img src="/vivaion-mark.svg" alt="" width="40" height="40" /><span><small>VIVAION</small><strong>conecta<span>.</span></strong></span></a><a href="/">Voltar à busca</a></header>
+<header><a class="brand" href={appPath('/')} aria-label="Vivaion Conecta início"><img src={appPath('/vivaion-mark.svg')} alt="" width="40" height="40" /><span><small>VIVAION</small><strong>conecta<span>.</span></strong></span></a><a href={appPath('/')}>Voltar à busca</a></header>
 <main>
   <section class="panel">
     <p class="eyebrow">SUA CONTA CONECTA</p>
@@ -112,7 +113,7 @@
     {/if}
     {#if error}<p class="alert" role="alert">{error}</p>{/if}
     {#if message}<p class="success" role="status">{message}</p>{/if}
-    {#if mode === 'login'}<p class="switch"><a href="/conta/recuperar-senha">Esqueci minha senha</a></p>{/if}
+    {#if mode === 'login'}<p class="switch"><a href={appPath('/conta/recuperar-senha')}>Esqueci minha senha</a></p>{/if}
     <p class="switch">{mode === 'login' ? 'Ainda não tem conta?' : 'Já tem conta?'} <button class="text-button" type="button" disabled={busy} onclick={() => { mode = mode === 'login' ? 'register' : 'login'; message = ''; error = ''; }}> {mode === 'login' ? 'Criar cadastro' : 'Entrar'}</button></p>
     <p class="privacy">Seu perfil permanece privado enquanto estiver em rascunho. A publicação depende de análise humana e das condições comerciais aplicáveis.</p>
   </section>

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { appPath } from '../../../lib/app-path.js';
   import { apiErrorMessage } from '../../../lib/api-error.js';
   import { onMount } from 'svelte';
 
@@ -65,14 +66,14 @@
 </svelte:head>
 
 <div class="top-line"></div>
-<header><a class="brand" href="/" aria-label="Vivaion Conecta início"><img src="/vivaion-mark.svg" alt="" width="40" height="40" /><span><small>VIVAION</small><strong>conecta<span>.</span></strong></span></a><nav><a href="/profissional/rascunho">Meu perfil</a><a href="/conta/avisos">Avisos</a></nav></header>
+<header><a class="brand" href={appPath('/')} aria-label="Vivaion Conecta início"><img src={appPath('/vivaion-mark.svg')} alt="" width="40" height="40" /><span><small>VIVAION</small><strong>conecta<span>.</span></strong></span></a><nav><a href={appPath('/profissional/rascunho')}>Meu perfil</a><a href={appPath('/conta/avisos')}>Avisos</a></nav></header>
 <main>
   <section class="panel">
     <p class="eyebrow">CONTA CONECTA · DADOS PRIVADOS</p>
     <h1>Dados de cobrança.</h1>
     <p class="intro">Estes dados serão usados para identificar sua conta em uma futura cobrança do Conecta. Eles não aparecem no seu perfil público.</p>
     {#if loading}<p class="notice" role="status">Carregando…</p>{:else}
-      {#if identity.configured}<p class="notice">Há dados de cobrança protegidos cadastrados. O CPF informado precisa corresponder ao vínculo já associado a esta conta. <a href="/conta/assinar">Iniciar assinatura do Conecta →</a></p>{/if}
+      {#if identity.configured}<p class="notice">Há dados de cobrança protegidos cadastrados. O CPF informado precisa corresponder ao vínculo já associado a esta conta. <a href={appPath('/conta/assinar')}>Iniciar assinatura do Conecta →</a></p>{/if}
       <form onsubmit={save}>
         <label>Nome completo para pagamento<input bind:value={fullName} autocomplete="name" maxlength="120" required /></label>
         <label>Telefone<input bind:value={phone} type="tel" autocomplete="tel" placeholder="+55 11 99999-9999" maxlength="24" required /></label>

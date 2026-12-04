@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { appPath } from '../../../lib/app-path.js';
   import { apiErrorMessage } from '../../../lib/api-error.js';
   import { onMount, tick } from 'svelte';
 
@@ -276,14 +277,14 @@
 </svelte:head>
 
 <div class="top-line"></div>
-<header><a class="brand" href="/" aria-label="Vivaion Conecta início"><img src="/vivaion-mark.svg" alt="" width="40" height="40" /><span><small>VIVAION</small><strong>conecta<span>.</span></strong></span></a><nav><a href="/conta">Minha conta</a><a href="/profissional/rascunho">Meu perfil</a></nav></header>
+<header><a class="brand" href={appPath('/')} aria-label="Vivaion Conecta início"><img src={appPath('/vivaion-mark.svg')} alt="" width="40" height="40" /><span><small>VIVAION</small><strong>conecta<span>.</span></strong></span></a><nav><a href={appPath('/conta')}>Minha conta</a><a href={appPath('/profissional/rascunho')}>Meu perfil</a></nav></header>
 <main>
   <section class="panel">
     <p class="eyebrow">CONTA CONECTA · ASSINATURA PROFISSIONAL</p>
     <h1>Ative sua divulgação.</h1>
     <p class="intro">A assinatura mensal libera a condição comercial do perfil. A publicação ainda depende da aprovação profissional da equipe Vivaion.</p>
     {#if loading}<p class="notice" role="status">Preparando checkout seguro…</p>
-    {:else if !config?.enabled}<div class="notice" role="status"><strong>Assinatura indisponível.</strong><br />{reasonText(config?.reason)}{#if config?.reason === 'billing_identity_required'} <a href="/conta/cobranca">Cadastrar dados privados →</a>{/if}{#if config?.reason === 'professional_profile_required'} <a href="/profissional/rascunho">Preparar perfil →</a>{/if}</div>
+    {:else if !config?.enabled}<div class="notice" role="status"><strong>Assinatura indisponível.</strong><br />{reasonText(config?.reason)}{#if config?.reason === 'billing_identity_required'} <a href={appPath('/conta/cobranca')}>Cadastrar dados privados →</a>{/if}{#if config?.reason === 'professional_profile_required'} <a href={appPath('/profissional/rascunho')}>Preparar perfil →</a>{/if}</div>
     {:else if config.provider === 'eduzz'}
       <div class="price"><span>Mensalidade profissional</span><strong>R$ {((config.price_cents ?? 0) / 100).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}</strong><small>recorrência mensal · pagamento processado pela Eduzz</small></div>
       {#if status !== 'payment_pending'}
@@ -314,7 +315,7 @@
       <p class="privacy">Os dados do cartão são tokenizados no navegador pela Appmax e não são enviados nem armazenados pelo Vivaion Conecta. O CPF é usado nesta solicitação para conferir a identidade protegida da conta e não é armazenado em texto puro.</p>
     {/if}
     {#if hasPendingAttempt}<button class="secondary" type="button" onclick={refreshAttempt} disabled={busy}>{busy ? 'Consultando…' : 'Atualizar situação do pedido'}</button><p class="privacy">Esta consulta apenas atualiza o estado do pedido e não envia uma nova cobrança.</p>{/if}
-    {#if status === 'active'}<p><a href="/conta/painel">Acompanhar minha conta →</a></p>{/if}
+    {#if status === 'active'}<p><a href={appPath('/conta/painel')}>Acompanhar minha conta →</a></p>{/if}
     {#if error}<p class="alert" role="alert">{error}</p>{/if}
     {#if message}<p class="success" role="status">{message}</p>{/if}
   </section>

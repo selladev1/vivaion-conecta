@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { appPath } from '../../../lib/app-path.js';
   import { apiErrorMessage } from '../../../lib/api-error.js';
   import { page } from '$app/state';
 
@@ -89,7 +90,7 @@
 
 <svelte:head><title>Avaliar atendimento — Vivaion Conecta</title><meta name="description" content="Avalie de forma privada um atendimento Vivaion Conecta." /></svelte:head>
 <div class="top-line"></div>
-<header><a class="brand" href="/" aria-label="Vivaion Conecta início"><img src="/vivaion-mark.svg" alt="" width="40" height="40" /><span><small>VIVAION</small><strong>conecta<span>.</span></strong></span></a><a href={`/conta?next=${encodeURIComponent(`/avaliar/${token}`)}`}>{signedIn ? 'Conta conectada' : 'Já tenho conta'}</a></header>
+<header><a class="brand" href={appPath('/')} aria-label="Vivaion Conecta início"><img src={appPath('/vivaion-mark.svg')} alt="" width="40" height="40" /><span><small>VIVAION</small><strong>conecta<span>.</span></strong></span></a><a href={appPath('/conta') + `?next=${encodeURIComponent(`/avaliar/${token}`)}`}>{signedIn ? 'Conta conectada' : 'Já tenho conta'}</a></header>
 <main>
   <p class="eyebrow">AVALIAÇÃO PRIVADA</p>
   <h1>Como foi o atendimento?</h1>
@@ -97,7 +98,7 @@
   {:else if error && !invite}<p class="alert" role="alert">{error}</p>
   {:else if invite}
     <section class="professional"><span>Profissional</span><strong>{invite.professional.display_name}</strong><small>{invite.professional.profession_code}{invite.professional.city ? ` · ${invite.professional.city}${invite.professional.state ? ` / ${invite.professional.state}` : ''}` : ''}</small></section>
-    {#if submitted}<p class="success" role="status">{notice}</p><a href="/conta/painel">Acessar minha conta →</a>{:else}
+    {#if submitted}<p class="success" role="status">{notice}</p><a href={appPath('/conta/painel')}>Acessar minha conta →</a>{:else}
     <form onsubmit={submit}>
       <fieldset><legend>Sua nota</legend><div class="stars" role="radiogroup" aria-label="Escolha de uma a cinco estrelas">{#each [1,2,3,4,5] as value}<button class:chosen={stars >= value} type="button" role="radio" aria-checked={stars === value} aria-label={`${value} estrela${value > 1 ? 's' : ''}`} onclick={() => stars = value}>★</button>{/each}</div><small>{stars ? `${stars} de 5 estrelas` : 'Selecione uma nota'}</small></fieldset>
       <label>Nome completo<input bind:value={fullName} required minlength="2" maxlength="120" autocomplete="name" /></label>

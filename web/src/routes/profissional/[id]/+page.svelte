@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { appPath } from '../../../lib/app-path.js';
   import { page } from '$app/state';
 
   type Badge = { title: string; description: string; category: string; icon: string; kind: string };
@@ -63,15 +64,15 @@
 
 <div class="top-line"></div>
 <header>
-  <a class="brand" href="/" aria-label="Vivaion Conecta início"><img src="/vivaion-mark.svg" alt="" width="40" height="40" /><span><small>VIVAION</small><strong>conecta<span>.</span></strong></span></a>
-  <nav aria-label="Navegação principal"><a href="/#busca">Encontrar profissionais</a><a href="/conta">Entrar</a></nav>
+  <a class="brand" href={appPath('/')} aria-label="Vivaion Conecta início"><img src={appPath('/vivaion-mark.svg')} alt="" width="40" height="40" /><span><small>VIVAION</small><strong>conecta<span>.</span></strong></span></a>
+  <nav aria-label="Navegação principal"><a href={appPath('/#busca')}>Encontrar profissionais</a><a href={appPath('/conta')}>Entrar</a></nav>
 </header>
 <main>
-  <a class="back" href="/#busca">← Voltar à busca</a>
+  <a class="back" href={appPath('/#busca')}>← Voltar à busca</a>
   {#if loading}
     <p class="state" role="status">Carregando perfil…</p>
   {:else if error}
-    <section class="state error" role="alert"><h1>Perfil indisponível</h1><p>{error}</p><a href="/#busca">Voltar para a busca</a></section>
+    <section class="state error" role="alert"><h1>Perfil indisponível</h1><p>{error}</p><a href={appPath('/#busca')}>Voltar para a busca</a></section>
   {:else if profile}
     <article class="profile">
       <section class="intro">
@@ -111,7 +112,7 @@
     </article>
   {/if}
 </main>
-<footer><a href="/#busca">VIVAION <strong>conecta.</strong></a><span>Perfis aprovados e com situação comercial ativa</span></footer>
+<footer><a href={appPath('/#busca')}>VIVAION <strong>conecta.</strong></a><span>Perfis aprovados e com situação comercial ativa</span></footer>
 
 <style>
   :global(body) { margin:0; background:#f5f7f8; color:#17384e; font-family:Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; }
