@@ -1321,3 +1321,25 @@ def test_clamdscan_streams_private_file(monkeypatch, tmp_path):
     assert scan_private_file(tmp_path / "private-document") == "clean"
     assert "--stream" in captured["command"]
     assert "--fdpass" not in captured["command"]
+
+
+def test_production_signup_fails_closed_without_vivaion_identity(setup_api):
+    engine, _mailer, _client = setup_api
+    app = create_product_app(
+        engine=engine, mailer=FakeMailer(),
+        allowed_origins={"https://conecta.vivaion.com.br"},
+        environment="production", secure_cookies=True,
+    )
+    with TestClient(app, base_url="https://conecta.vivaion.com.br") as client:
+        status = client.get("/api/v1/auth/vivaion/status")
+        assert status.status_code == 200
+        assert status.json() == {"enabled": False, "signup_available": False}
+        response = client.post(
+            "/api/v1/auth/register",
+            json={"email": "new-account@example.test", "password": "test-only-password-32-chars-long"},
+            headers={"Origin": "https://conecta.vivaion.com.br", "X-Conecta-Request": "product"},
+        )
+        assert response.status_code == 503
+        assert "identidade Vivaion" in response.json()["detail"]
+    with Session(engine) as db:
+        assert db.scalar(select(Account)) is None

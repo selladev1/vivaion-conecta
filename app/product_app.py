@@ -967,6 +967,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
     app.state.engine = product_engine
     app.state.session_factory = session_factory
     app.state.mailer = mailer
+    app.state.environment = env
     app.state.secure_cookies = secure
     app.state.limiter = RequestLimiter()
     app.add_middleware(ProductRequestGuard, origins=origins, limiter=app.state.limiter, secure=secure)
@@ -5530,6 +5531,11 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 409,
                 "Crie sua conta com a identidade Vivaion para manter um único acesso.",
             )
+        if app.state.environment in {"staging", "production"}:
+            raise HTTPException(
+                503,
+                "O cadastro depende da identidade Vivaion e está temporariamente indisponível.",
+            )
         if app.state.mailer is None:
             raise HTTPException(503, "Cadastro temporariamente indisponível")
         try:
@@ -5779,7 +5785,9 @@ button.addEventListener('click',async()=>{{button.disabled=true;status.textConte
 
     @app.get("/api/v1/auth/vivaion/status")
     def vivaion_oidc_status(request: Request):
-        return {"enabled": request.app.state.vivaion_oidc_settings is not None}
+        oidc_enabled = request.app.state.vivaion_oidc_settings is not None
+        local_signup_allowed = request.app.state.environment in {"development", "test"}
+        return {"enabled": oidc_enabled, "signup_available": oidc_enabled or local_signup_allowed}
 
     @app.get("/api/v1/auth/me")
     def me(request: Request):
