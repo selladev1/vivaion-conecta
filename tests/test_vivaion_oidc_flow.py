@@ -273,6 +273,67 @@ def test_authenticated_existing_account_link_callback_persists_identity_without_
         engine.dispose()
 
 
+def test_signup_callback_redirect_uses_configured_web_base_path(monkeypatch):
+    monkeypatch.setenv("APP_WEB_BASE_PATH", "/conecta")
+    engine, app, _raw_session, _raw_csrf = setup_link_client(monkeypatch)
+    try:
+        with TestClient(app, base_url=ORIGIN) as client:
+            page = client.get("/api/v1/auth/vivaion/start")
+            consent_token = re.search(r"consent_token:'([A-Za-z0-9_-]+)'", page.text).group(1)
+            accepted = client.post(
+                "/api/v1/auth/vivaion/consent", json={"consent_token": consent_token},
+                headers={"Origin": ORIGIN, "X-Conecta-Request": "product", "Content-Type": "application/json"},
+            )
+            assert accepted.status_code == 200
+            callback = client.get(
+                "/api/v1/auth/vivaion/callback?code=synthetic&state=signed-test-state",
+                follow_redirects=False,
+            )
+            assert callback.status_code == 303
+            assert callback.headers["location"] == "/conecta/"
+
+            cancelled = client.get("/api/v1/auth/vivaion/cancel", follow_redirects=False)
+            assert cancelled.status_code == 303
+            assert cancelled.headers["location"] == "/conecta/conta"
+    finally:
+        engine.dispose()
+
+
+def test_existing_account_link_callback_redirect_uses_configured_web_base_path(monkeypatch):
+    monkeypatch.setenv("APP_WEB_BASE_PATH", "/conecta")
+    engine, app, raw_session, raw_csrf = setup_link_client(monkeypatch)
+    try:
+        with TestClient(app, base_url=ORIGIN) as client:
+            client.cookies.set("conecta_session", raw_session)
+            client.cookies.set("conecta_csrf", raw_csrf)
+            started = client.post(
+                "/api/v1/auth/vivaion/link", json={"consent": True},
+                headers={
+                    "Origin": ORIGIN, "X-Conecta-Request": "product",
+                    "Content-Type": "application/json", "X-CSRF-Token": raw_csrf,
+                },
+            )
+            assert started.status_code == 200
+            callback = client.get(
+                "/api/v1/auth/vivaion/callback?code=synthetic&state=signed-test-state",
+                follow_redirects=False,
+            )
+            assert callback.status_code == 303
+            assert callback.headers["location"] == "/conecta/conta/painel?auth=linked"
+    finally:
+        engine.dispose()
+
+
+def test_web_base_path_rejects_unsafe_values(monkeypatch):
+    monkeypatch.setenv("APP_WEB_BASE_PATH", "https://evil.example")
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    try:
+        with pytest.raises(RuntimeError, match="APP_WEB_BASE_PATH"):
+            create_product_app(engine=engine, allowed_origins={ORIGIN}, environment="test")
+    finally:
+        engine.dispose()
+
+
 def test_link_callback_never_reassigns_identity_owned_by_another_account(monkeypatch):
     engine, app, raw_session, raw_csrf = setup_link_client(monkeypatch)
     owner_id = uuid.uuid4()
