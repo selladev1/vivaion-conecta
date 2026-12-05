@@ -948,6 +948,18 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
     env = environment or os.getenv("APP_ENV", "development")
     if env not in {"development", "test", "staging", "production"}:
         raise RuntimeError("Unsupported Product API environment")
+    web_base_path = os.getenv("APP_WEB_BASE_PATH", "").strip()
+    if web_base_path and (
+        not web_base_path.startswith("/") or web_base_path.endswith("/")
+        or ".." in web_base_path or re.search(r"[?#\\]", web_base_path)
+    ):
+        raise RuntimeError("APP_WEB_BASE_PATH must be an absolute path without a trailing slash")
+
+    def web_redirect_path(path: str) -> str:
+        if not path.startswith("/") or path.startswith("//"):
+            raise RuntimeError("Frontend redirects must be root-relative paths")
+        return f"{web_base_path}{path}"
+
     secure_environment = env in {"staging", "production"}
     secure = secure_cookies if secure_cookies is not None else secure_environment
     if secure_environment and not secure:
@@ -969,6 +981,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
     app.state.mailer = mailer
     app.state.environment = env
     app.state.secure_cookies = secure
+    app.state.web_base_path = web_base_path
     app.state.limiter = RequestLimiter()
     app.add_middleware(ProductRequestGuard, origins=origins, limiter=app.state.limiter, secure=secure)
     oidc_settings = load_vivaion_oidc_settings(
@@ -5677,7 +5690,7 @@ button.addEventListener('click',async()=>{{button.disabled=true;status.textConte
     @app.get("/api/v1/auth/vivaion/cancel")
     async def vivaion_oidc_signup_cancel(request: Request):
         request.session.clear()
-        response = RedirectResponse("/conta", status_code=303)
+        response = RedirectResponse(web_redirect_path("/conta"), status_code=303)
         response.headers["Cache-Control"] = "no-store"
         return response
 
@@ -5751,7 +5764,7 @@ button.addEventListener('click',async()=>{{button.disabled=true;status.textConte
                         db, claims, expected_issuer=settings.issuer,
                         target_account_id=link_target_id,
                     )
-                response = RedirectResponse("/conta/painel?auth=linked", status_code=303)
+                response = RedirectResponse(web_redirect_path("/conta/painel?auth=linked"), status_code=303)
             else:
                 if not signup_consented:
                     raise IdentityResolutionError("IDENTITY_CONSENT_REQUIRED")
@@ -5760,14 +5773,14 @@ button.addEventListener('click',async()=>{{button.disabled=true;status.textConte
                         db, claims, expected_issuer=settings.issuer,
                     )
                     raw_session, raw_csrf, _row = create_session(db, resolution.account.id)
-                response = RedirectResponse("/", status_code=303)
+                response = RedirectResponse(web_redirect_path("/"), status_code=303)
         except IdentityResolutionError as exc:
             logger.info("Vivaion OIDC callback rejected: %s", exc.code)
             safe_code = "account_link_required" if exc.code == "IDENTITY_ACCOUNT_LINK_REQUIRED" else "unavailable"
-            response = RedirectResponse(f"/conta?auth={safe_code}", status_code=303)
+            response = RedirectResponse(web_redirect_path(f"/conta?auth={safe_code}"), status_code=303)
         except Exception as exc:
             logger.warning("Vivaion OIDC callback failed (%s)", type(exc).__name__)
-            response = RedirectResponse("/conta?auth=unavailable", status_code=303)
+            response = RedirectResponse(web_redirect_path("/conta?auth=unavailable"), status_code=303)
 
         if raw_session and raw_csrf:
             response.set_cookie(

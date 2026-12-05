@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { appPath } from '../../../lib/app-path.js';
   import { apiErrorMessage } from '../../../lib/api-error.js';
   import { onMount } from 'svelte';
 
@@ -93,7 +94,7 @@
 
 <svelte:head><title>Avaliações — Vivaion Conecta</title><meta name="robots" content="noindex, nofollow, noarchive" /></svelte:head>
 <div class="top-line"></div>
-<header><a class="brand" href="/" aria-label="Vivaion Conecta início"><img src="/vivaion-mark.svg" alt="" width="40" height="40" /><span><small>VIVAION</small><strong>conecta<span>.</span></strong></span></a><nav><a href="/profissional/rascunho">Meu perfil</a><a href="/">Busca</a></nav></header>
+<header><a class="brand" href={appPath('/')} aria-label="Vivaion Conecta início"><img src={appPath('/vivaion-mark.svg')} alt="" width="40" height="40" /><span><small>VIVAION</small><strong>conecta<span>.</span></strong></span></a><nav><a href={appPath('/profissional/rascunho')}>Meu perfil</a><a href={appPath('/')}>Busca</a></nav></header>
 <main>
   <p class="eyebrow">ACESSO RESTRITO · EQUIPE VIVAION</p>
   <h1>Avaliações profissionais</h1>

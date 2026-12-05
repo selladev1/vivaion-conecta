@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { appPath } from '../../../lib/app-path.js';
   import { apiErrorMessage } from '../../../lib/api-error.js';
   import { onMount } from 'svelte';
   type Overview = {
@@ -78,11 +79,11 @@
 
 </script>
 <svelte:head><title>Minha conta — Vivaion Conecta</title><meta name="description" content="Benefícios Vivaion, selos e pontos da sua conta Conecta." /></svelte:head>
-<div class="top-line"></div><header><a class="brand" href="/" aria-label="Vivaion Conecta início"><img src="/vivaion-mark.svg" alt="" width="40" height="40"/><span><small>VIVAION</small><strong>conecta<span>.</span></strong></span></a><nav><a href="/profissional/rascunho">Perfil profissional</a><a href="/conta/avisos">Avisos</a><a href="/conta/cobranca">Cobrança</a><button class="logout" onclick={logout} disabled={loggingOut}>{loggingOut ? 'Saindo…' : 'Sair'}</button></nav></header>
+<div class="top-line"></div><header><a class="brand" href={appPath('/')} aria-label="Vivaion Conecta início"><img src={appPath('/vivaion-mark.svg')} alt="" width="40" height="40"/><span><small>VIVAION</small><strong>conecta<span>.</span></strong></span></a><nav><a href={appPath('/profissional/rascunho')}>Perfil profissional</a><a href={appPath('/conta/avisos')}>Avisos</a><a href={appPath('/conta/cobranca')}>Cobrança</a><button class="logout" onclick={logout} disabled={loggingOut}>{loggingOut ? 'Saindo…' : 'Sair'}</button></nav></header>
 <main><p class="eyebrow">SUA CONTA CONECTA</p><h1>Seu espaço.</h1>{#if busy}<p>Carregando sua conta…</p>{:else if error}<p class="alert" role="alert">{error}</p>{:else if data}
   <p class="lead">{data.account.email}</p>
   {#if vivaionIdentityEnabled}<section class="panel identity-panel"><h2>Identidade Vivaion</h2>{#if vivaionIdentityLinked}<p class="success" role="status">Sua conta Conecta está conectada à sua identidade Vivaion.</p>{:else}<p class="muted">Conecte sua conta existente usando a identidade Vivaion. A senha não será compartilhada.</p><label class="identity-consent"><input type="checkbox" bind:checked={vivaionConsent} />Autorizo associar minha identidade Vivaion a esta conta Conecta.</label><button onclick={connectVivaion} disabled={!vivaionConsent || linkingVivaion}>{linkingVivaion ? 'Conectando…' : 'Conectar identidade Vivaion'}</button>{#if identityError}<p class="alert" role="alert">{identityError}</p>{/if}{/if}{#if accountNotice}<p class="success" role="status">{accountNotice}</p>{/if}</section>{/if}
-  <section class="cards"><article class="card feature"><span>BENEFÍCIO VIVAION</span><h2>{data.student.benefit_status === 'scheduled' ? `Começa em ${data.student.benefit_days_until_start} dias` : data.student.benefit_status === 'active' ? `${data.student.benefit_days_remaining ?? 0} dias` : data.student.benefit_status === 'expired' ? 'Período encerrado' : data.student.linked ? 'Sem período ativo' : 'Conta não vinculada'}</h2>{#if data.student.benefit_expires_at}{#if data.student.benefit_status === 'scheduled'}<p>Seu período gratuito começa em <strong>{date(data.student.benefit_starts_at)}</strong> e vai até <strong>{date(data.student.benefit_expires_at)}</strong>. Cursos liberados antes do lançamento começam a contar nessa data.</p>{:else}<p>Seu período gratuito vai até <strong>{date(data.student.benefit_expires_at)}</strong>. Acesso e conclusão acadêmica são exibidos separadamente.</p>{/if}{:else}<p>{data.student.linked ? 'Não há benefício de produto ativo neste momento.' : 'Vincule sua conta Vivaion pelo cadastro profissional para sincronizar produtos e benefícios.'}</p>{/if}<a href="/profissional/rascunho">Ver vínculo Vivaion e perfil</a></article>
+  <section class="cards"><article class="card feature"><span>BENEFÍCIO VIVAION</span><h2>{data.student.benefit_status === 'scheduled' ? `Começa em ${data.student.benefit_days_until_start} dias` : data.student.benefit_status === 'active' ? `${data.student.benefit_days_remaining ?? 0} dias` : data.student.benefit_status === 'expired' ? 'Período encerrado' : data.student.linked ? 'Sem período ativo' : 'Conta não vinculada'}</h2>{#if data.student.benefit_expires_at}{#if data.student.benefit_status === 'scheduled'}<p>Seu período gratuito começa em <strong>{date(data.student.benefit_starts_at)}</strong> e vai até <strong>{date(data.student.benefit_expires_at)}</strong>. Cursos liberados antes do lançamento começam a contar nessa data.</p>{:else}<p>Seu período gratuito vai até <strong>{date(data.student.benefit_expires_at)}</strong>. Acesso e conclusão acadêmica são exibidos separadamente.</p>{/if}{:else}<p>{data.student.linked ? 'Não há benefício de produto ativo neste momento.' : 'Vincule sua conta Vivaion pelo cadastro profissional para sincronizar produtos e benefícios.'}</p>{/if}<a href={appPath('/profissional/rascunho')}>Ver vínculo Vivaion e perfil</a></article>
   <article class="card score"><span>PONTOS</span><strong>{data.gamification.points_total}</strong><p>{data.gamification.verified_referrals} indicações verificadas</p></article></section>
   {#if data.paid_balance?.length}
     <section class="panel" aria-label="Saldo de mensalidade já paga">
@@ -96,7 +97,7 @@
           </li>
         {/each}
       </ul>
-      <a href="/conta/cobranca">Consultar dados privados de cobrança</a>
+      <a href={appPath('/conta/cobranca')}>Consultar dados privados de cobrança</a>
     </section>
   {/if}
   <section class="panel"><h2>Selos conquistados</h2>{#if data.gamification.badges.length}<ul class="badges">{#each data.gamification.badges as badge}<li><span class="medal">✦</span><div><strong>{badge.title}</strong><small>{badge.description || 'Conquista Vivaion Conecta'} · {badge.category}</small></div></li>{/each}</ul>{:else}<p class="muted">Seus selos aparecerão aqui quando você conquistar um.</p>{/if}</section>

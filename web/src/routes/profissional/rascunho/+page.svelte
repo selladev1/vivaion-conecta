@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { appPath } from '../../../lib/app-path.js';
   import { apiErrorMessage } from '../../../lib/api-error.js';
   import { onMount, tick } from 'svelte';
 
@@ -346,7 +347,7 @@
 
 <svelte:head><title>Rascunho profissional — Vivaion Conecta</title><meta name="description" content="Prepare seu perfil profissional Vivaion Conecta." /></svelte:head>
 <div class="top-line"></div>
-<header><a class="brand" href="/" aria-label="Vivaion Conecta início"><img src="/vivaion-mark.svg" alt="" width="40" height="40" /><span><small>VIVAION</small><strong>conecta<span>.</span></strong></span></a><nav><a href="/conta/painel">Minha conta</a><a href="/conta/avisos">Avisos</a><a href="/conta/cobranca">Dados de cobrança</a><a href="/">Busca</a><button class="logout" type="button" onclick={logout}>Sair</button></nav></header>
+<header><a class="brand" href={appPath('/')} aria-label="Vivaion Conecta início"><img src={appPath('/vivaion-mark.svg')} alt="" width="40" height="40" /><span><small>VIVAION</small><strong>conecta<span>.</span></strong></span></a><nav><a href={appPath('/conta/painel')}>Minha conta</a><a href={appPath('/conta/avisos')}>Avisos</a><a href={appPath('/conta/cobranca')}>Dados de cobrança</a><a href={appPath('/')}>Busca</a><button class="logout" type="button" onclick={logout}>Sair</button></nav></header>
 <main>
   <div class="intro"><p class="eyebrow">CADASTRO PROFISSIONAL · 4 ETAPAS</p><h1>Prepare seu perfil.</h1><p>Preencha as informações iniciais. Seu perfil fica privado enquanto estiver em rascunho.</p></div>
   <section class="private-note"><span aria-hidden="true">◌</span><p><strong>Salvar não publica seu perfil.</strong> A publicação depende de documentos verificados, aprovação humana e condição comercial ativa ou isenção vigente.</p></section>

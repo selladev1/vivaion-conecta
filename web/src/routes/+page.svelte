@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { appPath } from '../lib/app-path.js';
   import { onMount, onDestroy } from 'svelte';
 
   type Catalog = {
@@ -111,13 +112,13 @@
 
 <div class="top-line"></div>
 <header class="site-header">
-  <a class="brand" href="/" aria-label="Vivaion Conecta início">
-    <img src="/vivaion-mark.svg" width="42" height="42" alt="" />
+  <a class="brand" href={appPath('/')} aria-label="Vivaion Conecta início">
+    <img src={appPath('/vivaion-mark.svg')} width="42" height="42" alt="" />
     <span class="brand-copy"><span class="brand-name">VIVAION</span><span class="brand-product">conecta<span class="brand-dot">.</span></span></span>
   </a>
   <nav aria-label="Navegação principal">
     <a href="#busca">Encontrar profissionais</a>
-    <a href="/conta">Entrar</a><a class="nav-cta" href="/conta?mode=register">Cadastro profissional <span aria-hidden="true">↗</span></a>
+    <a href={appPath('/conta')}>Entrar</a><a class="nav-cta" href={appPath('/conta?mode=register')}>Cadastro profissional <span aria-hidden="true">↗</span></a>
   </nav>
 </header>
 
@@ -167,7 +168,7 @@
               <div class="professional-badges" aria-label="Selos do profissional">{#each profile.badges.slice(0, 3) as badge}<span class="professional-badge"><span aria-hidden="true">🏅</span><strong>{badge}</strong><small>Conquista verificada</small></span>{/each}</div>
             {/if}
             {#if profile.gamification_points > 0}<p class="points-score">{profile.gamification_points} pontos Vivaion Conecta</p>{/if}
-            <a class="profile-link" href={`/profissional/${encodeURIComponent(profile.id)}`}>Ver perfil e contato <span aria-hidden="true">→</span></a>
+            <a class="profile-link" href={appPath(`/profissional/${encodeURIComponent(profile.id)}`)}>Ver perfil e contato <span aria-hidden="true">→</span></a>
           </article>
         {/each}
       </div>
@@ -176,7 +177,7 @@
         <div class="empty empty-state" aria-live="polite">
           <strong>Ainda não há profissionais com perfil liberado para exibição.</strong>
           <p>Cada perfil passa por avaliação profissional e precisa estar com a conta regular antes de aparecer na busca.</p>
-          <a class="empty-link" href="/conta?mode=register">É profissional? Crie sua conta para começar.</a>
+          <a class="empty-link" href={appPath('/conta?mode=register')}>É profissional? Crie sua conta para começar.</a>
         </div>
       {:else}
         <p class="empty" aria-live="polite">Nenhum profissional aprovado e disponível corresponde a essa busca. Tente mudar o tema, a profissão ou a cidade.</p>

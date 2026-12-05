@@ -13,7 +13,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_WHEELHOUSE = ROOT / "vendor" / "wheels"
-WHEEL_RE = re.compile(r"^(?P<name>.+)-(?P<version>[^-]+)-[^-]+-[^-]+-(?P<tag>.+)\.whl$")
+WHEEL_RE = re.compile(r"^(?P<name>.+?)-(?P<version>[^-]+)-(?P<python>[^-]+)-(?P<abi>[^-]+)-(?P<platform>.+)\.whl$")
 HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 
 class OfflineBootstrapError(RuntimeError):

@@ -45,6 +45,14 @@ def test_unsafe_or_partial_configuration_fails_closed(key, value, message):
         load_vivaion_oidc_settings(config, environment="staging", allowed_origins=ORIGINS)
 
 
+def test_canonical_path_identity_issuer_is_accepted():
+    config = dict(BASE)
+    config["VIVAION_IDENTITY_ISSUER"] = "https://conecta-hml.example.test/identity"
+    settings = load_vivaion_oidc_settings(config, environment="staging", allowed_origins=ORIGINS)
+    assert settings is not None
+    assert settings.issuer == "https://conecta-hml.example.test/identity"
+
+
 def test_loopback_http_is_allowed_only_for_local_development():
     config = dict(BASE)
     config["VIVAION_IDENTITY_ISSUER"] = "http://127.0.0.1:9010"
