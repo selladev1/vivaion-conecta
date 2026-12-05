@@ -27,6 +27,7 @@ def claims(**overrides):
         "email": "Aluno@Example.Test",
         "email_verified": True,
         "vivaion_cpf_verified": True,
+        "vivaion_cpf_match": "a" * 64,
     }
     value.update(overrides)
     return value
@@ -40,6 +41,7 @@ def test_verified_identity_provisions_an_empty_account_without_credentials(sessi
     assert result.account.email_normalized == "aluno@example.test"
     assert result.account.status == "active"
     assert result.account.cpf_fingerprint is None
+    assert result.account.cpf_match_fingerprint == "a" * 64
     assert session.scalar(select(AccountCredential)) is None
     assert session.scalar(select(ExternalIdentity)).subject == "opaque-vivaion-subject-1"
     assert session.scalar(select(ExternalIdentity)).provider == "vivaion_oidc"
@@ -54,6 +56,35 @@ def test_same_issuer_subject_resolves_to_the_same_account(session):
     assert second.created is False
     assert second.account.id == first.account.id
     assert len(session.scalars(select(Account)).all()) == 1
+
+
+def test_verified_cpf_match_links_existing_account_even_when_email_changed(session):
+    existing = Account(id=uuid.uuid4(), email_normalized="legacy@example.test",
+                       cpf_match_fingerprint="a" * 64, status="active")
+    session.add(existing)
+    session.commit()
+
+    result = resolve_vivaion_identity(session, claims(), expected_issuer=ISSUER)
+    session.commit()
+
+    assert result.created is False
+    assert result.linked is True
+    assert result.account.id == existing.id
+    assert result.account.email_normalized == "legacy@example.test"
+    assert len(session.scalars(select(Account)).all()) == 1
+    assert session.scalar(select(ExternalIdentity)).account_id == existing.id
+
+
+def test_matching_cpf_and_email_pointing_to_different_accounts_is_rejected(session):
+    email_account = Account(id=uuid.uuid4(), email_normalized="aluno@example.test", status="active")
+    cpf_account = Account(id=uuid.uuid4(), email_normalized="legacy@example.test",
+                          cpf_match_fingerprint="a" * 64, status="active")
+    session.add_all([email_account, cpf_account])
+    session.commit()
+
+    with pytest.raises(IdentityResolutionError, match="IDENTITY_ACCOUNT_AMBIGUOUS"):
+        resolve_vivaion_identity(session, claims(), expected_issuer=ISSUER)
+    assert session.scalar(select(ExternalIdentity)) is None
 
 
 def test_existing_email_is_not_linked_automatically(session):
@@ -75,6 +106,7 @@ def test_existing_email_is_not_linked_automatically(session):
         ({"sub": ""}, "IDENTITY_SUBJECT_INVALID"),
         ({"email_verified": False}, "IDENTITY_EMAIL_UNVERIFIED"),
         ({"vivaion_cpf_verified": False}, "IDENTITY_CPF_UNVERIFIED"),
+        ({"vivaion_cpf_match": "raw-cpf"}, "IDENTITY_CPF_MATCH_UNAVAILABLE"),
         ({"email": "not-an-email"}, "IDENTITY_EMAIL_INVALID"),
     ],
 )

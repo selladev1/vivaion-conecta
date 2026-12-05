@@ -90,7 +90,7 @@ def register_vivaion_oidc_client(settings: VivaionOidcSettings):
         client_secret=settings.client_secret,
         server_metadata_url=f"{settings.issuer}/.well-known/openid-configuration",
         client_kwargs={
-            "scope": "openid email",
+            "scope": "openid email vivaion_cpf_match",
             "code_challenge_method": "S256",
         },
     )

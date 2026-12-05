@@ -11,7 +11,7 @@ from sqlalchemy.pool import StaticPool
 from starlette.responses import RedirectResponse
 
 from app.db.models import Account, Base, ExternalIdentity
-from app.product_app import create_product_app
+from app.product_app import cpf_match_fingerprint, create_product_app
 from app.services.auth import create_session
 
 ORIGIN = "http://127.0.0.1:8000"
@@ -34,6 +34,7 @@ class FakeOidcClient:
             "email": "verified@example.test",
             "email_verified": True,
             "vivaion_cpf_verified": True,
+            "vivaion_cpf_match": "a" * 64,
         }}
 
 
@@ -54,6 +55,17 @@ def setup_link_client(monkeypatch):
         db.flush()
         raw_session, raw_csrf, _row = create_session(db, account.id)
     return engine, app, raw_session, raw_csrf
+
+
+def test_cross_service_cpf_match_fingerprint_is_hmac_and_optional(monkeypatch):
+    monkeypatch.setenv("VIVAION_CPF_MATCH_HMAC_KEY", "test-only-match-key-" + "x" * 40)
+    formatted = cpf_match_fingerprint("123.456.789-01")
+    digits = cpf_match_fingerprint("12345678901")
+    assert formatted == digits
+    assert formatted is not None and len(formatted) == 64
+
+    monkeypatch.delenv("VIVAION_CPF_MATCH_HMAC_KEY")
+    assert cpf_match_fingerprint("12345678901") is None
 
 
 def test_link_start_requires_authentication_and_valid_csrf(monkeypatch):

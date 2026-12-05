@@ -35,6 +35,7 @@ class Account(Base):
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     email_normalized: Mapped[str] = mapped_column(String(320), unique=True, nullable=False)
     cpf_fingerprint: Mapped[str | None] = mapped_column(String(64), unique=True)
+    cpf_match_fingerprint: Mapped[str | None] = mapped_column(String(64), unique=True)
     status: Mapped[str] = mapped_column(String(24), nullable=False, default="pending_verification")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 

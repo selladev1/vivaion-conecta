@@ -1,8 +1,8 @@
 """Resolve trusted Vivaion OIDC subjects to Conecta product accounts.
 
 The caller must validate the ID token with the configured issuer, audience,
-nonce, and signature before passing claims here. This service intentionally
-never links an existing account by matching email or CPF.
+nonce, and signature before passing claims here. Email alone never links an
+account; automatic matching uses only the consented, issuer-signed CPF HMAC.
 """
 from __future__ import annotations
 
@@ -48,7 +48,7 @@ def _valid_issuer(value: str) -> bool:
         return False
 
 
-def _validate_claims(claims: dict[str, object], expected_issuer: str) -> tuple[str, str]:
+def _validate_claims(claims: dict[str, object], expected_issuer: str) -> tuple[str, str, str]:
     if not _valid_issuer(expected_issuer) or claims.get("iss") != expected_issuer:
         raise IdentityResolutionError("IDENTITY_ISSUER_INVALID")
 
@@ -61,6 +61,9 @@ def _validate_claims(claims: dict[str, object], expected_issuer: str) -> tuple[s
         raise IdentityResolutionError("IDENTITY_EMAIL_UNVERIFIED")
     if claims.get("vivaion_cpf_verified") is not True:
         raise IdentityResolutionError("IDENTITY_CPF_UNVERIFIED")
+    cpf_match = claims.get("vivaion_cpf_match")
+    if not isinstance(cpf_match, str) or not re.fullmatch(r"[a-f0-9]{64}", cpf_match):
+        raise IdentityResolutionError("IDENTITY_CPF_MATCH_UNAVAILABLE")
 
     email = claims.get("email")
     if not isinstance(email, str):
@@ -71,15 +74,21 @@ def _validate_claims(claims: dict[str, object], expected_issuer: str) -> tuple[s
         or not re.fullmatch(r"[^@\s]{1,64}@[^@\s.]+(?:\.[^@\s.]+)+", normalized_email)
     ):
         raise IdentityResolutionError("IDENTITY_EMAIL_INVALID")
-    return subject, normalized_email
+    return subject, normalized_email, cpf_match
 
 
-def _lock_identity_resolution(session: Session, issuer: str, subject: str) -> None:
-    """Serialize create/link callbacks for the same canonical identity on PostgreSQL."""
+def _lock_identity_resolution(
+    session: Session, issuer: str, subject: str, cpf_match: str,
+) -> None:
+    """Serialize callbacks by both OIDC subject and verified CPF fingerprint."""
     bind = session.get_bind()
     if bind.dialect.name == "postgresql":
-        lock_key = f"conecta-vivaion-identity:{issuer}:{subject}"
-        session.execute(select(func.pg_advisory_xact_lock(func.hashtext(lock_key))))
+        lock_keys = sorted((
+            f"conecta-vivaion-identity:{issuer}:{subject}",
+            f"conecta-vivaion-cpf-match:{issuer}:{cpf_match}",
+        ))
+        for lock_key in lock_keys:
+            session.execute(select(func.pg_advisory_xact_lock(func.hashtext(lock_key))))
 
 
 def _find_identity(session: Session, issuer: str, subject: str) -> ExternalIdentity | None:
@@ -102,8 +111,8 @@ def resolve_vivaion_identity(
     `vivaion_cpf_verified` is an issuer assertion, not a CPF value; Conecta
     receives no CPF and stores no CPF fingerprint as a side effect of SSO.
     """
-    subject, email = _validate_claims(claims, expected_issuer)
-    _lock_identity_resolution(session, expected_issuer, subject)
+    subject, email, cpf_match = _validate_claims(claims, expected_issuer)
+    _lock_identity_resolution(session, expected_issuer, subject, cpf_match)
     linked = _find_identity(session, expected_issuer, subject)
     if linked is not None:
         account = session.scalar(
@@ -116,12 +125,27 @@ def resolve_vivaion_identity(
     existing_account = session.scalar(
         select(Account).where(Account.email_normalized == email).with_for_update()
     )
+    cpf_account = session.scalar(
+        select(Account).where(Account.cpf_match_fingerprint == cpf_match).with_for_update()
+    )
+    if cpf_account is not None:
+        if cpf_account.status != "active":
+            raise IdentityResolutionError("IDENTITY_ACCOUNT_UNAVAILABLE")
+        if existing_account is not None and existing_account.id != cpf_account.id:
+            raise IdentityResolutionError("IDENTITY_ACCOUNT_AMBIGUOUS")
+        session.add(ExternalIdentity(
+            id=uuid.uuid4(), account_id=cpf_account.id, issuer=expected_issuer,
+            subject=subject, provider="vivaion_oidc",
+        ))
+        session.flush()
+        return IdentityResolution(account=cpf_account, created=False, linked=True)
     if existing_account is not None:
         # Email match is only a conflict signal. It cannot prove account control.
         raise IdentityResolutionError("IDENTITY_ACCOUNT_LINK_REQUIRED")
 
     account = Account(
         id=uuid.uuid4(), email_normalized=email, status="active", cpf_fingerprint=None,
+        cpf_match_fingerprint=cpf_match,
     )
     session.add(account)
     session.flush()
@@ -141,13 +165,13 @@ def link_vivaion_identity(
     target_account_id: str,
 ) -> IdentityResolution:
     """Attach an OIDC subject only to an already authenticated target account."""
-    subject, _email = _validate_claims(claims, expected_issuer)
+    subject, _email, _cpf_match = _validate_claims(claims, expected_issuer)
     try:
         account_uuid = uuid.UUID(target_account_id)
     except (TypeError, ValueError, AttributeError):
         raise IdentityResolutionError("IDENTITY_LINK_TARGET_INVALID") from None
 
-    _lock_identity_resolution(session, expected_issuer, subject)
+    _lock_identity_resolution(session, expected_issuer, subject, _cpf_match)
     account = session.scalar(
         select(Account).where(Account.id == account_uuid).with_for_update()
     )
