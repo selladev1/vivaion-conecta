@@ -29,12 +29,21 @@ def copy_tree(name: str) -> list[dict[str, object]]:
     source, target = ROOT / name, OUTPUT / name
     if not source.is_dir():
         raise SystemExit(f"missing required release directory: {name}")
-    shutil.copytree(source, target, symlinks=False)
+    shutil.copytree(
+        source,
+        target,
+        symlinks=False,
+        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+    )
     if name == "public":
         for path in target.rglob("*"):
             path.chmod(0o755 if path.is_dir() else 0o644)
         target.chmod(0o755)
-    return [record_file(path) for path in sorted(target.rglob("*")) if path.is_file()]
+    return [
+        record_file(path)
+        for path in sorted(target.rglob("*"))
+        if path.is_file() and path.suffix != ".pyc" and "__pycache__" not in path.parts
+    ]
 
 def copy_file(name: str) -> dict[str, object]:
     source, target = ROOT / name, OUTPUT / name
