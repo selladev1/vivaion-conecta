@@ -214,7 +214,7 @@ def test_eduzz_cancellation_requires_gate_and_records_only_verified_terminal_sta
             starts_at=student_start, expires_at=operation.desired_until, rule_version=1,
         ))
         db.commit()
-    monkeypatch.setattr(worker.eduzz_api, "cancellation_enabled", lambda: True)
+    monkeypatch.setattr(worker.eduzz_api, "cancellation_enabled", lambda _account_id=None: True)
 
     async def verified_cancel(*_args, **_kwargs):
         return SimpleNamespace(status="canceled", interruption_type="cancel")
@@ -253,7 +253,7 @@ def test_eduzz_cancellation_unconfirmed_is_reviewed_and_never_retried(worker_sta
             starts_at=NOW, expires_at=operation.desired_until, rule_version=1,
         ))
         db.commit()
-    monkeypatch.setattr(worker.eduzz_api, "cancellation_enabled", lambda: True)
+    monkeypatch.setattr(worker.eduzz_api, "cancellation_enabled", lambda _account_id=None: True)
 
     async def uncertain_cancel(*_args, **_kwargs):
         raise EduzzCancellationUncertain("synthetic ambiguous result")

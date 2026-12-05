@@ -52,10 +52,10 @@ def _queue_eduzz_manual_operations(session: Session, account_id: uuid.UUID,
         desired_until = active_benefit_until
 
         if subscription.status == "active" and should_pause:
-            if eduzz_api.cancellation_enabled():
-                # Cancellation is permanent at Eduzz. The shared app's write
-                # scope and this dedicated feature gate must be validated in HML;
-                # the worker verifies the contract before and after mutation.
+            if eduzz_api.cancellation_enabled(account_id):
+                # Cancellation is permanent at Eduzz. Production requires this
+                # account to be explicitly allowlisted; the worker verifies the
+                # contract and exact Student entitlement before mutation.
                 action = "cancel"
             else:
                 # Keep the existing attended flow until the shared app's write
@@ -144,7 +144,7 @@ def _queue_eduzz_manual_operations(session: Session, account_id: uuid.UUID,
             CommercialSubscriptionOperation.operation_key == operation_key,
         ).limit(1))
         target_status = "queued" if action == "activate" and not error_code else "review"
-        if action == "cancel" and eduzz_api.cancellation_enabled():
+        if action == "cancel" and eduzz_api.cancellation_enabled(account_id):
             target_status = "queued"
         if existing is not None:
             if existing.status == "completed":

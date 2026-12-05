@@ -166,6 +166,7 @@ def test_read_and_write_share_one_oauth_token_cache(monkeypatch):
 
 
 def test_cancellation_is_disabled_without_shared_app_and_gate(monkeypatch):
+    monkeypatch.setenv("APP_ENV", "test")
     monkeypatch.delenv("CONECTA_EDUZZ_OAUTH_CLIENT_ID", raising=False)
     monkeypatch.delenv("CONECTA_EDUZZ_OAUTH_CLIENT_SECRET", raising=False)
     monkeypatch.setenv("CONECTA_EDUZZ_CANCELLATION_ENABLED", "true")
@@ -182,7 +183,27 @@ def test_cancellation_is_disabled_without_shared_app_and_gate(monkeypatch):
     assert called is False
 
 
+
+def test_production_cancellation_requires_explicit_account_allowlist(monkeypatch):
+    allowed_account = "972e2d32-1da3-4f58-8faa-1eeab478bb02"
+    monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.setenv("CONECTA_EDUZZ_OAUTH_CLIENT_ID", "synthetic-client-id")
+    monkeypatch.setenv("CONECTA_EDUZZ_OAUTH_CLIENT_SECRET", "synthetic-client-secret")
+    monkeypatch.setenv("CONECTA_EDUZZ_CANCELLATION_ENABLED", "true")
+    monkeypatch.setenv("CONECTA_EDUZZ_CANCELLATION_ACCOUNT_ALLOWLIST", f"invalid,{allowed_account}")
+
+    assert eduzz_api.cancellation_processing_enabled() is True
+    assert eduzz_api.cancellation_enabled(allowed_account) is True
+    assert eduzz_api.cancellation_enabled("d984fc3c-21d5-42db-9968-82663c8aefad") is False
+    assert eduzz_api.cancellation_enabled() is False
+    assert eduzz_api.cancellation_enabled("not-a-uuid") is False
+
+    monkeypatch.delenv("CONECTA_EDUZZ_CANCELLATION_ACCOUNT_ALLOWLIST")
+    assert eduzz_api.cancellation_processing_enabled() is False
+    assert eduzz_api.cancellation_enabled(allowed_account) is False
+
 def test_cancellation_posts_one_verified_contract_and_waits_for_terminal_status(monkeypatch):
+    monkeypatch.setenv("APP_ENV", "test")
     monkeypatch.setenv("CONECTA_EDUZZ_OAUTH_CLIENT_ID", "synthetic-client-id")
     monkeypatch.setenv("CONECTA_EDUZZ_OAUTH_CLIENT_SECRET", "synthetic-client-secret")
     monkeypatch.setenv("CONECTA_EDUZZ_CANCELLATION_ENABLED", "true")
@@ -215,6 +236,7 @@ def test_cancellation_posts_one_verified_contract_and_waits_for_terminal_status(
 
 
 def test_cancellation_refuses_pending_charges_before_mutation(monkeypatch):
+    monkeypatch.setenv("APP_ENV", "test")
     monkeypatch.setenv("CONECTA_EDUZZ_OAUTH_CLIENT_ID", "synthetic-client-id")
     monkeypatch.setenv("CONECTA_EDUZZ_OAUTH_CLIENT_SECRET", "synthetic-client-secret")
     monkeypatch.setenv("CONECTA_EDUZZ_CANCELLATION_ENABLED", "true")

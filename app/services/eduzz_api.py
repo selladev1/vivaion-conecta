@@ -15,6 +15,7 @@ from datetime import datetime, time as datetime_time, timedelta, timezone
 import os
 import time
 import re
+import uuid
 from typing import Any
 from urllib.parse import quote, urlencode, urlsplit, urlunsplit
 
@@ -103,9 +104,39 @@ def reactivation_enabled() -> bool:
     return enabled and _oauth_client_credentials() is not None
 
 
-def cancellation_enabled() -> bool:
+def _cancellation_account_allowlist() -> set[uuid.UUID]:
+    allowed: set[uuid.UUID] = set()
+    for value in os.getenv("CONECTA_EDUZZ_CANCELLATION_ACCOUNT_ALLOWLIST", "").split(","):
+        try:
+            allowed.add(uuid.UUID(value.strip()))
+        except (TypeError, ValueError, AttributeError):
+            continue
+    return allowed
+
+
+def cancellation_processing_enabled() -> bool:
+    """Whether the worker may scan Eduzz operations; mutations stay account-scoped."""
     enabled = os.getenv("CONECTA_EDUZZ_CANCELLATION_ENABLED", "").strip().lower() in {"1", "true", "yes"}
-    return enabled and _oauth_client_credentials() is not None
+    if not enabled or _oauth_client_credentials() is None:
+        return False
+    if os.getenv("APP_ENV", "").strip().lower() != "production":
+        return True
+    return bool(_cancellation_account_allowlist())
+
+
+def cancellation_enabled(account_id: uuid.UUID | str | None = None) -> bool:
+    """Authorize cancellation only for an explicitly allowlisted production account."""
+    if not cancellation_processing_enabled():
+        return False
+    if os.getenv("APP_ENV", "").strip().lower() != "production":
+        return True
+    if account_id is None:
+        return False
+    try:
+        candidate = uuid.UUID(str(account_id))
+    except (TypeError, ValueError, AttributeError):
+        return False
+    return candidate in _cancellation_account_allowlist()
 
 
 def _identifier(value: str, label: str) -> str:
@@ -461,7 +492,8 @@ async def verify_subscription(subscription_id: str) -> VerifiedSubscription:
     )
 
 
-async def cancel_subscription(subscription_id: str, *, expected_monthly_price_cents: int) -> VerifiedSubscription:
+async def cancel_subscription(subscription_id: str, *, expected_monthly_price_cents: int,
+                              account_id: uuid.UUID | str | None = None) -> VerifiedSubscription:
     """Permanently cancel one verified Conecta subscription and verify it.
 
     Eduzz exposes cancellation as a bulk endpoint; sending a one-item list keeps
@@ -473,7 +505,7 @@ async def cancel_subscription(subscription_id: str, *, expected_monthly_price_ce
     import asyncio
 
     sub_id = _identifier(subscription_id, "da assinatura")
-    if not cancellation_enabled():
+    if not cancellation_enabled(account_id):
         raise EduzzApiError("Cancelamento Eduzz desabilitado ou sem credencial OAuth de escrita")
     if (isinstance(expected_monthly_price_cents, bool)
             or not isinstance(expected_monthly_price_cents, int)

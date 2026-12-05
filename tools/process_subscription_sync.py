@@ -70,7 +70,7 @@ def process_one(session_factory, operation_id) -> str:
                 operation.updated_at = now
                 db.commit()
                 return "review"
-            if operation.action == "cancel" and not eduzz_api.cancellation_enabled():
+            if operation.action == "cancel" and not eduzz_api.cancellation_enabled(subscription.account_id):
                 operation.status = "review"
                 operation.last_error_code = "eduzz_cancellation_not_enabled_or_not_authorized"
                 operation.updated_at = now
@@ -162,6 +162,7 @@ def process_one(session_factory, operation_id) -> str:
         operation.attempts += 1
         operation.updated_at = now
         provider_id = subscription.provider_subscription_id
+        provider_account_id = subscription.account_id
         known_owned = bool(subscription.benefit_pause_active and subscription.status == "paused")
         action = operation.action
         desired_until = operation.desired_until
@@ -175,6 +176,7 @@ def process_one(session_factory, operation_id) -> str:
             if action == "cancel":
                 verified_eduzz = asyncio.run(eduzz_api.cancel_subscription(
                     provider_id, expected_monthly_price_cents=monthly_price_cents,
+                    account_id=provider_account_id,
                 ))
                 confirmed = "canceled" if verified_eduzz.status == "canceled" else "review"
             else:
@@ -368,7 +370,7 @@ def main() -> None:
         session_factory = create_session_factory(engine)
         appmax_enabled = appmax_sync_enabled()
         eduzz_reactivation_enabled = eduzz_api.reactivation_enabled()
-        eduzz_cancellation_enabled = eduzz_api.cancellation_enabled()
+        eduzz_cancellation_enabled = eduzz_api.cancellation_processing_enabled()
         eduzz_enabled = eduzz_reactivation_enabled or eduzz_cancellation_enabled
         if not appmax_enabled and not eduzz_enabled:
             with session_factory() as db:
