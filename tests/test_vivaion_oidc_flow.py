@@ -130,6 +130,25 @@ def test_signup_requires_explicit_consent_before_oidc_and_provisions_only_after_
         engine.dispose()
 
 
+def test_legacy_password_registration_is_refused_when_vivaion_oidc_is_enabled(monkeypatch):
+    engine, app, _raw_session, _raw_csrf = setup_link_client(monkeypatch)
+    try:
+        with TestClient(app, base_url=ORIGIN) as client:
+            before = client.get("/api/v1/auth/vivaion/status").json()
+            assert before == {"enabled": True, "signup_available": True}
+            response = client.post(
+                "/api/v1/auth/register",
+                json={"email": "new-account@example.test", "password": "test-only-password-32-chars-long"},
+                headers={"Origin": ORIGIN, "X-Conecta-Request": "product"},
+            )
+            assert response.status_code == 409
+            assert "identidade Vivaion" in response.json()["detail"]
+        with Session(engine) as db:
+            assert db.query(Account).count() == 1
+    finally:
+        engine.dispose()
+
+
 def test_signup_cancel_invalidates_pending_consent_without_oidc_or_provisioning(monkeypatch):
     engine, app, _raw_session, _raw_csrf = setup_link_client(monkeypatch)
     try:
@@ -190,7 +209,7 @@ def test_oidc_callback_links_to_the_same_still_authenticated_account(monkeypatch
             client.cookies.set("conecta_csrf", raw_csrf)
             identity_status = client.get("/api/v1/auth/vivaion/status")
             assert identity_status.status_code == 200
-            assert identity_status.json() == {"enabled": True}
+            assert identity_status.json() == {"enabled": True, "signup_available": True}
             before_link = client.get("/api/v1/auth/me")
             assert before_link.status_code == 200
             assert before_link.json()["vivaion_identity"] == {"enabled": True, "linked": False}
