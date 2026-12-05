@@ -77,6 +77,33 @@ def test_logout_token_verifier_checks_signature_issuer_audience_and_event(monkey
         raise AssertionError("token signed by an unknown key was accepted")
 
 
+
+def test_path_mounted_issuer_is_allowed_and_jwks_stays_under_prefix(monkeypatch):
+    private_key = jwk.generate_key("RSA", 2048, private=True)
+    public_jwk = private_key.as_dict(private=False, kid="idp-test-key", use="sig", alg="RS256")
+    issuer = ISSUER + "/identity"
+    token = make_logout_token(private_key, iss=issuer)
+    requests = []
+
+    class Response:
+        status_code = 200
+        def json(self):
+            return {"keys": [public_jwk]}
+
+    def fake_get(url, **kwargs):
+        requests.append((url, kwargs))
+        return Response()
+
+    logout_service._JWKS_CACHE.clear()
+    monkeypatch.setattr(logout_service.httpx, "get", fake_get)
+    claims = logout_service.verify_vivaion_logout_token(token, issuer=issuer, client_id=CLIENT_ID)
+
+    assert claims["iss"] == issuer
+    assert requests[0][0] == issuer + "/jwks.json"
+    assert requests[0][1]["follow_redirects"] is False
+    assert not logout_service._is_allowed_issuer("https://identity.example.test/identity/../admin", allow_loopback_http=False)
+    assert not logout_service._is_allowed_issuer("https://identity.example.test/identity/%2fadmin", allow_loopback_http=False)
+
 def test_loopback_http_issuer_is_allowed_only_when_explicit(monkeypatch):
     private_key = jwk.generate_key("RSA", 2048, private=True)
     public_jwk = private_key.as_dict(private=False, kid="idp-test-key", use="sig", alg="RS256")
