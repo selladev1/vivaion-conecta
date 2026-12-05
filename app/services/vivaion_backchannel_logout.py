@@ -21,7 +21,15 @@ class VivaionLogoutJwksUnavailable(RuntimeError):
 def _is_allowed_issuer(issuer: str, *, allow_loopback_http: bool) -> bool:
     try:
         parsed = urlsplit(issuer)
-        if not parsed.hostname or parsed.path not in {"", "/"} or parsed.username or parsed.password or parsed.query or parsed.fragment:
+        path = parsed.path
+        if (
+            not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment
+            or (path and (
+                path == "/" or not path.startswith("/") or path.endswith("/")
+                or "//" in path or "\\" in path or "%" in path
+                or any(part in {".", ".."} for part in path.split("/"))
+            ))
+        ):
             return False
         return parsed.scheme == "https" or (
             allow_loopback_http and parsed.scheme == "http"
