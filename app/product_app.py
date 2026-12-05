@@ -6822,20 +6822,61 @@ button.addEventListener('click',async()=>{{button.disabled=true;status.textConte
         return Response(status_code=204)
 
     @app.post("/api/v1/auth/logout")
-    def logout(request: Request, response: Response):
+    def logout(request: Request):
         raw_session = request.cookies.get("conecta_session", "")
         csrf_cookie = request.cookies.get("conecta_csrf", "")
         csrf_header = request.headers.get("x-csrf-token", "")
+        settings = request.app.state.vivaion_oidc_settings
+        logout_url = None
         with session_factory() as db, db.begin():
             result = get_session(db, raw_session) if raw_session else None
             if result is None:
                 raise HTTPException(401, "Autenticação necessária")
-            session_row, _account = result
+            session_row, account = result
             if not check_csrf(session_row, csrf_cookie, csrf_header):
                 raise HTTPException(403, "Token CSRF inválido")
+            identity_linked = settings is not None and db.scalar(select(ExternalIdentity.id).where(
+                ExternalIdentity.account_id == account.id,
+                ExternalIdentity.issuer == settings.issuer,
+                ExternalIdentity.provider == "vivaion_oidc",
+            ).limit(1)) is not None
             session_row.revoked_at = session_row.revoked_at or datetime.now(timezone.utc)
+            if identity_linked:
+                state = secrets.token_urlsafe(32)
+                request.session.clear()
+                request.session["vivaion_logout_state"] = state
+                logout_url = settings.issuer + "/logout?" + urlencode({
+                    "client_id": settings.client_id,
+                    "post_logout_redirect_uri": settings.post_logout_redirect_uri,
+                    "state": state,
+                })
+        result = {"ok": True}
+        if logout_url:
+            result["logout_url"] = logout_url
+        response = JSONResponse(result)
         response.delete_cookie("conecta_session", path="/", httponly=True, secure=secure, samesite="lax")
         response.delete_cookie("conecta_csrf", path="/", httponly=False, secure=secure, samesite="lax")
-        return {"ok": True}
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        return response
+
+    @app.get("/api/v1/auth/vivaion/logout-callback")
+    def vivaion_logout_callback(request: Request):
+        if request.app.state.vivaion_oidc_settings is None:
+            raise HTTPException(503, "Logout OIDC não configurado")
+        expected_state = request.session.get("vivaion_logout_state")
+        supplied_state = request.query_params.get("state", "")
+        if (not isinstance(expected_state, str) or not expected_state or len(expected_state) > 512
+                or not supplied_state or len(supplied_state) > 512
+                or not hmac.compare_digest(expected_state, supplied_state)):
+            raise HTTPException(400, "Estado de logout inválido")
+        request.session.clear()
+        response = RedirectResponse(web_redirect_path("/"), status_code=303)
+        response.delete_cookie("conecta_session", path="/", httponly=True, secure=secure, samesite="lax")
+        response.delete_cookie("conecta_csrf", path="/", httponly=False, secure=secure, samesite="lax")
+        response.delete_cookie("vivaion_oidc_flow", path="/")
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        return response
 
     return app

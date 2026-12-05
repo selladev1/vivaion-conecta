@@ -1,6 +1,6 @@
 import pytest
 
-from app.services.vivaion_oidc import load_vivaion_oidc_settings
+from app.services.vivaion_oidc import load_vivaion_oidc_settings, register_vivaion_oidc_client
 
 
 BASE = {
@@ -9,6 +9,7 @@ BASE = {
     "VIVAION_OIDC_CLIENT_ID": "conecta-hml",
     "VIVAION_OIDC_CLIENT_SECRET": "x" * 40,
     "VIVAION_OIDC_REDIRECT_URI": "https://conecta-hml.example.test/api/v1/auth/vivaion/callback",
+    "VIVAION_OIDC_POST_LOGOUT_REDIRECT_URI": "https://conecta-hml.example.test/api/v1/auth/vivaion/logout-callback",
     "VIVAION_OIDC_FLOW_SECRET": "y" * 40,
 }
 ORIGINS = {"https://conecta-hml.example.test"}
@@ -23,6 +24,10 @@ def test_complete_configuration_is_accepted():
     assert config is not None
     assert config.issuer == BASE["VIVAION_IDENTITY_ISSUER"]
     assert config.redirect_uri == BASE["VIVAION_OIDC_REDIRECT_URI"]
+    assert config.post_logout_redirect_uri == BASE["VIVAION_OIDC_POST_LOGOUT_REDIRECT_URI"]
+    client = register_vivaion_oidc_client(config)
+    assert client.client_kwargs["scope"] == "openid email"
+    assert client.client_kwargs["code_challenge_method"] == "S256"
 
 
 @pytest.mark.parametrize(
@@ -36,6 +41,9 @@ def test_complete_configuration_is_accepted():
         ("VIVAION_OIDC_REDIRECT_URI", "https://conecta-hml.example.test/api/v1/auth/vivaion/callback?next=https://evil.test", "exact safe callback"),
         ("VIVAION_OIDC_REDIRECT_URI", "https://conecta-hml.example.test/callback", "registered callback path"),
         ("VIVAION_OIDC_REDIRECT_URI", "https://conecta-hml.example.test/auth/vivaion/callback", "registered callback path"),
+        ("VIVAION_OIDC_POST_LOGOUT_REDIRECT_URI", "https://evil.example/api/v1/auth/vivaion/logout-callback", "exact registered logout callback"),
+        ("VIVAION_OIDC_POST_LOGOUT_REDIRECT_URI", "https://conecta-hml.example.test/logout", "exact registered logout callback"),
+        ("VIVAION_OIDC_POST_LOGOUT_REDIRECT_URI", "https://conecta-hml.example.test/api/v1/auth/vivaion/logout-callback?next=https://evil.example", "exact registered logout callback"),
     ],
 )
 def test_unsafe_or_partial_configuration_fails_closed(key, value, message):
@@ -57,6 +65,7 @@ def test_loopback_http_is_allowed_only_for_local_development():
     config = dict(BASE)
     config["VIVAION_IDENTITY_ISSUER"] = "http://127.0.0.1:9010"
     config["VIVAION_OIDC_REDIRECT_URI"] = "http://127.0.0.1:8000/api/v1/auth/vivaion/callback"
+    config["VIVAION_OIDC_POST_LOGOUT_REDIRECT_URI"] = "http://127.0.0.1:8000/api/v1/auth/vivaion/logout-callback"
     assert load_vivaion_oidc_settings(
         config, environment="test", allowed_origins={"http://127.0.0.1:8000"},
     ) is not None

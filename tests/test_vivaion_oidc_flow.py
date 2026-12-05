@@ -1,4 +1,4 @@
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 import re
 import uuid
 
@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 from starlette.responses import RedirectResponse
 
-from app.db.models import Account, Base, ExternalIdentity
+from app.db.models import Account, AccountSession, Base, ExternalIdentity
 from app.product_app import cpf_match_fingerprint, create_product_app
 from app.services.auth import create_session
 
@@ -44,6 +44,7 @@ def setup_link_client(monkeypatch):
     monkeypatch.setenv("VIVAION_OIDC_CLIENT_ID", "conecta-test")
     monkeypatch.setenv("VIVAION_OIDC_CLIENT_SECRET", "c" * 40)
     monkeypatch.setenv("VIVAION_OIDC_REDIRECT_URI", ORIGIN + "/api/v1/auth/vivaion/callback")
+    monkeypatch.setenv("VIVAION_OIDC_POST_LOGOUT_REDIRECT_URI", ORIGIN + "/api/v1/auth/vivaion/logout-callback")
     monkeypatch.setenv("VIVAION_OIDC_FLOW_SECRET", "f" * 40)
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(engine)
@@ -100,6 +101,57 @@ def test_link_start_requires_authentication_and_valid_csrf(monkeypatch):
         engine.dispose()
 
 
+
+
+def test_linked_identity_logout_uses_identity_end_session_and_validates_callback_state(monkeypatch):
+    engine, app, raw_session, raw_csrf = setup_link_client(monkeypatch)
+    with Session(engine) as db, db.begin():
+        account = db.query(Account).one()
+        db.add(ExternalIdentity(
+            account_id=account.id, issuer="https://identity.example.test",
+            subject="opaque-vivaion-subject-test", provider="vivaion_oidc",
+        ))
+    headers = {
+        "Origin": ORIGIN, "X-Conecta-Request": "product",
+        "Content-Type": "application/json", "X-CSRF-Token": raw_csrf,
+    }
+    try:
+        with TestClient(app, base_url=ORIGIN) as client:
+            client.cookies.set("conecta_session", raw_session, domain="127.0.0.1", path="/")
+            client.cookies.set("conecta_csrf", raw_csrf, domain="127.0.0.1", path="/")
+            response = client.post("/api/v1/auth/logout", json={}, headers=headers)
+            assert response.status_code == 200
+            logout_url = response.json()["logout_url"]
+            parsed = urlparse(logout_url)
+            query = parse_qs(parsed.query)
+            assert parsed.scheme == "https" and parsed.netloc == "identity.example.test"
+            assert parsed.path == "/logout"
+            assert query["client_id"] == ["conecta-test"]
+            assert query["post_logout_redirect_uri"] == [ORIGIN + "/api/v1/auth/vivaion/logout-callback"]
+            state = query["state"][0]
+            assert len(state) >= 32
+            assert client.cookies.get("vivaion_oidc_flow")
+            assert not client.cookies.get("conecta_session")
+
+            rejected = client.get("/api/v1/auth/vivaion/logout-callback?state=wrong", follow_redirects=False)
+            assert rejected.status_code == 400
+            returned = client.get(
+                "/api/v1/auth/vivaion/logout-callback?state=" + state,
+                follow_redirects=False,
+            )
+            assert returned.status_code == 303
+            assert returned.headers["location"] == "/"
+            assert returned.headers["cache-control"] == "no-store"
+            assert "conecta_session" not in returned.cookies
+            assert "vivaion_oidc_flow" not in returned.cookies
+
+        with Session(engine) as db:
+            session_row = db.query(AccountSession).filter_by(
+                token_hash=__import__("hashlib").sha256(raw_session.encode()).hexdigest(),
+            ).one()
+            assert session_row.revoked_at is not None
+    finally:
+        engine.dispose()
 
 def test_signup_requires_explicit_consent_before_oidc_and_provisions_only_after_acceptance(monkeypatch):
     engine, app, _raw_session, _raw_csrf = setup_link_client(monkeypatch)

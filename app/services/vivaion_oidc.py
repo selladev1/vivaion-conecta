@@ -14,6 +14,7 @@ class VivaionOidcSettings:
     client_id: str
     client_secret: str
     redirect_uri: str
+    post_logout_redirect_uri: str
     flow_secret: str
     allow_loopback_http: bool = False
 
@@ -49,6 +50,7 @@ def load_vivaion_oidc_settings(
     client_id = env.get("VIVAION_OIDC_CLIENT_ID", "").strip()
     client_secret = env.get("VIVAION_OIDC_CLIENT_SECRET", "")
     redirect_uri = env.get("VIVAION_OIDC_REDIRECT_URI", "").strip()
+    post_logout_redirect_uri = env.get("VIVAION_OIDC_POST_LOGOUT_REDIRECT_URI", "").strip()
     flow_secret = env.get("VIVAION_OIDC_FLOW_SECRET", "")
     allow_loopback_http = environment in {"development", "test"}
 
@@ -72,11 +74,23 @@ def load_vivaion_oidc_settings(
     if environment in {"staging", "production"} and callback.scheme != "https":
         raise RuntimeError("Secure environments require an HTTPS OIDC callback")
 
+    logout_callback = urlsplit(post_logout_redirect_uri)
+    if (not post_logout_redirect_uri
+            or not _https_url(post_logout_redirect_uri, allow_loopback_http=allow_loopback_http)
+            or logout_callback.scheme != callback.scheme
+            or logout_callback.netloc != callback.netloc
+            or logout_callback.path != "/api/v1/auth/vivaion/logout-callback"
+            or logout_callback.query or logout_callback.fragment):
+        raise RuntimeError("VIVAION_OIDC_POST_LOGOUT_REDIRECT_URI must use the exact registered logout callback")
+    if environment in {"staging", "production"} and logout_callback.scheme != "https":
+        raise RuntimeError("Secure environments require an HTTPS OIDC logout callback")
+
     return VivaionOidcSettings(
         issuer=issuer,
         client_id=client_id,
         client_secret=client_secret,
         redirect_uri=redirect_uri,
+        post_logout_redirect_uri=post_logout_redirect_uri,
         flow_secret=flow_secret,
         allow_loopback_http=allow_loopback_http,
     )
@@ -90,7 +104,7 @@ def register_vivaion_oidc_client(settings: VivaionOidcSettings):
         client_secret=settings.client_secret,
         server_metadata_url=f"{settings.issuer}/.well-known/openid-configuration",
         client_kwargs={
-            "scope": "openid email vivaion_cpf_match",
+            "scope": "openid email",
             "code_challenge_method": "S256",
         },
     )
