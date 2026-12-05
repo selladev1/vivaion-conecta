@@ -13,7 +13,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_WHEELHOUSE = ROOT / "vendor" / "wheels"
-WHEEL_RE = re.compile(r"^(?P<name>.+)-(?P<version>[^-]+)-[^-]+-[^-]+-(?P<tag>.+)\.whl$")
+WHEEL_RE = re.compile(r"^(?P<name>.+?)-(?P<version>[^-]+)-(?P<python>[^-]+)-(?P<abi>[^-]+)-(?P<platform>.+)\.whl$")
 HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 
 class OfflineBootstrapError(RuntimeError):
@@ -39,11 +39,21 @@ def compatible(filename: str) -> bool:
     match = WHEEL_RE.fullmatch(filename)
     if not match:
         return False
+    python_tag = match.group("python")
+    abi_tag = match.group("abi")
+    platform_tag = match.group("platform")
     current = f"cp{sys.version_info.major}{sys.version_info.minor}"
     machine = platform.machine().lower().replace("-", "_")
-    return filename.endswith("-py3-none-any.whl") or filename.endswith(f"-{current}-none-any.whl") or (
-        current in filename and ("manylinux" in filename or machine in filename)
-    )
+    if python_tag in {"py3", "py2.py3"} and abi_tag == "none" and platform_tag == "any":
+        return True
+    is_linux = any(kind in platform_tag for kind in ("manylinux", "musllinux", "linux_"))
+    if platform.system() != "Linux" or not is_linux or machine not in platform_tag:
+        return False
+    if python_tag == current:
+        return abi_tag in {"none", "abi3", current}
+    # CPython stable-ABI wheels built for earlier 3.x minors run on newer minors.
+    abi3 = re.fullmatch(r"cp3(?P<minor>[0-9]+)", python_tag)
+    return abi_tag == "abi3" and bool(abi3) and int(abi3.group("minor")) <= sys.version_info.minor
 
 def verify(wheelhouse: Path) -> list[dict]:
     manifest = load_manifest(wheelhouse)
