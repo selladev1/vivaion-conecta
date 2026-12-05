@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 from bootstrap_offline import OfflineBootstrapError, verify
@@ -10,7 +11,7 @@ from bootstrap_offline import OfflineBootstrapError, verify
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "release-output"
 LOCK = ROOT / "requirements.lock"
-EXPECTED_LOCK_SHA256 = "553ad6dc5b17fe5f5826bdb4ff5a884b01f7844035fb5ae736d2bf013362e95c"
+EXPECTED_LOCK_SHA256 = "0a8cb9eadd144a2e47abb0c3c22f5af4a6e39e2d54920f24e52ee216bd541314"
 INCLUDED_DIRECTORIES = ("app", "public", "vendor")
 INCLUDED_FILES = ("requirements.lock", "tools/bootstrap_offline.py", "tools/verify_release.py")
 
@@ -43,6 +44,33 @@ def copy_file(name: str) -> dict[str, object]:
     shutil.copy2(source, target)
     return record_file(target)
 
+def normalized_package_name(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+def pinned_requirements(path: Path) -> dict[str, str]:
+    entries: dict[str, str] = {}
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.split(" --hash=", 1)[0].strip()
+        if not line or line.startswith("#"):
+            continue
+        match = re.fullmatch(r"([A-Za-z0-9_.-]+)==([A-Za-z0-9.+!-]+)", line)
+        if not match:
+            raise ValueError("requirement_not_exactly_pinned")
+        name, version = match.groups()
+        key = normalized_package_name(name)
+        if key in entries and entries[key] != version:
+            raise ValueError("duplicate_requirement_version_conflict")
+        entries[key] = version
+    return entries
+
+def requirements_match_lock(lock: Path, offline: Path) -> bool:
+    try:
+        locked = pinned_requirements(lock)
+        available = pinned_requirements(offline)
+    except (OSError, ValueError):
+        return False
+    return bool(locked) and all(available.get(name) == version for name, version in locked.items())
+
 def main() -> None:
     if sha256(LOCK) != EXPECTED_LOCK_SHA256:
         raise SystemExit("requirements.lock digest does not match the pinned release input")
@@ -50,6 +78,8 @@ def main() -> None:
         verify(ROOT / "vendor" / "wheels")
     except OfflineBootstrapError as exc:
         raise SystemExit(f"release wheelhouse rejected: {exc}") from exc
+    if not requirements_match_lock(LOCK, ROOT / "vendor" / "wheels" / "requirements-offline.txt"):
+        raise SystemExit("offline wheelhouse requirements do not cover requirements.lock")
     if OUTPUT.exists():
         shutil.rmtree(OUTPUT)
     OUTPUT.mkdir(mode=0o755)

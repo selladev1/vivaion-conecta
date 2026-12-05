@@ -1,23 +1,13 @@
 # Offline Python wheelhouse
 
-`vendor/wheels/` is the only permitted Python dependency source for an offline
-Conecta release. The committed placeholder has no wheels and is intentionally
-rejected by `tools/bootstrap_offline.py`.
+`vendor/wheels/` is the only Python dependency source accepted by the Conecta release builder. It contains the pinned CPython 3.12/Linux x86_64 wheels, a SHA-256 manifest, and a hash-locked `requirements-offline.txt` for the runtime and development dependencies.
 
-A trusted acquisition environment must download wheels for **CPython 3.12 on
-Linux x86_64**, including FastAPI, Uvicorn, Pytest and every transitive
-dependency. Before committing them, generate `manifest.json` with each wheel's
-filename, normalized package name, version, byte size and SHA-256. Generate
-`requirements-offline.txt` with every package pinned and a matching
-`--hash=sha256:...` entry.
+`tools/bootstrap_offline.py --verify-only` validates every wheel's filename compatibility, size, SHA-256 and exact wheelhouse contents. `tools/build_release.py` additionally verifies the pinned SHA-256 of `requirements.lock` and confirms that every locked runtime package/version appears in the offline requirements. A missing dependency, version mismatch, extra wheel, or digest change fails the release build.
 
-The release bootstrap verifies the manifest, rejects missing, extra, symlinked,
-tampered or incompatible wheels, creates a project-local temporary virtual
-environment and invokes pip only as:
+To build the runtime environment without network access:
 
-```
-pip install --no-index --no-deps --require-hashes --find-links vendor/wheels -r vendor/wheels/requirements-offline.txt
+```sh
+python tools/bootstrap_offline.py --target .wheel-env --wheelhouse vendor/wheels -- -m uvicorn app.main:app
 ```
 
-No network index, global site-packages or arbitrary install directory is used.
-Real wheel acquisition and its review are external to the isolated MCP job.
+When changing `requirements.lock` or `requirements-dev.txt`, acquire wheels for CPython 3.12/Linux x86_64, verify their origin, then regenerate `manifest.json` and `requirements-offline.txt` with each exact version and wheel hash. Update the pinned lock digest in `tools/build_release.py` and run the offline bootstrap tests plus a clean offline install before building a release. Never put credentials or private index URLs in the wheelhouse manifest.

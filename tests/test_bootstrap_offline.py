@@ -46,3 +46,15 @@ def test_requirements_must_be_pinned_and_hashed(tmp_path: Path) -> None:
     wheelhouse = fixture_wheelhouse(tmp_path)
     (wheelhouse / "requirements-offline.txt").write_text("# placeholder\n", encoding="utf-8")
     assert not bootstrap.requirements_are_hashed(wheelhouse / "requirements-offline.txt")
+
+
+def test_verify_accepts_abi3_wheel_for_a_newer_cpython_minor() -> None:
+    if sys.version_info.major != 3 or sys.version_info.minor < 2:
+        pytest.skip("requires CPython 3 with an earlier abi3 floor")
+    lower = sys.version_info.minor - 1
+    filename = f"cryptography-50.0.2-cp3{lower}-abi3-manylinux_2_34_{platform.machine()}.whl"
+    assert bootstrap.compatible(filename)
+    future = f"cryptography-50.0.2-cp3{sys.version_info.minor + 1}-abi3-manylinux_2_34_{platform.machine()}.whl"
+    assert not bootstrap.compatible(future)
+    wrong_platform = f"cryptography-50.0.2-cp3{lower}-abi3-win_amd64.whl"
+    assert not bootstrap.compatible(wrong_platform)

@@ -36,14 +36,30 @@ def load_manifest(wheelhouse: Path) -> dict:
     return data
 
 def compatible(filename: str) -> bool:
-    match = WHEEL_RE.fullmatch(filename)
-    if not match:
+    if not WHEEL_RE.fullmatch(filename):
         return False
+    parts = filename[:-4].rsplit("-", 3)
+    if len(parts) != 4:
+        return False
+    python_tags, abi_tags, platform_tags = parts[1:]
+    python_tags = set(python_tags.split("."))
+    abi_tags = set(abi_tags.split("."))
+    platform_tags = set(platform_tags.split("."))
     current = f"cp{sys.version_info.major}{sys.version_info.minor}"
     machine = platform.machine().lower().replace("-", "_")
-    return filename.endswith("-py3-none-any.whl") or filename.endswith(f"-{current}-none-any.whl") or (
-        current in filename and ("manylinux" in filename or machine in filename)
+    universal = "py3" in python_tags and "none" in abi_tags and "any" in platform_tags
+    current_abi = current in python_tags and (current in abi_tags or "none" in abi_tags)
+    platform_ok = "any" in platform_tags or any(
+        ("manylinux" in tag and machine in tag) or tag == machine
+        for tag in platform_tags
     )
+    abi3_minors = []
+    for tag in python_tags:
+        prefix = f"cp{sys.version_info.major}"
+        if tag.startswith(prefix) and tag[len(prefix):].isdigit() and "abi3" in abi_tags:
+            abi3_minors.append(int(tag[len(prefix):]))
+    abi3_compatible = bool(abi3_minors) and min(abi3_minors) <= sys.version_info.minor
+    return universal or (platform_ok and (current_abi or abi3_compatible))
 
 def verify(wheelhouse: Path) -> list[dict]:
     manifest = load_manifest(wheelhouse)
