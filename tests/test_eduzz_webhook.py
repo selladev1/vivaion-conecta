@@ -1,12 +1,14 @@
 """Signed Eduzz receiver stores only a minimal, idempotent inbox event."""
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import hmac
 import json
+from threading import Barrier
 import uuid
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, event, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -20,8 +22,9 @@ from app.services.eduzz_webhook import EduzzRawBodyCapture, router
 SECRET = "test-eduzz-webhook-secret-at-least-32-chars"
 
 
-def make_client():
-    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+def make_client(engine=None):
+    if engine is None:
+        engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(engine)
     factory = sessionmaker(bind=engine, expire_on_commit=False)
     app = FastAPI()
@@ -187,6 +190,65 @@ def test_checkout_reference_conflict_does_not_overwrite_attempt(monkeypatch):
         assert event is not None and attempt is not None
         assert event.normalized_data["checkout_reference_status"] == "contract_conflict"
         assert attempt.provider_subscription_id == "existing-contract"
+    engine.dispose()
+
+
+def test_concurrent_contract_claim_can_retry_a_distinct_event(monkeypatch, tmp_path):
+    monkeypatch.setenv("CONECTA_EDUZZ_WEBHOOK_SECRET", SECRET)
+    client, factory, engine = make_client(create_engine(f"sqlite:///{tmp_path / 'eduzz.sqlite'}"))
+    account_id = uuid.uuid4()
+    attempt_ids = [uuid.uuid4(), uuid.uuid4()]
+    with factory() as session, session.begin():
+        session.add(Account(id=account_id, email_normalized="buyer@example.test", status="active"))
+        for attempt_id in attempt_ids:
+            session.add(CommercialCheckoutAttempt(
+                id=attempt_id, account_id=account_id, provider="eduzz",
+                idempotency_key=attempt_id.hex, status="payment_pending",
+                amount_cents=990, policy_version=1,
+            ))
+
+    def deliver(attempt_id):
+        body = json.dumps({
+            "id": attempt_id.hex,
+            "event": "myeduzz.invoice_paid",
+            "data": {
+                "id": f"invoice-{attempt_id.hex}", "items": [{"productId": 3161694}],
+                "contract": {"id": "synthetic-shared-contract"},
+                "utm": {"content": f"vc_{attempt_id.hex}"},
+            },
+        }).encode()
+        return client.post("/api/v1/integrations/eduzz/webhook", content=body, headers=signed_headers(body))
+
+    before_commit = Barrier(2)
+
+    def synchronize_claims(_session):
+        # Both requests have checked for a conflicting binding before either flushes.
+        before_commit.wait(timeout=5)
+
+    event.listen(factory, "before_commit", synchronize_claims)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            responses = list(pool.map(deliver, attempt_ids))
+    finally:
+        event.remove(factory, "before_commit", synchronize_claims)
+
+    statuses = [response.status_code for response in responses]
+    assert sorted(statuses) == [202, 503]
+    winner_id = attempt_ids[statuses.index(202)]
+    retry_id = attempt_ids[statuses.index(503)]
+    assert deliver(retry_id).status_code == 202
+    duplicate = deliver(retry_id)
+    assert duplicate.status_code == 200
+    assert duplicate.json()["duplicate"] is True
+    with factory() as session:
+        events = {row.provider_event_id: row.normalized_data for row in session.scalars(select(ProviderEvent))}
+        assert set(events) == {winner_id.hex, retry_id.hex}
+        assert events[winner_id.hex]["checkout_reference_status"] == "matched_api_verification_required"
+        assert events[retry_id.hex]["checkout_reference_status"] == "contract_conflict"
+        assert session.get(CommercialCheckoutAttempt, winner_id).provider_subscription_id == "synthetic-shared-contract"
+        other_attempt = session.get(CommercialCheckoutAttempt, retry_id)
+        assert other_attempt.provider_subscription_id is None
+        assert other_attempt.status == "payment_pending"
     engine.dispose()
 
 

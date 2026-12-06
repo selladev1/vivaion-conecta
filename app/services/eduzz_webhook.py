@@ -287,7 +287,10 @@ async def receive_eduzz_event(request: Request):
                     ProviderEvent.provider == "eduzz",
                     ProviderEvent.provider_event_id == event_id,
                 ))
-                if existing is not None and hmac.compare_digest(existing.payload_sha256, event_hash):
+                if existing is None:
+                    # A concurrent checkout binding can fail before this event is stored.
+                    raise
+                if hmac.compare_digest(existing.payload_sha256, event_hash):
                     return JSONResponse({"ok": True, "duplicate": True}, status_code=200)
                 raise HTTPException(status_code=409, detail="Evento Eduzz em conflito") from None
     except HTTPException:
