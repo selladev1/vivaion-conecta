@@ -109,7 +109,8 @@ def resolve_vivaion_identity(
 
     `claims` must come only from a cryptographically validated OIDC ID token.
     `vivaion_cpf_verified` is an issuer assertion, not a CPF value; Conecta
-    receives no CPF and stores no CPF fingerprint as a side effect of SSO.
+    receives no raw CPF and stores only the issuer-signed pairwise HMAC used
+    to resolve or link the matching account.
     """
     subject, email, cpf_match = _validate_claims(claims, expected_issuer)
     _lock_identity_resolution(session, expected_issuer, subject, cpf_match)
@@ -165,13 +166,13 @@ def link_vivaion_identity(
     target_account_id: str,
 ) -> IdentityResolution:
     """Attach an OIDC subject only to an already authenticated target account."""
-    subject, _email, _cpf_match = _validate_claims(claims, expected_issuer)
+    subject, _email, cpf_match = _validate_claims(claims, expected_issuer)
     try:
         account_uuid = uuid.UUID(target_account_id)
     except (TypeError, ValueError, AttributeError):
         raise IdentityResolutionError("IDENTITY_LINK_TARGET_INVALID") from None
 
-    _lock_identity_resolution(session, expected_issuer, subject, _cpf_match)
+    _lock_identity_resolution(session, expected_issuer, subject, cpf_match)
     account = session.scalar(
         select(Account).where(Account.id == account_uuid).with_for_update()
     )
@@ -179,9 +180,22 @@ def link_vivaion_identity(
         raise IdentityResolutionError("IDENTITY_ACCOUNT_UNAVAILABLE")
 
     existing = _find_identity(session, expected_issuer, subject)
+    if existing is not None and existing.account_id != account.id:
+        raise IdentityResolutionError("IDENTITY_ALREADY_LINKED")
+
+    if account.cpf_match_fingerprint not in (None, cpf_match):
+        raise IdentityResolutionError("IDENTITY_CPF_ACCOUNT_CONFLICT")
+    cpf_owner = session.scalar(
+        select(Account).where(Account.cpf_match_fingerprint == cpf_match).with_for_update()
+    )
+    if cpf_owner is not None and cpf_owner.id != account.id:
+        raise IdentityResolutionError("IDENTITY_ACCOUNT_AMBIGUOUS")
+
+    # The account is authenticated locally and the Identity claim is verified.
+    # Persist only the pairwise HMAC; raw CPF never crosses this boundary.
+    account.cpf_match_fingerprint = cpf_match
+
     if existing is not None:
-        if existing.account_id != account.id:
-            raise IdentityResolutionError("IDENTITY_ALREADY_LINKED")
         return IdentityResolution(account=account, created=False, linked=True)
 
     session.add(ExternalIdentity(

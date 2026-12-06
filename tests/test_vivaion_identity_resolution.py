@@ -137,6 +137,41 @@ def test_explicit_link_attaches_verified_subject_to_authenticated_target(session
     assert result.linked is True
     assert identity.account_id == account.id
     assert identity.subject == "opaque-vivaion-subject-1"
+    assert account.cpf_match_fingerprint == "a" * 64
+
+
+def test_explicit_link_rejects_cpf_conflict_with_target_account(session):
+    from app.services.vivaion_identity import link_vivaion_identity
+
+    account = Account(id=uuid.uuid4(), email_normalized="legacy@example.test",
+                      cpf_match_fingerprint="b" * 64, status="active")
+    session.add(account)
+    session.commit()
+
+    with pytest.raises(IdentityResolutionError, match="IDENTITY_CPF_ACCOUNT_CONFLICT"):
+        link_vivaion_identity(
+            session, claims(), expected_issuer=ISSUER, target_account_id=str(account.id),
+        )
+    assert session.scalar(select(ExternalIdentity)) is None
+    assert account.cpf_match_fingerprint == "b" * 64
+
+
+def test_explicit_link_rejects_cpf_owned_by_another_account(session):
+    from app.services.vivaion_identity import link_vivaion_identity
+
+    owner = Account(id=uuid.uuid4(), email_normalized="owner@example.test",
+                    cpf_match_fingerprint="a" * 64, status="active")
+    target = Account(id=uuid.uuid4(), email_normalized="target@example.test", status="active")
+    session.add_all([owner, target])
+    session.commit()
+
+    with pytest.raises(IdentityResolutionError, match="IDENTITY_ACCOUNT_AMBIGUOUS"):
+        link_vivaion_identity(
+            session, claims(), expected_issuer=ISSUER, target_account_id=str(target.id),
+        )
+    assert session.scalar(select(ExternalIdentity)) is None
+    assert target.cpf_match_fingerprint is None
+    assert owner.cpf_match_fingerprint == "a" * 64
 
 
 def test_explicit_link_is_idempotent_for_same_account(session):
@@ -175,6 +210,7 @@ def test_identity_already_linked_to_another_account_is_never_reassigned(session)
             session, claims(), expected_issuer=ISSUER, target_account_id=str(target.id),
         )
     assert session.scalar(select(ExternalIdentity)).account_id == owner.id
+    assert target.cpf_match_fingerprint is None
 
 
 def test_linking_requires_a_valid_active_target(session):
