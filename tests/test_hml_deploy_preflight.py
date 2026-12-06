@@ -20,7 +20,17 @@ class ProductHmlPreflightTests(unittest.TestCase):
         fake_curl = self.bin / "curl"
         fake_curl.write_text(
             "#!/bin/sh\n"
-            "printf '%s|%s|%s' \"${FAKE_STATUS:-200}\" \"${FAKE_EFFECTIVE:-https://conecta-hml.vivaion.com.br/}\" \"${FAKE_REDIRECT:-}\"\n"
+            "for url do :; done\n"
+            "case \"$url\" in\n"
+            "  https://conecta-hml.vivaion.com.br/)\n"
+            "    status=\"${FAKE_ROOT_STATUS:-200}\"; effective=\"${FAKE_ROOT_EFFECTIVE:-https://conecta-hml.vivaion.com.br/}\"; redirect=\"${FAKE_ROOT_REDIRECT:-}\" ;;\n"
+            "  */Login) status=\"${FAKE_LOGIN_STATUS:-200}\"; effective=\"$url\"; redirect=\"${FAKE_LOGIN_REDIRECT:-}\" ;;\n"
+            "  */conecta/) status=\"${FAKE_CONECTA_STATUS:-200}\"; effective=\"$url\"; redirect=\"${FAKE_CONECTA_REDIRECT:-}\" ;;\n"
+            "  */api/v1/healthz) status=\"${FAKE_API_HEALTH_STATUS:-200}\"; effective=\"$url\"; redirect=\"${FAKE_API_HEALTH_REDIRECT:-}\" ;;\n"
+            "  */api/v1/readyz) status=\"${FAKE_API_READY_STATUS:-200}\"; effective=\"$url\"; redirect=\"${FAKE_API_READY_REDIRECT:-}\" ;;\n"
+            "  *) status=404; effective=\"$url\"; redirect=\"\" ;;\n"
+            "esac\n"
+            "printf '%s|%s|%s' \"$status\" \"$effective\" \"$redirect\"\n"
             "exit \"${FAKE_CURL_EXIT:-0}\"\n"
         )
         fake_curl.chmod(0o755)
@@ -35,20 +45,47 @@ class ProductHmlPreflightTests(unittest.TestCase):
         env.update(values)
         return subprocess.run([str(HELPER)], env=env, text=True, capture_output=True)
 
-    def test_accepts_only_healthy_hml_origin(self):
-        result = self.run_helper()
+    def test_accepts_healthy_hml_with_internal_area_login_redirect(self):
+        result = self.run_helper(
+            FAKE_ROOT_STATUS="302",
+            FAKE_ROOT_REDIRECT=f"{ORIGIN}Login",
+        )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("preflight passed", result.stdout)
+        self.assertIn("same-host login redirect", result.stdout)
         self.assertIn("--resolve", HELPER.read_text())
         self.assertIn('--resolve "${DOMAIN}:443:127.0.0.1"', HELPER.read_text())
 
+    def test_accepts_healthy_hml_origin_without_root_redirect(self):
+        result = self.run_helper()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("preflight passed", result.stdout)
+
     def test_rejects_redirect_to_production_before_deploy_mutations(self):
         result = self.run_helper(
-            FAKE_STATUS="308",
-            FAKE_REDIRECT="https://conecta.vivaion.com.br/",
+            FAKE_ROOT_STATUS="308",
+            FAKE_ROOT_REDIRECT="https://conecta.vivaion.com.br/",
         )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("https://conecta.vivaion.com.br/", result.stderr)
+
+    def test_rejects_unexpected_same_host_redirect(self):
+        result = self.run_helper(
+            FAKE_ROOT_STATUS="302",
+            FAKE_ROOT_REDIRECT=f"{ORIGIN}register",
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("/register", result.stderr)
+
+    def test_rejects_unhealthy_conecta_route(self):
+        result = self.run_helper(FAKE_CONECTA_STATUS="503")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("/conecta/", result.stderr)
+
+    def test_rejects_unready_api(self):
+        result = self.run_helper(FAKE_API_READY_STATUS="503")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("/api/v1/readyz", result.stderr)
 
     def test_rejects_invalid_tls_or_unreachable_vhost(self):
         result = self.run_helper(FAKE_CURL_EXIT="60")
