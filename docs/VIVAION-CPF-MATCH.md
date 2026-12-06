@@ -11,6 +11,6 @@ O fluxo OIDC do Conecta solicita `openid email vivaion_cpf_match`. A tela de con
 
 ## Contas Conecta anteriores
 
-O fingerprint HMAC antigo do Conecta usa outra chave e separação de domínio; não é possível convertê-lo para o fingerprint de correspondência. Contas antigas precisam registrar o CPF uma vez em uma operação autenticada que já solicite esse dado para preencher a nova coluna. O link do aluno continua sem pedir CPF.
+O fingerprint HMAC antigo do Conecta usa outra chave e separação de domínio; não é possível convertê-lo para o fingerprint de correspondência. Contas antigas devem iniciar a vinculação no painel da conta e autenticar a identidade Vivaion com consentimento. O perfil profissional não pede CPF nem grava uma impressão enviada manualmente; quando o fluxo OIDC estiver indisponível, o painel informa isso e não cria vínculo.
 
 A migration `0044_cpf_match_fingerprint` só adiciona uma coluna nullable e uma restrição unique. Não faz backfill, não muda contas e pode permanecer aplicada após rollback do código.

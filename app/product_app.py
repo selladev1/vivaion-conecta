@@ -125,15 +125,6 @@ def cpf_match_fingerprint(digits: str) -> str | None:
     return hmac.new(secret.encode("utf-8"), normalized.encode("ascii"), hashlib.sha256).hexdigest()
 
 
-class StudentCpfLinkInput(StrictModel):
-    cpf: str = Field(min_length=11, max_length=20)
-
-    @field_validator("cpf")
-    @classmethod
-    def valid_cpf(cls, value: str) -> str:
-        return normalize_valid_cpf(value)
-
-
 class BillingIdentityInput(StrictModel):
     full_name: str = Field(min_length=2, max_length=120)
     phone: str = Field(min_length=8, max_length=24)
@@ -822,7 +813,7 @@ class ProductRequestGuard(BaseHTTPMiddleware):
         if request.url.path.startswith("/api/v1/"):
             client = request.client.host if request.client else "unknown"
             route = request.url.path.rsplit("/", 1)[-1]
-            limits = {"register": 5, "login": 10, "verify-email": 10, "set-password": 5, "request-reset": 3, "reset-password": 5, "events": 60, "webhook": 120, "validate": 5, "draft": 30, "logout": 30, "search": 60, "documents": 8, "submit": 5, "decision": 30, "student-link": 5, "billing-identity": 5, "checkout": 5, "pay": 5, "invitations": 20, "service-reviews": 5, "link": 5, "consent": 5}
+            limits = {"register": 5, "login": 10, "verify-email": 10, "set-password": 5, "request-reset": 3, "reset-password": 5, "events": 60, "webhook": 120, "validate": 5, "draft": 30, "logout": 30, "search": 60, "documents": 8, "submit": 5, "decision": 30, "billing-identity": 5, "checkout": 5, "pay": 5, "invitations": 20, "service-reviews": 5, "link": 5, "consent": 5}
             if request.method in {"POST", "PUT"} and route in limits and not self.limiter.allow(client, route, limits[route]):
                 return JSONResponse({"detail": "Muitas tentativas. Tente novamente em um minuto."}, 429,
                                     headers={"Retry-After": "60", "Cache-Control": "no-store"})
@@ -5273,36 +5264,11 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
         return {"ok": True, "configured": True, "message": "Dados privados de cobrança salvos; o CPF não foi armazenado em claro."}
 
     @app.post("/api/v1/account/student-link")
-    def link_student_identity(data: StudentCpfLinkInput, request: Request):
-        raw_session = request.cookies.get("conecta_session", "")
-        csrf_cookie = request.cookies.get("conecta_csrf", "")
-        csrf_header = request.headers.get("x-csrf-token", "")
-        with session_factory() as db, db.begin():
-            result = get_session(db, raw_session) if raw_session else None
-            if result is None:
-                raise HTTPException(401, "Autenticação necessária")
-            session_row, account = result
-            if not check_csrf(session_row, csrf_cookie, csrf_header):
-                raise HTTPException(403, "Token CSRF inválido")
-            try:
-                fingerprint = cpf_fingerprint(data.cpf)
-            except RuntimeError:
-                raise HTTPException(503, "Vínculo Vivaion temporariamente indisponível") from None
-            collision = db.scalar(select(Account.id).where(
-                Account.cpf_fingerprint == fingerprint, Account.id != account.id,
-            ).with_for_update())
-            if collision is not None:
-                raise HTTPException(409, "Não foi possível concluir o vínculo com este CPF")
-            if account.cpf_fingerprint and not hmac.compare_digest(account.cpf_fingerprint, fingerprint):
-                raise HTTPException(409, "Não foi possível concluir o vínculo com este CPF")
-            account.cpf_fingerprint = fingerprint
-            account.cpf_match_fingerprint = cpf_match_fingerprint(data.cpf) or account.cpf_match_fingerprint
-            db.add(AuditEvent(
-                actor_account_id=account.id, action="student_identity.fingerprint_added",
-                target_type="account", target_id=str(account.id),
-                details={"method": "cpf_hmac_v1", "raw_document_stored": False},
-            ))
-        return {"ok": True, "message": "Vínculo Vivaion protegido registrado."}
+    def link_student_identity():
+        raise HTTPException(
+            410,
+            "O vínculo manual por CPF foi desativado. Conecte sua identidade Vivaion pelo painel da conta.",
+        )
 
     @app.post("/api/v1/professionals/reviews/invitations", status_code=201)
     def create_service_review_invitation(data: ServiceReviewInvitationInput, request: Request):

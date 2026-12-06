@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { apiErrorMessage } from '../src/lib/api-error.js';
@@ -34,4 +35,14 @@ test('API error fallback handles HTML, malformed detail, empty errors, and repea
   assert.equal(apiErrorMessage({detail:[]},'Tente novamente.'), 'Tente novamente.');
   assert.equal(apiErrorMessage({detail:'O documento está em quarentena.'},'Falhou.'),'O documento está em quarentena.');
   assert.equal(apiErrorMessage({detail:[{loc:['body','email'],type:'missing'},{loc:['body','email'],type:'missing'}]},'Falhou.'), 'E-mail: preencha este campo.');
+});
+
+
+test('profile connects through the Vivaion identity panel without a manual CPF field', async () => {
+  const profile = await readFile(new URL('../src/routes/profissional/rascunho/+page.svelte', import.meta.url), 'utf8');
+  const accountPanel = await readFile(new URL('../src/routes/conta/painel/+page.svelte', import.meta.url), 'utf8');
+  assert.doesNotMatch(profile, /cpfInput|linkStudentIdentity|api\/v1\/account\/student-link|Registrar vínculo Vivaion/);
+  assert.match(profile, /conta\/painel#vivaion-identity/);
+  assert.match(accountPanel, /id="vivaion-identity"/);
+  assert.match(accountPanel, /conexão com a Identidade Vivaion ainda não está disponível/);
 });

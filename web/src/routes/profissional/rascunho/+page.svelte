@@ -56,10 +56,6 @@
   let completionSeals = $state<CompletionSeal[]>([]);
   let referralUrl = $state('');
   let referralMessage = $state('');
-  let cpfInput = $state('');
-  let cpfLinking = $state(false);
-  let cpfLinkMessage = $state('');
-  let cpfLinkFailed = $state(false);
   let reviewInviteUrl = $state('');
   let reviewInviteMessage = $state('');
   let creatingReviewInvite = $state(false);
@@ -70,32 +66,6 @@
   function csrfToken() {
     const token = document.cookie.split('; ').find((part) => part.startsWith('conecta_csrf='))?.split('=').slice(1).join('=');
     return token ? decodeURIComponent(token) : '';
-  }
-
-  async function linkStudentIdentity(event: SubmitEvent) {
-    event.preventDefault();
-    cpfLinking = true;
-    cpfLinkMessage = '';
-    cpfLinkFailed = false;
-    try {
-      const response = await fetch('/api/v1/account/student-link', {
-        method: 'POST', credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/json', 'X-Conecta-Request': 'product', 'X-CSRF-Token': csrfToken() },
-        body: JSON.stringify({ cpf: cpfInput })
-      });
-      const result = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(apiErrorMessage(result, 'Não foi possível registrar o vínculo.'));
-      cpfLinkMessage = 'Vínculo protegido registrado. Se o CPF corresponder ao Student, a próxima autorização poderá encontrar esta conta.';
-      cpfInput = '';
-    } catch (cause) {
-      const message = cause instanceof Error ? cause.message : 'Serviço indisponível. Tente novamente.';
-      cpfLinkMessage = message === 'Não foi possível concluir o vínculo com este CPF'
-        ? 'Não foi possível registrar o vínculo. Confira os números. Por privacidade, o sistema não informa se o CPF já está associado a outra conta.'
-        : message;
-      cpfLinkFailed = true;
-    } finally {
-      cpfLinking = false;
-    }
   }
 
   async function createReviewInvitation() {
@@ -458,13 +428,9 @@
     {/if}
     {#if reviewStatus === 'pending_review'}<p class="review-state">Seu perfil está aguardando avaliação humana da equipe Vivaion.</p>{:else if reviewStatus === 'changes_requested'}<p class="review-state">A equipe Vivaion solicitou ajustes: {reviewReason}</p>{:else if reviewStatus === 'approved' || reviewStatus === 'rejected' || reviewStatus === 'suspended'}<p class="review-state">Situação profissional: {reviewStatus === 'approved' ? 'aprovado' : reviewStatus === 'rejected' ? 'reprovado' : 'suspenso'}.</p>{/if}
     <section class="student-seals" aria-labelledby="student-link-heading">
-      <h2 id="student-link-heading">Vínculo com a Vivaion</h2>
-      <p>Se sua conta Conecta foi criada antes de participar pelo Student, informe seu CPF para permitir a correspondência segura. O número não é armazenado: o Conecta guarda apenas uma impressão criptográfica e não a exibe no perfil.</p>
-      <form onsubmit={linkStudentIdentity}>
-        <label>CPF<input bind:value={cpfInput} type="text" inputmode="numeric" autocomplete="off" required minlength="11" maxlength="20" /></label>
-        <button type="submit" disabled={cpfLinking}>{cpfLinking ? 'Protegendo vínculo…' : 'Registrar vínculo Vivaion'}</button>
-      </form>
-      {#if cpfLinkMessage}<p class={cpfLinkFailed ? 'alert' : 'success'} role={cpfLinkFailed ? 'alert' : 'status'}>{cpfLinkMessage}</p>{/if}
+      <h2 id="student-link-heading">Conexão Vivaion</h2>
+      <p>Conecte suas contas pela identidade Vivaion, sem digitar o CPF aqui. A confirmação segura fica no painel da sua conta.</p>
+      <a href={appPath('/conta/painel#vivaion-identity')}>Abrir conexão segura da conta</a>
     </section>
     {#if professionalStatus === 'approved'}
       <section class="student-seals" aria-labelledby="service-review-heading">

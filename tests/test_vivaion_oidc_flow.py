@@ -103,6 +103,23 @@ def test_link_start_requires_authentication_and_valid_csrf(monkeypatch):
 
 
 
+def test_legacy_manual_student_cpf_link_is_retired_without_processing_the_submitted_value(monkeypatch):
+    engine, app, _raw_session, _raw_csrf = setup_link_client(monkeypatch)
+    try:
+        with TestClient(app, base_url=ORIGIN) as client:
+            response = client.post(
+                "/api/v1/account/student-link",
+                json={"cpf": "12345678909"},
+                headers={"Origin": ORIGIN, "X-Conecta-Request": "product"},
+            )
+        assert response.status_code == 410
+        assert "identidade Vivaion" in response.json()["detail"]
+        assert "12345678909" not in response.text
+    finally:
+        engine.dispose()
+
+
+
 def test_linked_identity_logout_uses_identity_end_session_and_validates_callback_state(monkeypatch):
     engine, app, raw_session, raw_csrf = setup_link_client(monkeypatch)
     with Session(engine) as db, db.begin():
