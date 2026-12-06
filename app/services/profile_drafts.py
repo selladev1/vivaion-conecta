@@ -114,13 +114,12 @@ def save_profile_draft(session: Session, account_id: uuid.UUID,
         # Reuse only virus-clean documents from the last approved version. Document
         # rows and file objects stay immutable; these links do not grant public access.
         if profile.approved_version_id is not None:
-            clean_ids = session.scalars(select(ProfessionalDocument.id).where(
-                ProfessionalDocument.profile_version_id == profile.approved_version_id,
-                ProfessionalDocument.scan_status == "clean",
-            )).all()
-            session.add_all(ProfileVersionDocumentReference(
-                profile_version_id=version.id, document_id=document_id,
-            ) for document_id in clean_ids)
+            approved_documents = profile_documents_for_version(session, profile.approved_version_id)
+            session.add_all(
+                ProfileVersionDocumentReference(profile_version_id=version.id, document_id=document.id)
+                for document in approved_documents
+                if document.scan_status == "clean"
+            )
     session.flush()
     refresh_student_benefit_entitlement(session, account_id)
     return {

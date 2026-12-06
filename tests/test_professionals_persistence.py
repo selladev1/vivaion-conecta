@@ -1,5 +1,6 @@
 from datetime import datetime, timedelta, timezone
 import uuid
+from unittest.mock import Mock
 
 import pytest
 from sqlalchemy import create_engine
@@ -15,6 +16,7 @@ from app.db.models import (
     ProfileVersionDocumentReference,
     StaffMembership,
 )
+from app.services import profile_drafts
 from app.services.profile_drafts import get_profile_draft, profile_documents_for_version, save_profile_draft
 from app.services.professionals import (
     decide_profile_version,
@@ -212,3 +214,41 @@ def test_unverified_approved_document_is_not_reused(db):
     save_profile_draft(db, account.id, {"profession_code": "fono", "display_name": "A name"})
     draft = db.query(ProfileVersion).filter_by(professional_id=profile.id, status="draft").one()
     assert db.query(ProfileVersionDocumentReference).filter_by(profile_version_id=draft.id).count() == 0
+
+
+def test_new_draft_keeps_clean_documents_referenced_by_the_approved_revision(monkeypatch):
+    account = Account(id=uuid.uuid4(), status="active")
+    profile = ProfessionalProfile(
+        id=uuid.uuid4(), account_id=account.id, profession_code="fono",
+        approved_version_id=uuid.uuid4(), professional_status="approved",
+    )
+    approved = ProfileVersion(
+        id=profile.approved_version_id, professional_id=profile.id,
+        version_number=3, status="approved",
+    )
+    original_version_id = uuid.uuid4()
+    verified = ProfessionalDocument(
+        id=uuid.uuid4(), profile_version_id=original_version_id,
+        document_type="professional_registration", scan_status="clean",
+    )
+    quarantined = ProfessionalDocument(
+        id=uuid.uuid4(), profile_version_id=approved.id,
+        document_type="other", scan_status="quarantined",
+    )
+    db = Mock(spec=Session)
+    db.scalar.side_effect = [account, profile, approved.version_number]
+    db.scalars.return_value.all.side_effect = [[approved], []]
+    approved_documents = Mock(return_value=[verified, quarantined])
+    monkeypatch.setattr(profile_drafts, "profile_documents_for_version", approved_documents)
+    monkeypatch.setattr(profile_drafts, "refresh_student_benefit_entitlement", Mock())
+
+    draft = save_profile_draft(db, account.id, {"profession_code": "fono", "headline": "Perfil atualizado"})
+
+    references = list(db.add_all.call_args.args[0])
+    assert [(ref.profile_version_id, ref.document_id) for ref in references] == [
+        (uuid.UUID(draft["version_id"]), verified.id),
+    ]
+    approved_documents.assert_called_once_with(db, approved.id)
+    assert draft["version_number"] == 4
+    assert profile.approved_version_id == approved.id
+    assert verified.profile_version_id == original_version_id
