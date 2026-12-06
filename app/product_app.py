@@ -56,6 +56,7 @@ from app.services.documents import MAX_DOCUMENT_BYTES, detect_media_type, remove
 from app.services.professionals import decide_profile_version, submit_profile_version
 from app.services.professional_review_checks import build_professional_pre_review
 from app.services.vivaion_identity import IdentityResolutionError, link_vivaion_identity, resolve_vivaion_identity
+from app.services.identity_cpf_match import match_account, verify_match_request
 from app.services.vivaion_backchannel_logout import VivaionLogoutJwksUnavailable, verify_vivaion_logout_token
 from app.services.vivaion_oidc import load_vivaion_oidc_settings, register_vivaion_oidc_client
 from app.services.auth import (
@@ -781,14 +782,15 @@ class ProductRequestGuard(BaseHTTPMiddleware):
         if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
             signed_student_event = request.method == "POST" and request.url.path == "/api/v1/integrations/vivaion/events"
             signed_identity_logout = request.method == "POST" and request.url.path == "/api/v1/auth/backchannel-logout"
+            signed_identity_match = request.method == "POST" and request.url.path == "/api/v1/internal/identity/cpf-match"
             signed_eduzz_event = request.method == "POST" and request.url.path == "/api/v1/integrations/eduzz/webhook"
             appmax_event = request.method == "POST" and request.url.path == "/api/v1/integrations/appmax/webhook"
             appmax_validation = request.method == "POST" and request.url.path == "/api/v1/integrations/appmax/validate"
             signed_dashboard_admin = request.url.path.startswith("/api/v1/admin/") and bool(request.headers.get("x-conecta-dashboard-signature"))
             document_upload = request.method == "POST" and request.url.path == "/api/v1/professionals/documents"
-            if not signed_student_event and not signed_identity_logout and not signed_eduzz_event and not appmax_event and not appmax_validation and not signed_dashboard_admin and request.headers.get("origin") not in self.origins:
+            if not signed_student_event and not signed_identity_logout and not signed_identity_match and not signed_eduzz_event and not appmax_event and not appmax_validation and not signed_dashboard_admin and request.headers.get("origin") not in self.origins:
                 return JSONResponse({"detail": "Origem não autorizada"}, 403, headers={"Cache-Control": "no-store"})
-            if not signed_student_event and not signed_identity_logout and not signed_eduzz_event and not appmax_event and not appmax_validation and not signed_dashboard_admin and request.headers.get("x-conecta-request") != "product":
+            if not signed_student_event and not signed_identity_logout and not signed_identity_match and not signed_eduzz_event and not appmax_event and not appmax_validation and not signed_dashboard_admin and request.headers.get("x-conecta-request") != "product":
                 return JSONResponse({"detail": "Cabeçalho de requisição ausente"}, 403)
             content_type = request.headers.get("content-type", "").split(";")[0].strip().lower()
             if document_upload:
@@ -815,7 +817,7 @@ class ProductRequestGuard(BaseHTTPMiddleware):
         if request.url.path.startswith("/api/v1/"):
             client = request.client.host if request.client else "unknown"
             route = request.url.path.rsplit("/", 1)[-1]
-            limits = {"register": 5, "login": 10, "verify-email": 10, "set-password": 5, "request-reset": 3, "reset-password": 5, "events": 60, "webhook": 120, "validate": 5, "draft": 30, "logout": 30, "search": 60, "documents": 8, "submit": 5, "decision": 30, "billing-identity": 5, "checkout": 5, "pay": 5, "invitations": 20, "service-reviews": 5, "link": 5, "consent": 5}
+            limits = {"register": 5, "login": 10, "verify-email": 10, "set-password": 5, "request-reset": 3, "reset-password": 5, "events": 60, "webhook": 120, "validate": 5, "draft": 30, "logout": 30, "search": 60, "documents": 8, "submit": 5, "decision": 30, "billing-identity": 5, "checkout": 5, "pay": 5, "invitations": 20, "service-reviews": 5, "link": 5, "consent": 5, "cpf-match": 60}
             if request.method in {"POST", "PUT"} and route in limits and not self.limiter.allow(client, route, limits[route]):
                 return JSONResponse({"detail": "Muitas tentativas. Tente novamente em um minuto."}, 429,
                                     headers={"Retry-After": "60", "Cache-Control": "no-store"})
@@ -5775,6 +5777,48 @@ button.addEventListener('click',async()=>{{button.disabled=true;status.textConte
         response.delete_cookie("vivaion_oidc_flow", path="/")
         response.headers["Cache-Control"] = "no-store"
         response.headers["Referrer-Policy"] = "no-referrer"
+        return response
+
+    @app.post("/api/v1/internal/identity/cpf-match")
+    async def internal_identity_cpf_match(request: Request):
+        if os.getenv("VIVAION_IDENTITY_CPF_MATCH_INDEX_READY", "") != "1":
+            raise HTTPException(503, "Matcher de identidade ainda não está habilitado")
+        secret = os.getenv("VIVAION_IDENTITY_CPF_MATCH_SECRET", "")
+        issuer = os.getenv("VIVAION_IDENTITY_ISSUER", "").strip()
+        other_secrets = {
+            os.getenv("VIVAION_CPF_MATCH_HMAC_KEY", "").lower(),
+            os.getenv("VIVAION_WEBHOOK_SECRET", "").lower(),
+            os.getenv("VIVAION_OIDC_CLIENT_SECRET", "").lower(),
+        }
+        if (not re.fullmatch(r"[a-fA-F0-9]{64,}", secret) or not issuer
+                or secret.lower() in other_secrets):
+            raise HTTPException(503, "Matcher de identidade não está configurado")
+        raw_body = await request.body()
+        timestamp = request.headers.get("x-vivaion-identity-timestamp", "")
+        signature = request.headers.get("x-vivaion-identity-signature", "")
+        if not verify_match_request(raw_body, timestamp, signature, secret):
+            raise HTTPException(401, "Assinatura de identidade inválida")
+        try:
+            payload = json.loads(raw_body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            raise HTTPException(400, "Solicitação de identidade inválida") from None
+        try:
+            with session_factory() as db:
+                uncovered = db.scalar(select(Account.id).where(
+                    Account.status == "active",
+                    Account.cpf_fingerprint.is_not(None),
+                    Account.cpf_match_fingerprint.is_(None),
+                ).limit(1))
+                if uncovered is not None:
+                    raise HTTPException(503, "Índice de correspondência ainda não cobre as contas existentes")
+                result = match_account(db, payload, expected_issuer=issuer)
+        except HTTPException:
+            raise
+        except Exception as exc:
+            logger.warning("Vivaion identity CPF matcher failed (%s)", type(exc).__name__)
+            raise HTTPException(503, "Correspondência de identidade temporariamente indisponível") from None
+        response = JSONResponse({"result": result})
+        response.headers["Cache-Control"] = "no-store"
         return response
 
     @app.get("/api/v1/auth/vivaion/status")

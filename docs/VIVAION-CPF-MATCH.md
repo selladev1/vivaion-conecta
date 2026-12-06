@@ -16,3 +16,10 @@ O fluxo OIDC do Conecta solicita `openid email vivaion_cpf_match`. A tela de con
 O fingerprint HMAC antigo do Conecta usa outra chave e separação de domínio; não é possível convertê-lo para o fingerprint de correspondência. Contas antigas devem iniciar a vinculação no painel da conta e autenticar a identidade Vivaion com consentimento. O perfil profissional não pede CPF nem grava uma impressão enviada manualmente; quando o fluxo OIDC estiver indisponível, o painel informa isso e não cria vínculo.
 
 A migration `0044_cpf_match_fingerprint` só adiciona uma coluna nullable e uma restrição unique. Não faz backfill, não muda contas e pode permanecer aplicada após rollback do código.
+
+
+## Matcher privado do Conecta
+
+O endpoint `POST /api/v1/internal/identity/cpf-match` aceita somente corpo HMAC assinado pelo Identity, com timestamp de até 60 segundos, issuer exato e fingerprint pairwise. Ele retorna somente um dos estados limitados pelo contrato e nunca cria vínculo: se encontrar uma conta existente, responde `requires_auth` para exigir sessão Conecta e aprovação explícita. Se alguma conta ativa com fingerprint legado ainda não tiver o índice pairwise, responde 503.
+
+`VIVAION_IDENTITY_CPF_MATCH_INDEX_READY` permanece `0` até que a cobertura das contas existentes seja verificada. O segredo de assinatura `VIVAION_IDENTITY_CPF_MATCH_SECRET` é exclusivo da comunicação servidor-servidor Identity↔Conecta e é diferente da chave pairwise `VIVAION_CPF_MATCH_HMAC_KEY`. Não reutilize `VIVAION_WEBHOOK_SECRET` nem chaves de outros produtos.
