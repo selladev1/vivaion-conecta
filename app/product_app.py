@@ -122,7 +122,9 @@ def cpf_match_fingerprint(digits: str) -> str | None:
     normalized = re.sub(r"\D", "", digits)
     if len(secret) < 32 or not re.fullmatch(r"[0-9]{11}", normalized):
         return None
-    return hmac.new(secret.encode("utf-8"), normalized.encode("ascii"), hashlib.sha256).hexdigest()
+    return hmac.new(
+        secret.encode("utf-8"), b"vivaion-cpf-match:v1:" + normalized.encode("ascii"), hashlib.sha256,
+    ).hexdigest()
 
 
 class BillingIdentityInput(StrictModel):

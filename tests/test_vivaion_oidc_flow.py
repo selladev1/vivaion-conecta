@@ -61,9 +61,16 @@ def setup_link_client(monkeypatch):
 
 def test_cross_service_cpf_match_fingerprint_is_hmac_and_optional(monkeypatch):
     monkeypatch.setenv("VIVAION_CPF_MATCH_HMAC_KEY", "test-only-match-key-" + "x" * 40)
+    import hashlib
+    import hmac
+
     formatted = cpf_match_fingerprint("123.456.789-01")
     digits = cpf_match_fingerprint("12345678901")
-    assert formatted == digits
+    expected = hmac.new(
+        ("test-only-match-key-" + "x" * 40).encode(),
+        b"vivaion-cpf-match:v1:12345678901", hashlib.sha256,
+    ).hexdigest()
+    assert formatted == digits == expected
     assert formatted is not None and len(formatted) == 64
 
     monkeypatch.delenv("VIVAION_CPF_MATCH_HMAC_KEY")
