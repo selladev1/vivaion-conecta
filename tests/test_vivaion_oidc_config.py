@@ -11,6 +11,7 @@ BASE = {
     "VIVAION_OIDC_REDIRECT_URI": "https://conecta-hml.example.test/api/v1/auth/vivaion/callback",
     "VIVAION_OIDC_POST_LOGOUT_REDIRECT_URI": "https://conecta-hml.example.test/api/v1/auth/vivaion/logout-callback",
     "VIVAION_OIDC_FLOW_SECRET": "y" * 40,
+    "VIVAION_OIDC_CPF_MATCH_ENABLED": "1",
 }
 ORIGINS = {"https://conecta-hml.example.test"}
 
@@ -25,8 +26,9 @@ def test_complete_configuration_is_accepted():
     assert config.issuer == BASE["VIVAION_IDENTITY_ISSUER"]
     assert config.redirect_uri == BASE["VIVAION_OIDC_REDIRECT_URI"]
     assert config.post_logout_redirect_uri == BASE["VIVAION_OIDC_POST_LOGOUT_REDIRECT_URI"]
+    assert config.cpf_match_enabled is True
     client = register_vivaion_oidc_client(config)
-    assert client.client_kwargs["scope"] == "openid email"
+    assert client.client_kwargs["scope"] == "openid email vivaion_cpf_match"
     assert client.client_kwargs["code_challenge_method"] == "S256"
 
 
@@ -50,6 +52,13 @@ def test_unsafe_or_partial_configuration_fails_closed(key, value, message):
     config = dict(BASE)
     config[key] = value
     with pytest.raises(RuntimeError, match=message):
+        load_vivaion_oidc_settings(config, environment="staging", allowed_origins=ORIGINS)
+
+
+def test_verified_account_matching_scope_is_required_when_oidc_is_enabled():
+    config = dict(BASE)
+    config["VIVAION_OIDC_CPF_MATCH_ENABLED"] = "0"
+    with pytest.raises(RuntimeError, match="CPF_MATCH_ENABLED=1"):
         load_vivaion_oidc_settings(config, environment="staging", allowed_origins=ORIGINS)
 
 

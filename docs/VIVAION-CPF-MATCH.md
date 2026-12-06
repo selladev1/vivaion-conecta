@@ -1,5 +1,7 @@
 # Vinculação de CPF entre Vivaion Identity e Conecta
 
+A integração OIDC requer `VIVAION_OIDC_CPF_MATCH_ENABLED=1` no Conecta e `cpf_match_enabled: true` no registro correspondente do Identity. O código recusa iniciar o OIDC se o gate local estiver desligado e pede o escopo explícito `vivaion_cpf_match`; o Identity só emite o HMAC depois de consentimento. Sem CPF verificado/fingerprint válido, a operação falha fechada.
+
 O fluxo OIDC do Conecta solicita `openid email vivaion_cpf_match`. A tela de consentimento do Identity informa que o Conecta receberá um fingerprint HMAC para localizar uma conta Conecta existente. O CPF em texto puro não é incluído no ID token nem no userinfo.
 
 ## Chaves e configuração

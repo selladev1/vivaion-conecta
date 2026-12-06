@@ -17,6 +17,7 @@ class VivaionOidcSettings:
     post_logout_redirect_uri: str
     flow_secret: str
     allow_loopback_http: bool = False
+    cpf_match_enabled: bool = False
 
 
 def _https_url(value: str, *, allow_loopback_http: bool = False) -> bool:
@@ -52,6 +53,7 @@ def load_vivaion_oidc_settings(
     redirect_uri = env.get("VIVAION_OIDC_REDIRECT_URI", "").strip()
     post_logout_redirect_uri = env.get("VIVAION_OIDC_POST_LOGOUT_REDIRECT_URI", "").strip()
     flow_secret = env.get("VIVAION_OIDC_FLOW_SECRET", "")
+    cpf_match_enabled = env.get("VIVAION_OIDC_CPF_MATCH_ENABLED", "").strip() == "1"
     allow_loopback_http = environment in {"development", "test"}
 
     if not issuer or issuer.endswith("/") or not _https_url(issuer, allow_loopback_http=allow_loopback_http):
@@ -62,6 +64,8 @@ def load_vivaion_oidc_settings(
         raise RuntimeError("VIVAION_OIDC_CLIENT_SECRET must contain at least 32 characters")
     if len(flow_secret) < 32:
         raise RuntimeError("VIVAION_OIDC_FLOW_SECRET must contain at least 32 characters")
+    if not cpf_match_enabled:
+        raise RuntimeError("VIVAION_OIDC_CPF_MATCH_ENABLED=1 is required for verified account matching")
     if not redirect_uri or not _https_url(redirect_uri, allow_loopback_http=allow_loopback_http):
         raise RuntimeError("VIVAION_OIDC_REDIRECT_URI must be an exact safe callback URL")
 
@@ -93,6 +97,7 @@ def load_vivaion_oidc_settings(
         post_logout_redirect_uri=post_logout_redirect_uri,
         flow_secret=flow_secret,
         allow_loopback_http=allow_loopback_http,
+        cpf_match_enabled=cpf_match_enabled,
     )
 
 
@@ -104,7 +109,7 @@ def register_vivaion_oidc_client(settings: VivaionOidcSettings):
         client_secret=settings.client_secret,
         server_metadata_url=f"{settings.issuer}/.well-known/openid-configuration",
         client_kwargs={
-            "scope": "openid email",
+            "scope": "openid email vivaion_cpf_match" if settings.cpf_match_enabled else "openid email",
             "code_challenge_method": "S256",
         },
     )
