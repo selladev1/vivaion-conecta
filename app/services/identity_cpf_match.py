@@ -30,9 +30,11 @@ def verify_match_request(raw_body: bytes, timestamp: str, signature: str, secret
 
 def match_account(session: Session, payload: object, *, expected_issuer: str) -> str:
     """Return a bounded match state; never creates a link or mutates an account."""
-    if not isinstance(payload, dict) or set(payload) != {"cpf_fingerprint", "issuer", "request_id", "subject"}:
+    if not isinstance(payload, dict) or set(payload) != {"cpf_fingerprint", "issuer", "phase", "request_id", "subject"}:
         return "conflict"
     fingerprint, issuer, subject = payload.get("cpf_fingerprint"), payload.get("issuer"), payload.get("subject")
+    if payload.get("phase") not in {"check", "link"}:
+        return "conflict"
     try:
         uuid.UUID(str(payload.get("request_id")))
     except (TypeError, ValueError):

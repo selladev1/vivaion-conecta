@@ -45,6 +45,7 @@ def payload(fingerprint="a" * 64):
     return {
         "cpf_fingerprint": fingerprint,
         "issuer": ISSUER,
+        "phase": "check",
         "request_id": str(uuid.uuid4()),
         "subject": "opaque-synthetic-subject",
     }
