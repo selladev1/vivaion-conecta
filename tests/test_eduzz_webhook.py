@@ -10,7 +10,10 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app.db.models import Account, Base, CommercialCheckoutAttempt, CommercialPayment, CommercialSubscription, ProviderEvent
+from app.db.models import (
+    Account, Base, CommercialCheckoutAttempt, CommercialEntitlement, CommercialPayment,
+    CommercialSubscription, ProviderEvent,
+)
 from app.services.eduzz_webhook import EduzzRawBodyCapture, router
 
 
@@ -71,6 +74,30 @@ def test_signed_product_event_is_stored_minimally_and_idempotently(monkeypatch):
     engine.dispose()
 
 
+def test_oversized_event_id_cannot_claim_a_valid_id_prefix(monkeypatch):
+    monkeypatch.setenv("CONECTA_EDUZZ_WEBHOOK_SECRET", SECRET)
+    client, factory, engine = make_client()
+    valid_id = "e" * 160
+    path = "/api/v1/integrations/eduzz/webhook"
+    for event_id, invoice_id, expected_status in (
+        (valid_id + "-suffix", "synthetic-oversized-invoice", 422),
+        (valid_id, "synthetic-valid-invoice", 202),
+    ):
+        body = json.dumps({
+            "id": event_id,
+            "event": "myeduzz.invoice_paid",
+            "data": {"id": invoice_id, "items": [{"productId": 3161694}]},
+        }).encode()
+        response = client.post(path, content=body, headers=signed_headers(body))
+        assert response.status_code == expected_status, response.text
+
+    with factory() as session:
+        event = session.scalars(select(ProviderEvent)).one()
+        assert event.provider_event_id == valid_id
+        assert event.normalized_data["invoice_id"] == "synthetic-valid-invoice"
+    engine.dispose()
+
+
 def test_signed_invoice_correlates_opaque_checkout_without_granting_access(monkeypatch):
     monkeypatch.setenv("CONECTA_EDUZZ_WEBHOOK_SECRET", SECRET)
     client, factory, engine = make_client()
@@ -95,16 +122,34 @@ def test_signed_invoice_correlates_opaque_checkout_without_granting_access(monke
         },
     }
     body = json.dumps(payload, separators=(",", ":")).encode()
-    response = client.post("/api/v1/integrations/eduzz/webhook", content=body, headers=signed_headers(body))
-    assert response.status_code == 202
+    path = "/api/v1/integrations/eduzz/webhook"
+    headers = signed_headers(body)
+    assert client.post(path, content=body, headers=headers).status_code == 202
+    with factory() as session, session.begin():
+        attempt = session.get(CommercialCheckoutAttempt, attempt_id)
+        assert attempt.status == "review"
+        attempt.status = "authorized"
+
+    duplicate = client.post(path, content=body, headers=headers)
+    assert duplicate.status_code == 200
+    assert duplicate.json()["duplicate"] is True
+
+    payload["data"]["contract"]["id"] = "synthetic-different-contract"
+    changed_body = json.dumps(payload, separators=(",", ":")).encode()
+    assert client.post(path, content=changed_body, headers=headers).status_code == 401
+    conflict = client.post(path, content=changed_body, headers=signed_headers(changed_body))
+    assert conflict.status_code == 409
     with factory() as session:
-        event = session.scalar(select(ProviderEvent))
+        event = session.scalars(select(ProviderEvent)).one()
         attempt = session.get(CommercialCheckoutAttempt, attempt_id)
         assert event is not None and attempt is not None
         assert event.normalized_data["checkout_reference_status"] == "matched_api_verification_required"
+        assert event.normalized_data["contract_id"] == "synthetic-contract-correlation-001"
+        assert event.payload_sha256 == hashlib.sha256(body).hexdigest()
         assert event.normalized_data["checkout_reference"] == f"vc_{attempt_id.hex}"
         assert attempt.provider_subscription_id == "synthetic-contract-correlation-001"
-        assert attempt.status == "review"
+        assert attempt.status == "authorized"
+        assert session.scalars(select(CommercialEntitlement)).all() == []
         assert session.scalars(select(CommercialSubscription)).all() == []
         assert session.scalars(select(CommercialPayment)).all() == []
         stored = json.dumps(event.normalized_data)

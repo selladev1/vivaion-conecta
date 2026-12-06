@@ -51,6 +51,26 @@ test("forwards only minimized production payload to the local product API", asyn
   assert.equal(body.includes("12345678900"), false);
 });
 
+test("does not forward an oversized event ID as a valid prefix", async () => {
+  const validId = "e".repeat(160);
+  const forwardedIds = [];
+  for (const [id, status] of [[validId + "-suffix", 204], [validId, 202]]) {
+    const body = Buffer.from(JSON.stringify({ ...payload, id }));
+    const result = await handleWebhook({
+      ...request, rawBody: body,
+      headers: { ...request.headers, "x-signature": crypto.createHmac("sha256", relaySecret).update(body).digest("hex") },
+    }, {
+      relaySecret, receiverSecret,
+      fetchImpl: async (_url, options) => {
+        forwardedIds.push(JSON.parse(options.body).id);
+        return { ok: true, status: 202 };
+      },
+    });
+    assert.equal(result.status, status);
+  }
+  assert.deepEqual(forwardedIds, [validId]);
+});
+
 test("ignores unrelated products and unsupported events", async () => {
   const unrelated = { ...payload, data: { ...payload.data, items: [{ productId: 42 }] } };
   const unsupported = { ...payload, event: "myeduzz.invoice_opened" };

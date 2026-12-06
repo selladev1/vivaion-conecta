@@ -11,10 +11,9 @@ const ALLOWED_EVENTS = new Set([
 ]);
 const TARGET_URL = "http://127.0.0.1:8090/api/v1/integrations/eduzz/webhook";
 
-function text(value, max = 160) {
+function text(value, max) {
   if (typeof value !== "string" && typeof value !== "number") return null;
-  const result = String(value).trim();
-  return result ? result.slice(0, max) : null;
+  return String(value).trim().slice(0, max) || null;
 }
 
 function productIds(data) {
@@ -46,9 +45,10 @@ function isConectaProduct(payload) {
 
 export function buildConectaPayload(payload) {
   const event = text(payload?.event, 100);
-  const eventId = text(payload?.id, 160);
+  const eventId = text(payload?.id);
+  if (!eventId || [...eventId].length > 160) return null;
   const root = payload?.data;
-  if (!eventId || !event || !ALLOWED_EVENTS.has(event) || !root || typeof root !== "object" || Array.isArray(root)) return null;
+  if (!event || !ALLOWED_EVENTS.has(event) || !root || typeof root !== "object" || Array.isArray(root)) return null;
   const ids = productIds(root);
   if (ids.size !== 1 || !ids.has(PRODUCT_ID)) return null;
 

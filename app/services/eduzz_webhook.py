@@ -171,10 +171,14 @@ async def receive_eduzz_event(request: Request):
     if not isinstance(payload, dict):
         raise HTTPException(status_code=400, detail="Envelope do webhook inválido")
 
-    event_id = _bounded_text(payload.get("id"))
+    raw_event_id = payload.get("id")
+    event_id = str(raw_event_id).strip() if isinstance(raw_event_id, (str, int)) else ""
+    if not event_id or len(event_id) > 160:
+        raise HTTPException(status_code=422, detail="ID de evento Eduzz inválido")
+
     event_name = _bounded_text(payload.get("event"), limit=100)
     data = payload.get("data")
-    if not event_id or not event_name or not isinstance(data, dict):
+    if not event_name or not isinstance(data, dict):
         raise HTTPException(status_code=422, detail="Evento Eduzz incompleto")
 
     supported_events = {
