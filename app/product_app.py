@@ -954,9 +954,26 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
         legacy_issuer = os.getenv("VIVAION_STUDENT_ISSUER", "https://student.vivaion.com.br").strip()
         canonical_secret = os.getenv("VIVAION_CANONICAL_HML_WEBHOOK_SECRET", "")
         legacy_secret = os.getenv("VIVAION_WEBHOOK_SECRET", "")
+        production_secret = os.getenv("VIVAION_CANONICAL_PRODUCTION_WEBHOOK_SECRET", "")
         if (not canonical_issuer or canonical_issuer == legacy_issuer or len(canonical_secret) < 32
-                or hmac.compare_digest(canonical_secret, legacy_secret)):
+                or hmac.compare_digest(canonical_secret, legacy_secret)
+                or hmac.compare_digest(canonical_secret, production_secret)):
             raise RuntimeError("Canonical HML events require a distinct issuer and dedicated signing key")
+    canonical_production_requested = (
+        os.getenv("VIVAION_CANONICAL_PRODUCTION_EVENTS_ENABLED", "").strip().casefold() == "true"
+    )
+    if env == "production" and canonical_production_requested:
+        canonical_issuer = os.getenv("VIVAION_CANONICAL_PRODUCTION_ISSUER", "").strip()
+        legacy_issuer = os.getenv("VIVAION_STUDENT_ISSUER", "https://student.vivaion.com.br").strip()
+        hml_issuer = os.getenv("VIVAION_CANONICAL_HML_ISSUER", "").strip()
+        canonical_secret = os.getenv("VIVAION_CANONICAL_PRODUCTION_WEBHOOK_SECRET", "")
+        legacy_secret = os.getenv("VIVAION_WEBHOOK_SECRET", "")
+        hml_secret = os.getenv("VIVAION_CANONICAL_HML_WEBHOOK_SECRET", "")
+        if (not canonical_issuer or canonical_issuer in {legacy_issuer, hml_issuer}
+                or len(canonical_secret) < 32
+                or hmac.compare_digest(canonical_secret, legacy_secret)
+                or hmac.compare_digest(canonical_secret, hml_secret)):
+            raise RuntimeError("Canonical production events require a distinct issuer and dedicated signing key")
     web_base_path = os.getenv("APP_WEB_BASE_PATH", "").strip()
     if web_base_path and (
         not web_base_path.startswith("/") or web_base_path.endswith("/")
@@ -4169,7 +4186,11 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             for event_type in ("student.conecta.product_granted", "student.conecta.product_revoked")
         }
         preview_event_type = preview.get("event_type") if isinstance(preview, dict) else None
-        canonical_issuer_config = os.getenv("VIVAION_CANONICAL_HML_ISSUER", "").strip()
+        canonical_is_production = env == "production"
+        canonical_issuer_config = os.getenv(
+            "VIVAION_CANONICAL_PRODUCTION_ISSUER" if canonical_is_production
+            else "VIVAION_CANONICAL_HML_ISSUER", "",
+        ).strip()
         legacy_issuer_config = os.getenv("VIVAION_STUDENT_ISSUER", "https://student.vivaion.com.br").strip()
         canonical_shape = (
             isinstance(preview, dict)
@@ -4200,15 +4221,25 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             # issuer distinguishes their contracts and therefore their HMAC keys.
             canonical_shape = preview.get("issuer") == canonical_issuer_config
         canonical_enabled = (
-            env in {"staging", "test"}
-            and os.getenv("VIVAION_CANONICAL_HML_EVENTS_ENABLED", "").strip().casefold() == "true"
+            ((
+                env == "production"
+                and os.getenv("VIVAION_CANONICAL_PRODUCTION_EVENTS_ENABLED", "").strip().casefold() == "true"
+            )
+            or (
+                env in {"staging", "test"}
+                and os.getenv("VIVAION_CANONICAL_HML_EVENTS_ENABLED", "").strip().casefold() == "true"
+            ))
             and bool(canonical_issuer_config)
             and canonical_issuer_config != legacy_issuer_config
         )
         if canonical_shape:
-            # This HML-only contract has its own default-off gate and key. Never
-            # authenticate it with the legacy/general Student webhook secret.
-            secret = os.getenv("VIVAION_CANONICAL_HML_WEBHOOK_SECRET", "") if canonical_enabled else ""
+            # Canonical HML and production contracts have independent gates and
+            # keys. Never authenticate either with the legacy Student secret.
+            canonical_secret_name = (
+                "VIVAION_CANONICAL_PRODUCTION_WEBHOOK_SECRET" if canonical_is_production
+                else "VIVAION_CANONICAL_HML_WEBHOOK_SECRET"
+            )
+            secret = os.getenv(canonical_secret_name, "") if canonical_enabled else ""
         else:
             secret = os.getenv("VIVAION_WEBHOOK_SECRET", "")
         if len(secret) < 32:

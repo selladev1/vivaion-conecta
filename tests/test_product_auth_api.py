@@ -530,6 +530,22 @@ def configure_canonical_hml(monkeypatch, *, issuer="https://identity.example.tes
     return secret
 
 
+def configure_canonical_production(monkeypatch, *, issuer="https://production-identity.example.test",
+                                   secret="canonical-production-test-key-with-at-least-32-chars"):
+    monkeypatch.setenv("VIVAION_CANONICAL_PRODUCTION_EVENTS_ENABLED", "true")
+    monkeypatch.setenv("VIVAION_CANONICAL_PRODUCTION_ISSUER", issuer)
+    monkeypatch.setenv("VIVAION_CANONICAL_PRODUCTION_WEBHOOK_SECRET", secret)
+    return secret
+
+
+def production_student_client(engine, mailer):
+    production_app = create_product_app(
+        engine=engine, mailer=mailer, allowed_origins={"https://conecta.vivaion.com.br"},
+        environment="production", secure_cookies=True,
+    )
+    return TestClient(production_app, base_url="https://conecta.vivaion.com.br")
+
+
 def canonical_product_event(*, event_type, source_reference, product_type="curso_livre",
                             event_id=None, issuer="https://identity.example.test",
                             subject="opaque-subject-42", access_released_at=None, changed_at=None):
@@ -547,7 +563,8 @@ def canonical_product_event(*, event_type, source_reference, product_type="curso
     }
 
 
-def seed_canonical_product_identity(engine, *, account_id=None, subject="opaque-subject-42", status="active"):
+def seed_canonical_product_identity(engine, *, account_id=None, subject="opaque-subject-42", status="active",
+                                    issuer="https://identity.example.test"):
     account_id = account_id or uuid.uuid4()
     now = datetime.now(timezone.utc)
     with Session(engine) as db, db.begin():
@@ -555,12 +572,12 @@ def seed_canonical_product_identity(engine, *, account_id=None, subject="opaque-
             Account(id=account_id, email_normalized=f"{account_id}@example.test", status="active"),
             ExternalIdentity(
                 id=uuid.uuid4(), account_id=account_id,
-                issuer="https://identity.example.test", subject=subject, provider="vivaion_oidc",
+                issuer=issuer, subject=subject, provider="vivaion_oidc",
             ),
         ])
         if status is not None:
             db.add(StudentAffiliation(
-                account_id=account_id, issuer="https://identity.example.test", subject=subject,
+                account_id=account_id, issuer=issuer, subject=subject,
                 status=status, last_event_id=str(uuid.uuid4()), source_changed_at=now,
             ))
         db.add(BenefitRule(
@@ -703,6 +720,15 @@ def test_canonical_hml_configuration_rejects_legacy_issuer_or_shared_key(setup_a
         create_product_app(engine=engine, mailer=mailer, allowed_origins={ORIGIN}, environment="test")
 
 
+def test_canonical_hml_configuration_rejects_production_key_reuse(setup_api, monkeypatch):
+    engine, mailer, _client = setup_api
+    shared_secret = "shared-hml-production-key-with-at-least-32-chars"
+    configure_canonical_hml(monkeypatch, secret=shared_secret)
+    monkeypatch.setenv("VIVAION_CANONICAL_PRODUCTION_WEBHOOK_SECRET", shared_secret)
+    with pytest.raises(RuntimeError, match="distinct issuer and dedicated signing key"):
+        create_product_app(engine=engine, mailer=mailer, allowed_origins={ORIGIN}, environment="test")
+
+
 def test_canonical_hml_receiver_stays_closed_in_production(setup_api, monkeypatch):
     engine, mailer, _client = setup_api
     secret = configure_canonical_hml(monkeypatch)
@@ -716,6 +742,74 @@ def test_canonical_hml_receiver_stays_closed_in_production(setup_api, monkeypatc
     with TestClient(production_app, base_url="https://conecta.vivaion.com.br") as client:
         response = signed_student_event(client, canonical_student_opt_in(), secret=secret)
     assert response.status_code == 503
+
+
+def test_canonical_production_gate_defaults_off_even_when_hml_is_enabled(setup_api, monkeypatch):
+    engine, mailer, _client = setup_api
+    hml_secret = configure_canonical_hml(monkeypatch)
+    monkeypatch.delenv("VIVAION_CANONICAL_PRODUCTION_EVENTS_ENABLED", raising=False)
+    monkeypatch.delenv("VIVAION_CANONICAL_PRODUCTION_ISSUER", raising=False)
+    monkeypatch.delenv("VIVAION_CANONICAL_PRODUCTION_WEBHOOK_SECRET", raising=False)
+    with production_student_client(engine, mailer) as client:
+        response = signed_student_event(client, canonical_student_opt_in(), secret=hml_secret)
+    assert response.status_code == 503
+
+
+def test_canonical_production_product_grant_and_revoke_update_only_prelinked_account(setup_api, monkeypatch):
+    engine, mailer, _client = setup_api
+    secret = configure_canonical_production(monkeypatch)
+    issuer = "https://production-identity.example.test"
+    account_id = seed_canonical_product_identity(engine, issuer=issuer)
+    source_reference = hashlib.sha256(b"canonical-production-product-fixture").hexdigest()
+    released_at = datetime.now(timezone.utc) - timedelta(days=1)
+    grant = canonical_product_event(
+        event_type="student.conecta.product_granted", source_reference=source_reference,
+        issuer=issuer, access_released_at=released_at, changed_at=released_at + timedelta(minutes=1),
+    )
+    revoke = canonical_product_event(
+        event_type="student.conecta.product_revoked", source_reference=source_reference,
+        issuer=issuer, access_released_at=released_at, changed_at=released_at + timedelta(days=1),
+    )
+    with production_student_client(engine, mailer) as client:
+        granted = signed_student_event(client, grant, secret=secret)
+        assert granted.status_code == 202 and granted.json()["outcome"] == "benefit_updated"
+        revoked = signed_student_event(client, revoke, secret=secret)
+        assert revoked.status_code == 202 and revoked.json()["outcome"] == "benefit_updated"
+    with Session(engine) as db:
+        benefit = db.scalar(select(StudentProductBenefit).where(
+            StudentProductBenefit.account_id == account_id,
+            StudentProductBenefit.source_reference == source_reference,
+        ))
+        assert benefit is not None and benefit.status == "revoked"
+        assert db.query(Account).count() == 1
+        assert db.query(ExternalIdentity).count() == 1
+        assert db.query(StudentAffiliation).count() == 1
+
+
+def test_canonical_production_rejects_wrong_key_and_unpinned_issuer(setup_api, monkeypatch):
+    engine, mailer, _client = setup_api
+    secret = configure_canonical_production(monkeypatch)
+    payload = canonical_student_opt_in(issuer="https://production-identity.example.test")
+    with production_student_client(engine, mailer) as client:
+        assert signed_student_event(client, payload, secret="wrong-production-key-with-at-least-32-chars").status_code == 401
+        wrong_issuer = {**payload, "issuer": "https://wrong-production-issuer.example.test"}
+        assert signed_student_event(client, wrong_issuer, secret=secret).status_code == 401
+
+
+def test_canonical_production_key_is_isolated_from_hml_and_legacy(setup_api, monkeypatch):
+    engine, mailer, _client = setup_api
+    hml_secret = configure_canonical_hml(monkeypatch)
+    production_secret = configure_canonical_production(monkeypatch)
+    monkeypatch.setenv("VIVAION_WEBHOOK_SECRET", "legacy-production-key-with-at-least-32-chars")
+    payload = canonical_student_opt_in(issuer="https://production-identity.example.test")
+    with production_student_client(engine, mailer) as client:
+        assert signed_student_event(client, payload, secret=hml_secret).status_code == 401
+        assert signed_student_event(client, payload, secret="legacy-production-key-with-at-least-32-chars").status_code == 401
+        assert signed_student_event(client, payload, secret=production_secret).status_code == 202
+
+    monkeypatch.setenv("VIVAION_CANONICAL_HML_WEBHOOK_SECRET", production_secret)
+    with pytest.raises(RuntimeError, match="distinct issuer and dedicated signing key"):
+        production_student_client(engine, mailer)
 
 
 def test_canonical_hml_revocation_uses_opaque_identity_and_blocks_stale_opt_in(setup_api, monkeypatch):
