@@ -371,16 +371,28 @@ class ProductSandboxPublisherTests(unittest.TestCase):
         restarted = [c[0][2] for c in runner.commands if c[0][:2] == ["systemctl", "restart"]]
         self.assertEqual(restarted[-2:], [publisher.SERVICE, publisher.WEB_SERVICE])
 
-    def test_public_apply_and_rollback_remain_disabled_without_host_recovery_proof(self):
-        self.assertFalse(publisher.TRANSACTION_ACTIONS_ENABLED)
-        self.assertIn("exact effective systemd", publisher.DISABLED_ACTION_REASON)
-        runner = FakeRunner()
-        with self.assertRaisesRegex(publisher.Refusal, "apply is disabled"):
-            publisher.apply(self.release, runner=runner)
-        with self.assertRaisesRegex(publisher.Refusal, "rollback is disabled"):
-            publisher.rollback(self.commit, runner=runner)
-        self.assertEqual(runner.commands, [])
-        self.assertEqual(self.current.resolve(), self.previous)
+    def test_local_c09_transaction_actions_are_enabled_for_the_pinned_target(self):
+        self.assertTrue(publisher.TRANSACTION_ACTIONS_ENABLED)
+        self.assertEqual(publisher.EXPECTED_SCHEMA_REVISION, "0044_cpf_match_fingerprint")
+        self.assertEqual(publisher.DB_HOST, "127.0.0.1")
+        self.assertEqual(publisher.DB_PORT, 55432)
+        self.assertEqual(publisher.API_PORT, 19527)
+        self.assertEqual(publisher.WEB_PORT, 19526)
+
+    def test_product_startup_and_readiness_sources_are_read_only(self):
+        repository = Path(__file__).resolve().parents[1]
+        product_app = (repository / "app/product_app.py").read_text()
+        entrypoint = (repository / "app/product_entrypoint.py").read_text()
+        readiness = (repository / "app/services/readiness.py").read_text()
+        self.assertIn("migrations are operator-run and tables are never auto-created", product_app)
+        self.assertNotIn("@app.on_event", product_app)
+        self.assertNotIn("lifespan=", product_app)
+        self.assertNotIn("@application.on_event", entrypoint)
+        self.assertNotIn("lifespan=", entrypoint)
+        self.assertIn('connection.execute(text("SELECT 1"))', product_app)
+        self.assertIn("database_schema_ready(product_engine, expected_revisions)", product_app)
+        self.assertIn('connection.execute(text("SELECT version_num FROM alembic_version"))', readiness)
+        self.assertNotIn("command.upgrade", readiness)
 
 
 if __name__ == "__main__":

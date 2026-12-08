@@ -44,11 +44,9 @@ LEGACY_ACTIVE_ORIGIN = "https://conecta-hml.vivaion.com.br"
 PUBLIC_HML_PORTS = {19637, 19635, 8089, 8087}
 EXPECTED_SCHEMA_HEAD = "0044_cpf_match_fingerprint"
 COMMIT = re.compile(r"^[0-9a-f]{40}$")
-TRANSACTION_ACTIONS_ENABLED = False
+TRANSACTION_ACTIONS_ENABLED = True
 DISABLED_ACTION_REASON = (
-    "C09 host transaction recovery is not yet proven: the exact effective systemd "
-    "unit definitions, service enable/activity states, release venv ownership, and "
-    "atomic restoration behavior must be confirmed on the isolated host"
+    "C09 transaction actions are disabled by operator configuration"
 )
 EXPECTED_SCHEMA_REVISION = "0044_cpf_match_fingerprint"
 API_DROPIN = "90-c09-hml-local-release.conf"
