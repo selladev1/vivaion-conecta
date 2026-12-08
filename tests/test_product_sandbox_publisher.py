@@ -4,6 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 import subprocess
+import sys
 import types
 import unittest
 import stat
@@ -87,6 +88,14 @@ class ProductSandboxPublisherTests(unittest.TestCase):
 
     def targets(self):
         return (self.service, self.postgres)
+
+    def test_cli_entrypoint_imports_repository_tools_when_run_as_script(self):
+        result = subprocess.run(
+            [sys.executable, str(Path(publisher.__file__).resolve()), "--help"],
+            cwd=self.base, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("preflight", result.stdout)
 
     @staticmethod
     def verify_fixture_wheelhouse(_wheelhouse):

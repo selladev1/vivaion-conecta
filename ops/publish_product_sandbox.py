@@ -20,6 +20,11 @@ import sys
 import time
 from urllib.parse import unquote, urlsplit
 
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from tools.verify_release import _manifest_files
+
 SERVICE = "conecta-product-api-hml-local.service"
 POSTGRES_SERVICE = "areadoaluno-conecta-sandbox-db.service"
 SERVICE_FILE = Path("/etc/systemd/system") / SERVICE
@@ -52,8 +57,6 @@ def sha256(path: Path) -> str:
 
 
 def _manifest(release: Path) -> dict:
-    from tools.verify_release import _manifest_files
-
     try:
         data = json.loads((release / "release-manifest.json").read_text(encoding="utf-8"))
         if data.get("schema_version") != 3 or data.get("product") != "vivaion-conecta":
