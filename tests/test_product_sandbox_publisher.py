@@ -101,7 +101,7 @@ class ProductSandboxPublisherTests(unittest.TestCase):
         self.api.write_text(
             "[Unit]\nDescription=fixture API\n[Service]\nWorkingDirectory=" + str(self.current) + "\n"
             "EnvironmentFile=" + str(self.envfile) + "\nEnvironment=APP_ENV=staging\n"
-            "ExecStart=/usr/bin/env SMTP_PASSWORD=fixture-secret APP_PUBLIC_URL=https://127.0.0.1:19525 APP_ORIGINS=https://127.0.0.1:19525 " + str(self.environment / "bin/uvicorn") +
+            "ExecStart=/usr/bin/env APP_ENV=staging SMTP_PASSWORD=fixture-secret APP_PUBLIC_URL=https://127.0.0.1:19525 APP_ORIGINS=https://127.0.0.1:19525 " + str(self.environment / "bin/uvicorn") +
             " app.product_entrypoint:app --host 127.0.0.1 --port 19527\n")
         self.web.write_text(
             "[Unit]\nDescription=fixture Web\n[Service]\nWorkingDirectory=" + str(self.current / "web") + "\n"
@@ -321,6 +321,8 @@ class ProductSandboxPublisherTests(unittest.TestCase):
                 self.assertEqual(os.readlink(self.current), state["current_link"])
                 self.assertEqual(runner.active, {publisher.SERVICE: "active", publisher.WEB_SERVICE: "active"})
                 self.assertEqual(self.api_dropin.read_bytes(), bytes.fromhex(state["dropins"][str(self.api_dropin)]))
+                restored = [c[0][2] for c in runner.commands if c[0][:2] == ["systemctl", "restart"]]
+                self.assertEqual(restored[-2:], [publisher.SERVICE, publisher.WEB_SERVICE])
 
     def test_candidate_venv_setup_failure_happens_before_mutation(self):
         runner = FakeRunner(fail_once=["python3.12", "-m", "venv", str(self.target_environment)])
@@ -366,6 +368,8 @@ class ProductSandboxPublisherTests(unittest.TestCase):
         self.assertEqual(self.api_dropin.read_bytes(), bytes.fromhex(state["dropins"][str(self.api_dropin)]))
         self.assertEqual(self.web_dropin.read_bytes(), bytes.fromhex(state["dropins"][str(self.web_dropin)]))
         self.assertEqual(runner.active, {publisher.SERVICE: "active", publisher.WEB_SERVICE: "active"})
+        restarted = [c[0][2] for c in runner.commands if c[0][:2] == ["systemctl", "restart"]]
+        self.assertEqual(restarted[-2:], [publisher.SERVICE, publisher.WEB_SERVICE])
 
     def test_public_apply_and_rollback_remain_disabled_without_host_recovery_proof(self):
         self.assertFalse(publisher.TRANSACTION_ACTIONS_ENABLED)

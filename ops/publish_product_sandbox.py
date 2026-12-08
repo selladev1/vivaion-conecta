@@ -458,6 +458,7 @@ def _c09_snapshot(root: Path, api_dropin: Path, web_dropin: Path, runner) -> dic
     return {
         "current_link": os.readlink(current),
         "api_runtime": runtime_path,
+        "api_origins": list(_exec_origin_pair(api_effective["ExecStart"])),
         "api_runtime_fingerprint": runtime_fingerprint,
         "services": states,
         "dropins": {
@@ -474,7 +475,7 @@ def _restore_service_states(states: dict, runner) -> None:
         if enabled not in {"enabled", "enabled-runtime", "disabled", "static", "indirect", "masked", "masked-runtime", "alias", "linked", "linked-runtime", "generated", "transient"}:
             raise Refusal(f"unsupported saved enable state for {unit}")
         if state["active"] == "active":
-            runner(["systemctl", "start", unit])
+            runner(["systemctl", "restart", unit])
         elif state["active"] in {"inactive", "failed"}:
             runner(["systemctl", "stop", unit], check=False)
         else:
@@ -492,6 +493,8 @@ def _apply_c09_transaction(root: Path, target: Path, backup: Path, state: dict, 
         raise Refusal("C09 rollback snapshot lacks exact protected drop-in bytes")
     if state.get("schema_revision") != EXPECTED_SCHEMA_REVISION:
         raise Refusal("C09 schema snapshot is not the exact 0044 revision")
+    if any(state["services"][unit]["active"] != "active" for unit in (SERVICE, WEB_SERVICE)):
+        raise Refusal("C09 transaction requires both pinned services active in the rollback snapshot")
     current = root / "current"
     previous_id = current.resolve(strict=True).name
     api_unit = api_dropin.parent.parent / SERVICE
@@ -564,6 +567,13 @@ def _apply_c09_transaction(root: Path, target: Path, backup: Path, state: dict, 
             raise RuntimeError("C09 current pointer restoration failed")
         if api_dropin.read_bytes().hex() != state["dropins"][str(api_dropin)] or web_dropin.read_bytes().hex() != state["dropins"][str(web_dropin)]:
             raise RuntimeError("C09 protected drop-in restoration verification failed")
+        restored_api = _effective_unit(runner, SERVICE, api_unit, api_dropin)
+        if (state["api_runtime"] not in restored_api["ExecStart"]
+                or list(_exec_origin_pair(restored_api["ExecStart"])) != state["api_origins"]):
+            raise RuntimeError("C09 effective API runtime or origins did not return to the saved release")
+        database_url = _database_url(_parse_environment_file(_unit_text(api_unit, api_dropin)))
+        if _read_schema_revision_from_runner(runner, database_url) != EXPECTED_SCHEMA_REVISION:
+            raise RuntimeError("C09 Product schema changed during automatic rollback")
         _wait_for_health(runner)
         raise
 
@@ -604,6 +614,10 @@ def _rollback_c09_transaction(root: Path, backup: Path, runner,
     if (api_dropin.read_bytes().hex() != state["dropins"][str(api_dropin)]
             or web_dropin.read_bytes().hex() != state["dropins"][str(web_dropin)]):
         raise RuntimeError("C09 protected drop-in restoration verification failed")
+    restored_api = _effective_unit(runner, SERVICE, api_unit, api_dropin)
+    if (state["api_runtime"] not in restored_api["ExecStart"]
+            or list(_exec_origin_pair(restored_api["ExecStart"])) != state["api_origins"]):
+        raise RuntimeError("C09 effective API runtime or origins did not return to the saved release")
     database_url = _database_url(_parse_environment_file(_unit_text(api_unit, api_dropin)))
     if _read_schema_revision_from_runner(runner, database_url) != EXPECTED_SCHEMA_REVISION:
         raise Refusal("Product schema changed during C09 rollback")
