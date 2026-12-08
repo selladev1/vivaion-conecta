@@ -4155,15 +4155,46 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 "event_id", "event_type", "issuer", "subject", "revoked_at",
             },
         }
+        canonical_product_field_shapes = {
+            event_type: (
+                {
+                    "event_id", "event_type", "issuer", "subject", "source_reference",
+                    "product_type", "purchased_at", "changed_at",
+                },
+                {
+                    "event_id", "event_type", "issuer", "subject", "source_reference",
+                    "product_type", "access_released_at", "changed_at",
+                },
+            )
+            for event_type in ("student.conecta.product_granted", "student.conecta.product_revoked")
+        }
         preview_event_type = preview.get("event_type") if isinstance(preview, dict) else None
         canonical_issuer_config = os.getenv("VIVAION_CANONICAL_HML_ISSUER", "").strip()
         legacy_issuer_config = os.getenv("VIVAION_STUDENT_ISSUER", "https://student.vivaion.com.br").strip()
         canonical_shape = (
             isinstance(preview, dict)
             and isinstance(preview_event_type, str)
-            and preview_event_type in canonical_fields_by_type
-            and set(preview) == canonical_fields_by_type[preview_event_type]
+            and (
+                (preview_event_type in canonical_fields_by_type
+                 and set(preview) == canonical_fields_by_type[preview_event_type])
+                or (preview_event_type in canonical_product_field_shapes
+                    and set(preview) in canonical_product_field_shapes[preview_event_type])
+            )
         )
+        if canonical_shape and preview_event_type in {
+            "student.conecta.product_granted", "student.conecta.product_revoked",
+        }:
+            # Legacy product events always carry UUID subjects. The exact
+            # canonical envelope permits opaque OIDC subjects and is selected
+            # by either its pinned issuer or its non-UUID subject.
+            try:
+                uuid.UUID(str(preview.get("subject", "")))
+                opaque_product_subject = False
+            except (ValueError, TypeError, AttributeError):
+                opaque_product_subject = True
+            canonical_shape = (
+                preview.get("issuer") == canonical_issuer_config or opaque_product_subject
+            )
         if canonical_shape and preview_event_type == "student.conecta.revoked":
             # The legacy and canonical revocation envelopes share field names;
             # issuer distinguishes their contracts and therefore their HMAC keys.
@@ -4250,12 +4281,15 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
         elif event_type in {"student.conecta.product_granted", "student.conecta.product_revoked"}:
             base_fields = {"event_id", "event_type", "issuer", "subject", "source_reference", "product_type", "changed_at"}
             product_fields = set(event) - {"search_topics"}
+            canonical_product_fields = canonical_product_field_shapes[event_type]
             allowed_product_fields = (
                 base_fields | {"access_released_at"}, base_fields | {"purchased_at"},
                 base_fields | {"access_released_at", "benefit_fraction"},
                 base_fields | {"purchased_at", "benefit_fraction"},
             )
-            if product_fields not in allowed_product_fields:
+            if (canonical_shape and set(event) not in canonical_product_fields) or (
+                not canonical_shape and product_fields not in allowed_product_fields
+            ):
                 raise HTTPException(422, "Evento de produto inválido")
             course_topics = event.get("search_topics", [])
             if (not isinstance(course_topics, list) or len(course_topics) > 30
@@ -4274,6 +4308,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             if (not re.fullmatch(r"[a-f0-9]{64}", source_reference)
                     or not isinstance(product_type, str)
                     or not valid_product_type(product_type)
+                    or (canonical_shape and (not subject or len(subject) > 500))
                     or access_released_at.tzinfo is None or source_changed_at.tzinfo is None
                     or not benefit_fraction.is_finite() or benefit_fraction <= 0 or benefit_fraction > 1):
                 raise HTTPException(422, "Evento de produto inválido")

@@ -530,6 +530,135 @@ def configure_canonical_hml(monkeypatch, *, issuer="https://identity.example.tes
     return secret
 
 
+def canonical_product_event(*, event_type, source_reference, product_type="curso_livre",
+                            event_id=None, issuer="https://identity.example.test",
+                            subject="opaque-subject-42", access_released_at=None, changed_at=None):
+    changed_at = changed_at or datetime.now(timezone.utc)
+    access_released_at = access_released_at or changed_at - timedelta(days=1)
+    return {
+        "event_id": str(event_id or uuid.uuid4()),
+        "event_type": event_type,
+        "issuer": issuer,
+        "subject": subject,
+        "source_reference": source_reference,
+        "product_type": product_type,
+        "access_released_at": access_released_at.isoformat(),
+        "changed_at": changed_at.isoformat(),
+    }
+
+
+def seed_canonical_product_identity(engine, *, account_id=None, subject="opaque-subject-42", status="active"):
+    account_id = account_id or uuid.uuid4()
+    now = datetime.now(timezone.utc)
+    with Session(engine) as db, db.begin():
+        db.add_all([
+            Account(id=account_id, email_normalized=f"{account_id}@example.test", status="active"),
+            ExternalIdentity(
+                id=uuid.uuid4(), account_id=account_id,
+                issuer="https://identity.example.test", subject=subject, provider="vivaion_oidc",
+            ),
+        ])
+        if status is not None:
+            db.add(StudentAffiliation(
+                account_id=account_id, issuer="https://identity.example.test", subject=subject,
+                status=status, last_event_id=str(uuid.uuid4()), source_changed_at=now,
+            ))
+        db.add(BenefitRule(
+            id=uuid.uuid4(), provider="vivaion_student", product_reference="curso_livre",
+            benefit_type="exemption", duration_months=3, version=1, active=True,
+        ))
+    return account_id
+
+
+def test_canonical_hml_product_grant_revoke_and_replay_update_only_linked_account(setup_api, monkeypatch):
+    engine, _mailer, client = setup_api
+    secret = configure_canonical_hml(monkeypatch)
+    account_id = seed_canonical_product_identity(engine)
+    source_reference = hashlib.sha256(b"canonical-product-fixture").hexdigest()
+    purchased_at = datetime.now(timezone.utc) - timedelta(days=1)
+    grant = canonical_product_event(
+        event_type="student.conecta.product_granted", source_reference=source_reference,
+        access_released_at=purchased_at, changed_at=purchased_at + timedelta(minutes=1),
+    )
+
+    first = signed_student_event(client, grant, secret=secret)
+    assert first.status_code == 202
+    assert first.json()["outcome"] == "benefit_updated"
+    assert signed_student_event(client, grant, secret=secret).json()["outcome"] == "duplicate"
+    conflict = {**grant, "product_type": "formacao"}
+    assert signed_student_event(client, conflict, secret=secret).status_code == 409
+
+    revoke = canonical_product_event(
+        event_type="student.conecta.product_revoked", source_reference=source_reference,
+        access_released_at=purchased_at, changed_at=purchased_at + timedelta(days=1),
+    )
+    revoked = signed_student_event(client, revoke, secret=secret)
+    assert revoked.status_code == 202 and revoked.json()["outcome"] == "benefit_updated"
+    assert signed_student_event(client, revoke, secret=secret).json()["outcome"] == "duplicate"
+    with Session(engine) as db:
+        benefit = db.scalar(select(StudentProductBenefit).where(
+            StudentProductBenefit.account_id == account_id,
+            StudentProductBenefit.source_reference == source_reference,
+        ))
+        assert benefit is not None and benefit.status == "revoked"
+        assert benefit.last_event_id == revoke["event_id"]
+        assert db.scalar(select(StudentBenefitLedgerEntry).where(
+            StudentBenefitLedgerEntry.source_reference == source_reference,
+            StudentBenefitLedgerEntry.action == "grant",
+        )) is not None
+        assert db.query(StudentBenefitLedgerEntry).filter_by(
+            source_reference=source_reference, action="revocation",
+        ).count() == 1
+        assert db.query(ExternalIdentity).count() == 1
+        assert db.query(StudentAffiliation).count() == 1
+
+
+def test_canonical_hml_product_requires_dedicated_key_gate_and_pinned_issuer(setup_api, monkeypatch):
+    _engine, _mailer, client = setup_api
+    payload = canonical_product_event(
+        event_type="student.conecta.product_granted",
+        source_reference=hashlib.sha256(b"canonical-product-auth").hexdigest(),
+    )
+    legacy_secret = "legacy-product-test-key-with-at-least-32-chars"
+    monkeypatch.setenv("VIVAION_WEBHOOK_SECRET", legacy_secret)
+    monkeypatch.delenv("VIVAION_CANONICAL_HML_EVENTS_ENABLED", raising=False)
+    assert signed_student_event(client, payload, secret=legacy_secret).status_code == 503
+
+    secret = configure_canonical_hml(monkeypatch)
+    assert signed_student_event(client, payload, secret=legacy_secret).status_code == 401
+    wrong_issuer = {**payload, "issuer": "https://wrong-issuer.example.test"}
+    assert signed_student_event(client, wrong_issuer, secret=secret).status_code == 401
+
+
+def test_canonical_hml_product_never_provisions_missing_identity_or_affiliation(setup_api, monkeypatch):
+    engine, _mailer, client = setup_api
+    secret = configure_canonical_hml(monkeypatch)
+    source_reference = hashlib.sha256(b"canonical-no-provision").hexdigest()
+    payload = canonical_product_event(
+        event_type="student.conecta.product_granted", source_reference=source_reference,
+    )
+    missing = signed_student_event(client, payload, secret=secret)
+    assert missing.status_code == 202 and missing.json()["outcome"] == "ignored_no_active_student_link"
+    with Session(engine) as db:
+        assert db.query(Account).count() == 0
+        assert db.query(ExternalIdentity).count() == 0
+        assert db.query(StudentAffiliation).count() == 0
+        assert db.query(StudentProductBenefit).count() == 0
+
+    account_id = seed_canonical_product_identity(engine, subject="opaque-without-affiliation", status=None)
+    unlinked_payload = canonical_product_event(
+        event_type="student.conecta.product_granted", source_reference=hashlib.sha256(b"no-affiliation").hexdigest(),
+        subject="opaque-without-affiliation",
+    )
+    unlinked = signed_student_event(client, unlinked_payload, secret=secret)
+    assert unlinked.status_code == 202 and unlinked.json()["outcome"] == "ignored_no_active_student_link"
+    with Session(engine) as db:
+        assert db.get(Account, account_id) is not None
+        assert db.query(ExternalIdentity).count() == 1
+        assert db.query(StudentAffiliation).count() == 0
+        assert db.query(StudentProductBenefit).count() == 0
+
+
 def test_canonical_hml_opt_in_links_only_exact_oidc_identity_and_replays_idempotently(setup_api, monkeypatch):
     engine, mailer, client = setup_api
     secret = configure_canonical_hml(monkeypatch)
