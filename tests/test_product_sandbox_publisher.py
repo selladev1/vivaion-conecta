@@ -134,7 +134,24 @@ class ProductSandboxPublisherTests(unittest.TestCase):
                 publisher.preflight(self.release, service_file=self.service, postgres_file=self.postgres,
                                     env_reader=lambda _: "postgresql://fixture:secret@127.0.0.1:55432/conecta_integration_r82")
 
+    def test_preflight_refuses_dropins_until_they_are_part_of_the_recovery_contract(self):
+        dropins = self.service.parent / f"{publisher.SERVICE}.d"
+        dropins.mkdir()
+        (dropins / "90-c09-hml-local-release.conf").write_text(
+            "[Service]\nEnvironment=RELEASE_PIN=fixture\n"
+        )
+        with patch("tools.bootstrap_offline.verify", self.verify_fixture_wheelhouse):
+            with self.assertRaisesRegex(publisher.Refusal, "drop-ins are not allowed"):
+                publisher.preflight(
+                    self.release, service_file=self.service, postgres_file=self.postgres,
+                    env_reader=lambda _: "postgresql://fixture:secret@127.0.0.1:55432/conecta_integration_r82",
+                )
+
     def test_apply_and_rollback_are_disabled_before_any_side_effect(self):
+        self.assertFalse(publisher.TRANSACTION_ACTIONS_ENABLED)
+        self.assertIn("API and Web unit/drop-in bytes", publisher.DISABLED_ACTION_REASON)
+        self.assertIn("environments/<release>", publisher.DISABLED_ACTION_REASON)
+        self.assertIn("database schema/snapshot", publisher.DISABLED_ACTION_REASON)
         runner = FakeRunner()
         env_reader = lambda _: "postgresql+psycopg://fixture:secret@127.0.0.1:55432/conecta_integration_r82"
         with self.assertRaisesRegex(publisher.Refusal, "apply is disabled"):

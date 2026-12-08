@@ -39,8 +39,9 @@ EXPECTED_SCHEMA_HEAD = "0044_cpf_match_fingerprint"
 COMMIT = re.compile(r"^[0-9a-f]{40}$")
 TRANSACTION_ACTIONS_ENABLED = False
 DISABLED_ACTION_REASON = (
-    "C09 transaction recovery is not proven for this publisher's database, "
-    "systemd drop-in, and persistent runtime layout"
+    "C09 transaction recovery is not proven: API and Web unit/drop-in bytes, "
+    "the release-pinned environments/<release> venv, and the Product database "
+    "schema/snapshot must all be captured and restored together"
 )
 
 
