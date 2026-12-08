@@ -85,6 +85,7 @@ def setup_api():
 def test_customer_service_review_creates_quick_account_after_double_confirmation(setup_api, monkeypatch):
     engine, mailer, client = setup_api
     monkeypatch.setenv("VIVAION_WEBHOOK_SECRET", "unit-test-student-webhook-secret-32-bytes")
+    monkeypatch.setenv("VIVAION_CPF_MATCH_HMAC_KEY", "test-only-cpf-match-key-" + "x" * 40)
     owner_id, profile_id, version_id, invitation_id = [uuid.uuid4() for _ in range(4)]
     now = datetime.now(timezone.utc)
     raw_token = "synthetic-service-review-token-32-bytes"
@@ -130,6 +131,8 @@ def test_customer_service_review_creates_quick_account_after_double_confirmation
         review = db.scalar(select(ServiceReview).where(ServiceReview.reviewer_account_id == account.id))
         invitation = db.get(ServiceReviewInvitation, invitation_id)
         assert account.status == "pending_verification" and account.cpf_fingerprint != payload["cpf"]
+        # A CPF entered for a service review is not an issuer-verified identity.
+        assert account.cpf_match_fingerprint is None
         assert (contact.full_name, contact.phone_e164) == ("Cliente Teste", "+5541999998888")
         assert review.status == "pending_email" and review.service_recipient_confirmed is True
         assert invitation.status == "claimed" and invitation.claimed_account_id == account.id
@@ -142,6 +145,37 @@ def test_customer_service_review_creates_quick_account_after_double_confirmation
         assert review.status == "pending_review" and review.email_verified_at is not None
         assert review.service_recipient_confirmed is True
         assert invitation.status == "used" and invitation.used_at is not None
+
+
+def test_billing_cpf_is_not_treated_as_verified_vivaion_identity(setup_api, monkeypatch):
+    engine, _mailer, client = setup_api
+    monkeypatch.setenv("VIVAION_WEBHOOK_SECRET", "test-only-legacy-cpf-key-" + "x" * 40)
+    monkeypatch.setenv("VIVAION_CPF_MATCH_HMAC_KEY", "test-only-pairwise-cpf-key-" + "y" * 40)
+    from app.product_app import cpf_fingerprint
+
+    account_id = uuid.uuid4()
+    legacy_fingerprint = cpf_fingerprint("52998224725")
+    with Session(engine) as db, db.begin():
+        db.add(Account(
+            id=account_id, email_normalized="billing@example.test", status="active",
+            cpf_fingerprint=legacy_fingerprint,
+        ))
+        session_token, csrf, _row = create_session(db, account_id)
+    client.cookies.set("conecta_session", session_token)
+    client.cookies.set("conecta_csrf", csrf)
+
+    response = client.put("/api/v1/account/billing-identity", json={
+        "full_name": "Pessoa de Teste", "phone": "+5541999998888",
+        "cpf": "52998224725", "consent": True,
+    }, headers={**WRITE_HEADERS, "X-CSRF-Token": csrf})
+
+    assert response.status_code == 200, response.text
+    with Session(engine) as db:
+        account = db.get(Account, account_id)
+        assert account.cpf_fingerprint == legacy_fingerprint
+        # A billing form is not proof of CPF ownership. Only the verified OIDC
+        # callback may populate the cross-service identity matcher fingerprint.
+        assert account.cpf_match_fingerprint is None
 
 
 def test_registration_requires_email_confirmation_then_uses_secure_opaque_session(setup_api):
@@ -889,6 +923,10 @@ def test_student_partial_refund_revokes_product_benefit_and_is_auditable(setup_a
     secret = "s" * 40
     monkeypatch.setenv("VIVAION_WEBHOOK_SECRET", secret)
     now = datetime.now(timezone.utc)
+    import app.services.student_benefits as student_benefits
+    monkeypatch.setattr(
+        student_benefits, "LEGACY_STUDENT_BENEFIT_CUTOFF", now + timedelta(days=2),
+    )
     subject = uuid.uuid4()
     account_id = uuid.uuid4()
     released_at = now - timedelta(days=180)

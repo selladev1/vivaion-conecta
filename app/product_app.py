@@ -117,17 +117,6 @@ def cpf_fingerprint(digits: str) -> str:
     return hmac.new(secret.encode("utf-8"), b"vivaion-conecta-cpf:v1:" + digits.encode("ascii"), hashlib.sha256).hexdigest()
 
 
-def cpf_match_fingerprint(digits: str) -> str | None:
-    """Return the opt-in cross-service CPF matcher, never the CPF itself."""
-    secret = os.getenv("VIVAION_CPF_MATCH_HMAC_KEY", "")
-    normalized = re.sub(r"\D", "", digits)
-    if len(secret) < 32 or not re.fullmatch(r"[0-9]{11}", normalized):
-        return None
-    return hmac.new(
-        secret.encode("utf-8"), b"vivaion-cpf-match:v1:" + normalized.encode("ascii"), hashlib.sha256,
-    ).hexdigest()
-
-
 class BillingIdentityInput(StrictModel):
     full_name: str = Field(min_length=2, max_length=120)
     phone: str = Field(min_length=8, max_length=24)
@@ -5246,7 +5235,6 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             if account.cpf_fingerprint and not hmac.compare_digest(account.cpf_fingerprint, fingerprint):
                 raise HTTPException(409, "O CPF não corresponde ao vínculo já protegido desta conta")
             account.cpf_fingerprint = fingerprint
-            account.cpf_match_fingerprint = cpf_match_fingerprint(data.cpf) or account.cpf_match_fingerprint
             profile = db.get(AccountBillingProfile, account.id)
             now = datetime.now(timezone.utc)
             if profile is None:
@@ -5403,7 +5391,6 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 else:
                     account, mail_token = create_pending_account(db, data.email, data.password or "")
                     account.cpf_fingerprint = fingerprint
-                    account.cpf_match_fingerprint = cpf_match_fingerprint(data.cpf)
                     reviewer_id = account.id
                     db.add(AccountContact(
                         account_id=account.id, full_name=data.full_name, phone_e164=data.phone,
@@ -5444,7 +5431,6 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 if collision is not None:
                     raise HTTPException(409, "Não foi possível confirmar os dados da conta")
                 reviewer.cpf_fingerprint = fingerprint
-                reviewer.cpf_match_fingerprint = cpf_match_fingerprint(data.cpf) or reviewer.cpf_match_fingerprint
                 contact = db.get(AccountContact, reviewer.id)
                 if contact is None:
                     db.add(AccountContact(

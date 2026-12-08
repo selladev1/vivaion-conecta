@@ -11,7 +11,7 @@ from sqlalchemy.pool import StaticPool
 from starlette.responses import RedirectResponse
 
 from app.db.models import Account, AccountSession, Base, ExternalIdentity
-from app.product_app import cpf_match_fingerprint, create_product_app
+from app.product_app import create_product_app
 from app.services.auth import create_session
 
 ORIGIN = "http://127.0.0.1:8000"
@@ -57,24 +57,6 @@ def setup_link_client(monkeypatch):
         db.flush()
         raw_session, raw_csrf, _row = create_session(db, account.id)
     return engine, app, raw_session, raw_csrf
-
-
-def test_cross_service_cpf_match_fingerprint_is_hmac_and_optional(monkeypatch):
-    monkeypatch.setenv("VIVAION_CPF_MATCH_HMAC_KEY", "test-only-match-key-" + "x" * 40)
-    import hashlib
-    import hmac
-
-    formatted = cpf_match_fingerprint("123.456.789-01")
-    digits = cpf_match_fingerprint("12345678901")
-    expected = hmac.new(
-        ("test-only-match-key-" + "x" * 40).encode(),
-        b"vivaion-cpf-match:v1:12345678901", hashlib.sha256,
-    ).hexdigest()
-    assert formatted == digits == expected
-    assert formatted is not None and len(formatted) == 64
-
-    monkeypatch.delenv("VIVAION_CPF_MATCH_HMAC_KEY")
-    assert cpf_match_fingerprint("12345678901") is None
 
 
 def test_link_start_requires_authentication_and_valid_csrf(monkeypatch):
@@ -335,6 +317,10 @@ def test_oidc_callback_links_to_the_same_still_authenticated_account(monkeypatch
 def test_authenticated_existing_account_link_callback_persists_identity_without_replacing_session(monkeypatch):
     engine, app, raw_session, raw_csrf = setup_link_client(monkeypatch)
     try:
+        with Session(engine) as db, db.begin():
+            legacy_account = db.query(Account).one()
+            legacy_account.cpf_fingerprint = "b" * 64
+            legacy_account.cpf_match_fingerprint = None
         with TestClient(app, base_url=ORIGIN) as client:
             client.cookies.set("conecta_session", raw_session)
             client.cookies.set("conecta_csrf", raw_csrf)
@@ -357,6 +343,10 @@ def test_authenticated_existing_account_link_callback_persists_identity_without_
             identity = db.query(ExternalIdentity).filter_by(subject="opaque-vivaion-subject-test").one()
             account = db.get(Account, identity.account_id)
             assert account.email_normalized == "legacy@example.test"
+            assert account.cpf_fingerprint == "b" * 64
+            # The signed, verified Identity claim backfills the legacy account
+            # only after the account owner authenticated and consented to linking.
+            assert account.cpf_match_fingerprint == "a" * 64
             assert db.query(Account).count() == 1
     finally:
         engine.dispose()
