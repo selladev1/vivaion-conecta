@@ -36,6 +36,11 @@ DB_HOST = "127.0.0.1"
 DB_PORT = 55432
 API_HOST = "127.0.0.1"
 API_PORT = 19527
+WEB_PORT = 19526
+PROXY_PORT = 19525
+LOCAL_ORIGIN = f"https://127.0.0.1:{PROXY_PORT}"
+LEGACY_ACTIVE_COMMIT = "5e4d9461da03c2e4139d229ca52cd9d25491c559"
+LEGACY_ACTIVE_ORIGIN = "https://conecta-hml.vivaion.com.br"
 PUBLIC_HML_PORTS = {19637, 19635, 8089, 8087}
 EXPECTED_SCHEMA_HEAD = "0044_cpf_match_fingerprint"
 COMMIT = re.compile(r"^[0-9a-f]{40}$")
@@ -191,6 +196,93 @@ def _unit_text(unit_file: Path, dropin: Path) -> str:
         raise Refusal("C09 systemd unit definition is unavailable") from exc
 
 
+def _systemd_property(runner, unit: str, prop: str) -> str:
+    result = runner(["systemctl", "show", unit, f"--property={prop}", "--value"],
+                    capture_output=True, text=True, check=False)
+    if result.returncode != 0 or (not result.stdout.strip() and prop not in {"Environment", "EnvironmentFiles"}):
+        raise Refusal(f"could not capture effective systemd {prop} for {unit}")
+    return result.stdout.strip()
+
+
+def _effective_unit(runner, unit: str, unit_file: Path, dropin: Path) -> dict[str, str]:
+    # `systemctl show` is authoritative for the manager's merged configuration.
+    values = {key: _systemd_property(runner, unit, key) for key in
+              ("FragmentPath", "DropInPaths", "ExecStart", "WorkingDirectory", "Environment", "EnvironmentFiles")}
+    drop_paths = values["DropInPaths"].split()
+    if Path(values["FragmentPath"]) != unit_file or drop_paths != [str(dropin)]:
+        raise Refusal(f"{unit} has an unrecognized effective unit or additional drop-in")
+    return values
+
+
+def _exec_path(effective_exec: str) -> str:
+    # systemctl show serializes ExecStart as `{ path=... ; argv[0]=... }`.
+    match = re.search(r"(?:^|[;{]\s*)path=([^; }]+)", effective_exec)
+    if match:
+        return match.group(1)
+    return effective_exec.split()[0]
+
+
+def _api_runtime_path(effective_exec: str, root: Path) -> str:
+    pattern = re.compile(re.escape(str(root / "environments")) + r"/[0-9a-f]{40}/bin/uvicorn")
+    matches = pattern.findall(effective_exec)
+    if len(matches) != 1:
+        raise Refusal("effective C09 API command does not contain one release-pinned uvicorn")
+    return matches[0]
+
+
+def _replace_exec_environment(command: str, name: str, value: str) -> str:
+    pattern = re.compile(rf"(?<!\S){re.escape(name)}=[^\s;}}]+")
+    if len(pattern.findall(command)) != 1:
+        raise Refusal(f"C09 API command must contain exactly one {name} argument")
+    return pattern.sub(f"{name}={value}", command, count=1)
+
+
+def _exec_origin_pair(command: str) -> tuple[str, str]:
+    values = []
+    for name in ("APP_PUBLIC_URL", "APP_ORIGINS"):
+        matches = re.findall(rf"(?<!\S){name}=([^\s;}}]+)", command)
+        if len(matches) != 1:
+            raise Refusal("C09 API command must contain one explicit application origin pair")
+        values.append(matches[0])
+    return values[0], values[1]
+
+
+def _setup_candidate_environment(root: Path, target: Path, runner) -> Path:
+    """Build the release-pinned runtime using only the verified offline wheelhouse."""
+    expected = root / "environments" / target.name
+    if target.parent != root / "releases" or not COMMIT.fullmatch(target.name):
+        raise Refusal("candidate release path is not pinned to a full commit")
+    candidate_manifest = _manifest(target)
+    if candidate_manifest["source_commit"] != target.name:
+        raise Refusal("candidate release payload commit does not match its pinned path")
+    if expected.exists() or expected.is_symlink():
+        raise Refusal("candidate release environment already exists")
+    wheelhouse = target / "vendor" / "wheels"
+    from tools.bootstrap_offline import OfflineBootstrapError, verify, requirements_are_hashed
+    try:
+        verify(wheelhouse)
+    except OfflineBootstrapError as exc:
+        raise Refusal(f"candidate offline wheelhouse verification failed: {exc}") from exc
+    requirements = wheelhouse / "requirements-offline.txt"
+    if not requirements_are_hashed(requirements):
+        raise Refusal("candidate offline requirements are not fully pinned and hashed")
+    expected.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        runner(["python3.12", "-m", "venv", str(expected)], timeout=120)
+        python = expected / "bin" / "python"
+        runner([str(python), "-m", "pip", "install", "--disable-pip-version-check", "--no-input",
+                "--no-index", "--no-deps", "--require-hashes", "--find-links", str(wheelhouse),
+                "--timeout", "15", "-r", str(requirements)], timeout=300)
+        uvicorn = expected / "bin" / "uvicorn"
+        if not uvicorn.is_file():
+            raise Refusal("candidate offline install did not create the pinned uvicorn entrypoint")
+        runner([str(python), "-c", "import uvicorn"], timeout=30)
+        return uvicorn
+    except Exception:
+        _remove_tree(expected)
+        raise
+
+
 def _single_directive(text: str, name: str) -> str:
     values = []
     for value in re.findall(rf"^{name}=(.*)$", text, re.MULTILINE):
@@ -203,21 +295,29 @@ def _single_directive(text: str, name: str) -> str:
     return values[0]
 
 
+def _last_directive(text: str, name: str) -> str:
+    values = re.findall(rf"^{name}=(.*)$", text, re.MULTILINE)
+    values = [value for value in values if value]
+    if not values:
+        raise Refusal(f"C09 unit is missing {name}")
+    return values[-1]
+
+
 def inspect_target(service_file: Path = SERVICE_FILE, web_file: Path = WEB_SERVICE_FILE,
                    env_reader=None, expected_root: Path = Path("/var/lib/vivaion-conecta-c09-hml")) -> tuple[Path, str]:
     api_dropin = _dropin_path(service_file, SERVICE, API_DROPIN)
     web_dropin = _dropin_path(web_file, WEB_SERVICE, WEB_DROPIN)
     api, web = _unit_text(service_file, api_dropin), _unit_text(web_file, web_dropin)
-    current_values = re.findall(r"^WorkingDirectory=(\S+)$", api, re.MULTILINE)
+    current_values = [_last_directive(api, "WorkingDirectory")]
     api_exec = _single_directive(api, "ExecStart")
-    web_working = re.findall(r"^WorkingDirectory=(\S+)$", web, re.MULTILINE)
+    web_working = [_last_directive(web, "WorkingDirectory")]
     web_exec = _single_directive(web, "ExecStart")
     api_hosts = re.findall(r"(?:^|\s)--host\s+([^\s]+)", api_exec)
     api_ports = re.findall(r"(?:^|\s)--port\s+([^\s]+)", api_exec)
     if api_hosts != [API_HOST] or api_ports != [str(API_PORT)] or "uvicorn app.product_entrypoint:app" not in api_exec:
         raise Refusal("Product API unit is not pinned to the C09 loopback endpoint")
-    if "conecta-hml.vivaion.com.br" in api + web or any(f"--port {p}" in api + web for p in PUBLIC_HML_PORTS):
-        raise Refusal("Product API or Web unit points at public or integrated HML")
+    if any(f"--port {p}" in api + web for p in PUBLIC_HML_PORTS):
+        raise Refusal("Product API or Web unit points at a public listener")
     if len(current_values) != 1 or len(web_working) != 1:
         raise Refusal("C09 API/Web working directories are ambiguous")
     current = Path(os.path.abspath(current_values[0]))
@@ -227,13 +327,24 @@ def inspect_target(service_file: Path = SERVICE_FILE, web_file: Path = WEB_SERVI
         raise Refusal("C09 current path does not match the pinned Product root")
     if web_directory != current / "web" or web_exec != "/usr/bin/node build/index.js":
         raise Refusal("C09 Web unit does not use current/web and the pinned Node entrypoint")
-    api_executable = Path(api_exec.split()[0])
+    origin_pair = _exec_origin_pair(api_exec)
+    if origin_pair != (LOCAL_ORIGIN, LOCAL_ORIGIN):
+        # Permit only the inspected active C09 baseline as input to a
+        # transaction that replaces both origins before restarting the unit.
+        active = (root / "current").resolve(strict=True)
+        if (active.name != LEGACY_ACTIVE_COMMIT
+                or origin_pair != (LEGACY_ACTIVE_ORIGIN, LEGACY_ACTIVE_ORIGIN)):
+            raise Refusal("Product API or Web unit points at an unrecognized application origin")
+    api_matches = re.findall(re.escape(str(root / "environments")) + r"/[0-9a-f]{40}/bin/uvicorn", api_exec)
+    if len(api_matches) != 1:
+        raise Refusal("C09 API command must have one release-pinned runtime executable")
+    api_executable = Path(api_matches[0])
     runtime_pattern = re.compile(r"^" + re.escape(str(root / "environments")) + r"/[0-9a-f]{40}/bin/uvicorn$")
     if not runtime_pattern.fullmatch(str(api_executable)):
         raise Refusal("C09 API runtime must use environments/<release>/bin/uvicorn")
     if not api_executable.parent.parent.is_dir():
         raise Refusal("C09 API release environment is unavailable")
-    if "Environment=APP_ENV=staging" not in api:
+    if "APP_ENV=staging" not in api_exec:
         raise Refusal("Product API unit is not the pinned local sandbox service")
     env_path = _parse_environment_file(api)
     environment = _read_environment_file(env_path) if env_reader is None else {}
@@ -308,19 +419,34 @@ def _wait_for_health(runner) -> None:
 def _c09_snapshot(root: Path, api_dropin: Path, web_dropin: Path, runner) -> dict:
     states = {}
     for unit in (SERVICE, WEB_SERVICE):
-        enabled = runner(["systemctl", "show", unit, "--property=UnitFileState", "--value"],
-                         capture_output=True, text=True, check=False)
-        active = runner(["systemctl", "show", unit, "--property=ActiveState", "--value"],
-                        capture_output=True, text=True, check=False)
-        if enabled.returncode != 0 or active.returncode != 0 or not enabled.stdout.strip() or not active.stdout.strip():
-            raise Refusal(f"could not capture exact systemd state for {unit}")
-        states[unit] = {"enabled": enabled.stdout.strip(), "active": active.stdout.strip()}
+        states[unit] = {"enabled": _systemd_property(runner, unit, "UnitFileState"),
+                        "active": _systemd_property(runner, unit, "ActiveState")}
     current = root / "current"
     if not current.is_symlink():
         raise Refusal("C09 current must be a symlink before a transaction")
-    api_text = _unit_text(SERVICE_FILE if api_dropin.parent.parent == SERVICE_FILE.parent else api_dropin.parent.parent / SERVICE,
-                          api_dropin)
-    runtime_path = _single_directive(api_text, "ExecStart").split()[0]
+    api_unit_file = SERVICE_FILE if api_dropin.parent.parent == SERVICE_FILE.parent else api_dropin.parent.parent / SERVICE
+    api_effective = _effective_unit(runner, SERVICE, api_unit_file, api_dropin)
+    web_unit_file = WEB_SERVICE_FILE if web_dropin.parent.parent == WEB_SERVICE_FILE.parent else web_dropin.parent.parent / WEB_SERVICE
+    web_effective = _effective_unit(runner, WEB_SERVICE, web_unit_file, web_dropin)
+    runtime_path = _api_runtime_path(api_effective["ExecStart"], root)
+    api_exec = api_effective["ExecStart"]
+    api_hosts = re.findall(r"--host(?:=|\s+)([^; }]+)", api_exec)
+    api_ports = re.findall(r"--port(?:=|\s+)([^; }]+)", api_exec)
+    if (api_hosts != [API_HOST] or api_ports != [str(API_PORT)]
+            or "app.product_entrypoint:app" not in api_exec
+            or Path(runtime_path).parent.parent != root / "environments" / current.resolve(strict=True).name
+            or api_effective["WorkingDirectory"] != str(current)
+            or _exec_path(web_effective["ExecStart"]) != "/usr/bin/node"
+            or "build/index.js" not in web_effective["ExecStart"]
+            or web_effective["WorkingDirectory"] != str(current / "web")):
+        raise Refusal("effective C09 unit definitions contain an unrecognized command, path, or listener")
+    if "product-hml" in api_effective["EnvironmentFiles"]:
+        raise Refusal("effective C09 API unit references public HML configuration")
+    if "conecta-hml.vivaion.com.br" in api_effective["ExecStart"]:
+        legacy_pair = (f"APP_PUBLIC_URL={LEGACY_ACTIVE_ORIGIN}" in api_effective["ExecStart"]
+                       and f"APP_ORIGINS={LEGACY_ACTIVE_ORIGIN}" in api_effective["ExecStart"])
+        if current.resolve(strict=True).name != LEGACY_ACTIVE_COMMIT or not legacy_pair:
+            raise Refusal("effective C09 API command contains an unrecognized public HML origin")
     runtime_executable = Path(runtime_path)
     try:
         runtime_stat = runtime_executable.stat()
@@ -345,7 +471,7 @@ def _c09_snapshot(root: Path, api_dropin: Path, web_dropin: Path, runner) -> dic
 def _restore_service_states(states: dict, runner) -> None:
     for unit, state in states.items():
         enabled = state["enabled"]
-        if not enabled:
+        if enabled not in {"enabled", "enabled-runtime", "disabled", "static", "indirect", "masked", "masked-runtime", "alias", "linked", "linked-runtime", "generated", "transient"}:
             raise Refusal(f"unsupported saved enable state for {unit}")
         if state["active"] == "active":
             runner(["systemctl", "start", unit])
@@ -372,18 +498,26 @@ def _apply_c09_transaction(root: Path, target: Path, backup: Path, state: dict, 
     api_command = _single_directive(_unit_text(api_unit, api_dropin), "ExecStart")
     old_runtime = f"{root}/environments/{previous_id}/bin/uvicorn"
     new_runtime = f"{root}/environments/{target.name}/bin/uvicorn"
-    new_environment = root / "environments" / target.name
-    if old_runtime not in api_command or not (new_environment / "bin/uvicorn").is_file():
-        raise Refusal("C09 candidate release venv is not prepared or active API runtime is not pinned")
+    if old_runtime not in api_command:
+        raise Refusal("C09 active API runtime is not pinned to the current release")
     updated_command = api_command.replace(old_runtime, new_runtime, 1)
+    updated_command = _replace_exec_environment(updated_command, "APP_PUBLIC_URL", LOCAL_ORIGIN)
+    updated_command = _replace_exec_environment(updated_command, "APP_ORIGINS", LOCAL_ORIGIN)
     original_dropin = bytes.fromhex(state["dropins"][str(api_dropin)])
     dropin_lines = [line for line in original_dropin.decode("utf-8").splitlines()
                     if not line.startswith("ExecStart=")]
     if not dropin_lines or not any(line.strip() == "[Service]" for line in dropin_lines):
         raise Refusal("C09 API drop-in has unsupported structure")
-    new_dropin = ("\n".join(dropin_lines).rstrip() + "\nExecStart=\nExecStart=" + updated_command + "\n").encode()
-    backup.mkdir(parents=True)
-    (backup / "rollback-state.json").write_text(json.dumps(state, sort_keys=True) + "\n")
+    _setup_candidate_environment(root, target, runner)
+    new_dropin = ("\n".join(dropin_lines).rstrip() +
+                  f"\nEnvironment=\nEnvironment=APP_ENV=staging"
+                  f"\nEnvironment=VIVAION_CANONICAL_HML_EVENTS_ENABLED=false"
+                  f"\nEnvironment=APP_PUBLIC_URL={LOCAL_ORIGIN}\nEnvironment=APP_ORIGINS={LOCAL_ORIGIN}"
+                  "\nExecStart=\nExecStart=" + updated_command + "\n").encode()
+    backup.mkdir(parents=True, mode=0o700)
+    snapshot_file = backup / "rollback-state.json"
+    snapshot_file.write_text(json.dumps(state, sort_keys=True) + "\n")
+    snapshot_file.chmod(0o600)
     snapshot_ready = True
     try:
         # Product schema is already 0044. Any attempted schema mutation is a refusal.
@@ -395,10 +529,19 @@ def _apply_c09_transaction(root: Path, target: Path, backup: Path, state: dict, 
         runner(["systemctl", "restart", SERVICE])
         runner(["systemctl", "restart", WEB_SERVICE])
         _wait_for_health(runner)
-        effective_api = _single_directive(_unit_text(api_unit, api_dropin), "ExecStart")
-        if new_runtime not in effective_api or web_dropin.read_bytes().hex() != state["dropins"][str(web_dropin)]:
+        effective_api = _effective_unit(runner, SERVICE, api_unit, api_dropin)
+        origins = effective_api["Environment"]
+        if (new_runtime not in effective_api["ExecStart"]
+                or f"APP_PUBLIC_URL={LOCAL_ORIGIN}" not in origins
+                or f"APP_ORIGINS={LOCAL_ORIGIN}" not in origins
+                or f"APP_PUBLIC_URL={LOCAL_ORIGIN}" not in effective_api["ExecStart"]
+                or f"APP_ORIGINS={LOCAL_ORIGIN}" not in effective_api["ExecStart"]
+                or "conecta-hml.vivaion.com.br" in effective_api["ExecStart"]
+                or "conecta-hml.vivaion.com.br" in origins
+                or web_dropin.read_bytes().hex() != state["dropins"][str(web_dropin)]):
             raise Refusal("C09 API runtime switch or protected Web drop-in validation failed")
-        if _read_schema_revision_from_runner(runner) != EXPECTED_SCHEMA_REVISION:
+        database_url = _database_url(_parse_environment_file(_unit_text(api_unit, api_dropin)))
+        if _read_schema_revision_from_runner(runner, database_url) != EXPECTED_SCHEMA_REVISION:
             raise Refusal("Product schema changed during C09 publish")
     except Exception:
         snapshot_file = backup / "rollback-state.json"
@@ -439,7 +582,8 @@ def _rollback_c09_transaction(root: Path, backup: Path, runner,
     if not current.is_symlink():
         raise Refusal("C09 current is not a symlink during rollback")
     active_id = current.resolve(strict=True).name
-    active_command = _single_directive(_unit_text(api_dropin.parent.parent / SERVICE, api_dropin), "ExecStart")
+    api_unit = api_dropin.parent.parent / SERVICE
+    active_command = _effective_unit(runner, SERVICE, api_unit, api_dropin)["ExecStart"]
     if f"{root}/environments/{active_id}/bin/uvicorn" not in active_command:
         raise Refusal("C09 API runtime does not match the active release during rollback")
     previous = (root / state["current_link"]).resolve(strict=True)
@@ -457,13 +601,26 @@ def _rollback_c09_transaction(root: Path, backup: Path, runner,
     _restore_service_states(state["services"], runner)
     if (root / "current").resolve(strict=True) != previous:
         raise RuntimeError("C09 current pointer restoration failed")
+    if (api_dropin.read_bytes().hex() != state["dropins"][str(api_dropin)]
+            or web_dropin.read_bytes().hex() != state["dropins"][str(web_dropin)]):
+        raise RuntimeError("C09 protected drop-in restoration verification failed")
+    database_url = _database_url(_parse_environment_file(_unit_text(api_unit, api_dropin)))
+    if _read_schema_revision_from_runner(runner, database_url) != EXPECTED_SCHEMA_REVISION:
+        raise Refusal("Product schema changed during C09 rollback")
     _wait_for_health(runner)
 
 
-def _read_schema_revision_from_runner(runner) -> str:
+def _read_schema_revision_from_runner(runner, database_url: str) -> str:
+    parsed = urlsplit(database_url.replace("postgresql+psycopg://", "postgresql://", 1))
+    env = os.environ.copy()
+    if parsed.username:
+        env["PGUSER"] = unquote(parsed.username)
+    if parsed.password:
+        env["PGPASSWORD"] = unquote(parsed.password)
     result = runner(["psql", "--host", DB_HOST, "--port", str(DB_PORT), "--dbname", DB_NAME,
                      "--no-psqlrc", "--tuples-only", "--no-align", "--command",
-                     "SELECT version_num FROM alembic_version"], capture_output=True, text=True, check=False)
+                     "SELECT version_num FROM alembic_version"], capture_output=True, text=True,
+                    check=False, env=env)
     if result.returncode != 0:
         raise Refusal("could not verify Product schema revision")
     return result.stdout.strip()
@@ -502,8 +659,8 @@ def preflight(release: Path, *, service_file: Path = SERVICE_FILE,
     if active.parent != root / "releases" or not COMMIT.fullmatch(active.name) or not active.is_dir():
         raise Refusal("sandbox current release does not resolve inside the pinned release root")
     api_exec = _single_directive(_unit_text(service_file, _dropin_path(service_file, SERVICE, API_DROPIN)), "ExecStart")
-    expected_runtime = root / "environments" / active.name
-    if Path(api_exec.split()[0]).parent.parent != expected_runtime:
+    expected_runtime = root / "environments" / active.name / "bin" / "uvicorn"
+    if Path(_api_runtime_path(api_exec, root)) != expected_runtime:
         raise Refusal("C09 API venv does not match the active current release")
     revision = _read_schema_revision(database_url) if schema_reader is None else schema_reader(database_url)
     if revision != EXPECTED_SCHEMA_REVISION:
