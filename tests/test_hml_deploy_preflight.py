@@ -20,7 +20,14 @@ class ProductHmlPreflightTests(unittest.TestCase):
         fake_curl = self.bin / "curl"
         fake_curl.write_text(
             "#!/bin/sh\n"
-            "printf '%s|%s|%s' \"${FAKE_STATUS:-200}\" \"${FAKE_EFFECTIVE:-https://conecta-hml.vivaion.com.br/}\" \"${FAKE_REDIRECT:-}\"\n"
+            "case \"$*\" in\n"
+            "  *https://conecta-hml.vivaion.com.br/Login)\n"
+            "    printf '%s|%s|%s' \"${FAKE_LOGIN_STATUS:-200}\" \"${FAKE_LOGIN_EFFECTIVE:-https://conecta-hml.vivaion.com.br/Login}\" \"${FAKE_LOGIN_REDIRECT:-}\"\n"
+            "    ;;\n"
+            "  *)\n"
+            "    printf '%s|%s|%s' \"${FAKE_STATUS:-200}\" \"${FAKE_EFFECTIVE:-https://conecta-hml.vivaion.com.br/}\" \"${FAKE_REDIRECT:-}\"\n"
+            "    ;;\n"
+            "esac\n"
             "exit \"${FAKE_CURL_EXIT:-0}\"\n"
         )
         fake_curl.chmod(0o755)
@@ -50,6 +57,24 @@ class ProductHmlPreflightTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("https://conecta.vivaion.com.br/", result.stderr)
 
+    def test_accepts_observed_same_host_redirect_only_after_login_is_healthy(self):
+        result = self.run_helper(
+            FAKE_STATUS="302",
+            FAKE_REDIRECT="https://conecta-hml.vivaion.com.br/Login",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("preflight passed", result.stdout)
+
+    def test_rejects_same_host_login_redirect_when_login_is_not_healthy(self):
+        result = self.run_helper(
+            FAKE_STATUS="302",
+            FAKE_REDIRECT="https://conecta-hml.vivaion.com.br/Login",
+            FAKE_LOGIN_STATUS="302",
+            FAKE_LOGIN_REDIRECT="https://conecta.vivaion.com.br/Login",
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("https://conecta.vivaion.com.br/Login", result.stderr)
+
     def test_rejects_invalid_tls_or_unreachable_vhost(self):
         result = self.run_helper(FAKE_CURL_EXIT="60")
         self.assertNotEqual(result.returncode, 0)
@@ -69,10 +94,19 @@ class ProductHmlPreflightTests(unittest.TestCase):
 
     def test_database_backup_is_verified_before_migration_and_rollback_is_automatic(self):
         source = DEPLOY.read_text()
+        self.assertLess(source.index('PREVIOUS="$(readlink -f "$CURRENT")"'), source.index('mkdir -m 0755 "$STAGING"'))
         self.assertLess(source.index("pg_dump --format=custom --create --dbname=vivaion_conecta_hml"), source.index("alembic -c alembic.ini upgrade head"))
         self.assertLess(source.index('pg_restore --list "$BACKUP_DIR/database.dump"'), source.index("alembic -c alembic.ini upgrade head"))
+        self.assertIn('"previous_release": previous', source)
         self.assertIn('"$SOURCE_DIR/ops/rollback-product-hml.sh" "$FULL_SHA"', source)
         self.assertIn("CONECTA_DATABASE_URL='postgresql+psycopg:///vivaion_conecta_hml?host=/var/run/postgresql'", source)
+
+    def test_current_publisher_does_not_consume_the_schema_three_package(self):
+        source = DEPLOY.read_text()
+        self.assertIn('Usage: deploy-product-hml.sh /srv/vivaion-dev/worktrees/<clean-branch>', source)
+        self.assertIn('git -C "$SOURCE_DIR" archive --format=tar HEAD', source)
+        self.assertIn('"schema_version": 1', source)
+        self.assertNotIn('tools/verify_release.py', source)
 
     def test_hml_publisher_never_activates_external_side_effect_timers(self):
         source = DEPLOY.read_text()

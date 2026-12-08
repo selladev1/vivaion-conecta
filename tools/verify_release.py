@@ -12,6 +12,7 @@ except ImportError:  # Script execution from the release tools directory.
     from bootstrap_offline import OfflineBootstrapError, verify
 
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
+_COMMIT = re.compile(r"^[0-9a-f]{40}$")
 
 
 def digest(path: Path) -> str:
@@ -23,8 +24,15 @@ def digest(path: Path) -> str:
 
 
 def _manifest_files(manifest: object, release: Path) -> set[str]:
-    if not isinstance(manifest, dict) or manifest.get("schema_version") not in {1, 2}:
+    if not isinstance(manifest, dict) or manifest.get("schema_version") not in {1, 2, 3}:
         raise ValueError("release_manifest_schema")
+    if manifest["schema_version"] == 3 and not (
+        manifest.get("product") == "vivaion-conecta"
+        and isinstance(manifest.get("source_commit"), str)
+        and _COMMIT.fullmatch(manifest["source_commit"])
+        and manifest.get("files_sha256") == "sha256"
+    ):
+        raise ValueError("release_manifest_provenance")
     records = manifest.get("files")
     if not isinstance(records, list) or not records:
         raise ValueError("release_manifest_schema")
@@ -49,7 +57,7 @@ def _manifest_files(manifest: object, release: Path) -> set[str]:
                 raise ValueError("release_member_symlink")
         if not member.is_file() or not member.resolve().is_relative_to(release.resolve()):
             raise ValueError("release_member_invalid")
-        if manifest["schema_version"] == 2:
+        if manifest["schema_version"] in {2, 3}:
             size = record.get("size")
             if isinstance(size, bool) or not isinstance(size, int) or size < 0 or member.stat().st_size != size:
                 raise ValueError("release_member_size")

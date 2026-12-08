@@ -127,7 +127,50 @@ Somente após revisão dos diffs e autorização da esteira:
 6. Se falhar, parar os workers que possam agravar inconsistência e voltar ao artefato anterior somente se compatível com o esquema. Reverter binários não reverte banco, unidades ou configuração. Se necessário, restaurar backup sob janela controlada; não apagar ledger.
 7. Registrar os resultados reais no relatório e manter produção separada.
 
-`tools/build_release.py` e parte da documentação antiga pertencem ao fluxo de demonstração. Não usá-los como pacote completo do produto FastAPI/SvelteKit sem revisar inclusões, lock e manifesto. O fluxo de produto é explicitamente separado.
+`tools/build_release.py` agora produz um pacote imutável do produto com API, build
+SvelteKit carimbado para o commit, migrações, operações HML, lockfiles e
+wheelhouse Python verificado. Antes de empacotar, gerar `web/build` com as
+dependências correspondentes ao `web/package-lock.json` e carimbá-lo para o
+`HEAD` limpo. Construir em diretório novo e verificar com
+`python3 tools/verify_release.py <release-dir>`; o manifesto schema 3 lista o
+SHA-256 e tamanho de cada arquivo e o SHA Git completo da origem.
+
+Este artefato ainda não é entrada da operação HML: `ops/deploy-product-hml.sh`
+aceita um worktree-fonte em `/srv/vivaion-dev/worktrees/*`, faz seu próprio
+build/staging, backup, migração e ativação. Não copiar o pacote para HML nem
+declarar deployável até a esteira oficial consumir/verificar este manifesto e
+um operador confirmar o rollback compatível com o esquema. O script atual de
+rollback restaura backup HML criado pelo deploy; a existência dos scripts não
+substitui essa confirmação operacional.
+
+O preflight local aceita somente o redirect observado da raiz para
+`https://conecta-hml.vivaion.com.br/Login`, após confirmar `/Login` com HTTP
+200 e sem outro redirect. Redirects para qualquer outro destino continuam
+recusados. Isso não torna o publisher atual compatível com o HML integrado:
+`ops/deploy-product-hml.sh` opera os units/portas 8089/8087 e o banco
+`vivaion_conecta_hml`, enquanto o runtime HML registrado serve API/Web em
+19637/19635 com `conecta_integration_r82`. Ele também arquiva o Git HEAD em
+manifesto schema 1 e não consome o pacote schema 3. Não usar esse publisher ou
+seu rollback para trocar o HML integrado até existir um operador que instale o
+artefato verificado e restaure os releases e banco efetivamente ativos antes
+da troca.
+
+O banco Product isolado está na revisão `0044_cpf_match_fingerprint`; o arquivo
+de migration 0044 no código-fonte deve ser o mesmo migration já aplicado. O
+runtime local pretendido usa `conecta-product-api-hml-local.service`, o release
+root `/var/lib/vivaion-conecta-c09-hml`, API em `127.0.0.1:19527`, Web em
+`127.0.0.1:19526` e Product DB `conecta_integration_r82` em
+`127.0.0.1:55432`.
+
+`ops/publish_product_sandbox.py` valida um manifesto schema 3 e a cabeça
+`0044_cpf_match_fingerprint`, mas ainda não é operador de apply. A configuração
+efetiva da API contém um drop-in C09 que fixa o venv pelo SHA do release; o
+preflight atual recusa drop-ins e o código mantém apply/rollback desligados
+porque não preserva nem restaura esse contrato de runtime. Os testes atuais
+cobrem somente fixtures; nenhum apply, rollback, restart de systemd, migration
+ou escrita em banco foi executado. Não usar o script até que o ensaio de
+recuperação cubra o drop-in efetivo, o venv por release, API e Web, além do
+snapshot do banco.
 
 ## 7. Futura migração para conecta.vivaion.com.br
 
