@@ -948,6 +948,15 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
     env = environment or os.getenv("APP_ENV", "development")
     if env not in {"development", "test", "staging", "production"}:
         raise RuntimeError("Unsupported Product API environment")
+    canonical_hml_requested = os.getenv("VIVAION_CANONICAL_HML_EVENTS_ENABLED", "").strip().casefold() == "true"
+    if env in {"staging", "test"} and canonical_hml_requested:
+        canonical_issuer = os.getenv("VIVAION_CANONICAL_HML_ISSUER", "").strip()
+        legacy_issuer = os.getenv("VIVAION_STUDENT_ISSUER", "https://student.vivaion.com.br").strip()
+        canonical_secret = os.getenv("VIVAION_CANONICAL_HML_WEBHOOK_SECRET", "")
+        legacy_secret = os.getenv("VIVAION_WEBHOOK_SECRET", "")
+        if (not canonical_issuer or canonical_issuer == legacy_issuer or len(canonical_secret) < 32
+                or hmac.compare_digest(canonical_secret, legacy_secret)):
+            raise RuntimeError("Canonical HML events require a distinct issuer and dedicated signing key")
     web_base_path = os.getenv("APP_WEB_BASE_PATH", "").strip()
     if web_base_path and (
         not web_base_path.startswith("/") or web_base_path.endswith("/")
@@ -4133,10 +4142,46 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
 
     @app.post("/api/v1/integrations/vivaion/events", status_code=202)
     async def receive_vivaion_event(request: Request):
-        secret = os.getenv("VIVAION_WEBHOOK_SECRET", "")
+        raw_body = await request.body()
+        try:
+            preview = json.loads(raw_body)
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            preview = None
+        canonical_fields_by_type = {
+            "student.conecta.opted_in": {
+                "event_id", "event_type", "issuer", "subject", "consent_version", "consented_at",
+            },
+            "student.conecta.revoked": {
+                "event_id", "event_type", "issuer", "subject", "revoked_at",
+            },
+        }
+        preview_event_type = preview.get("event_type") if isinstance(preview, dict) else None
+        canonical_issuer_config = os.getenv("VIVAION_CANONICAL_HML_ISSUER", "").strip()
+        legacy_issuer_config = os.getenv("VIVAION_STUDENT_ISSUER", "https://student.vivaion.com.br").strip()
+        canonical_shape = (
+            isinstance(preview, dict)
+            and isinstance(preview_event_type, str)
+            and preview_event_type in canonical_fields_by_type
+            and set(preview) == canonical_fields_by_type[preview_event_type]
+        )
+        if canonical_shape and preview_event_type == "student.conecta.revoked":
+            # The legacy and canonical revocation envelopes share field names;
+            # issuer distinguishes their contracts and therefore their HMAC keys.
+            canonical_shape = preview.get("issuer") == canonical_issuer_config
+        canonical_enabled = (
+            env in {"staging", "test"}
+            and os.getenv("VIVAION_CANONICAL_HML_EVENTS_ENABLED", "").strip().casefold() == "true"
+            and bool(canonical_issuer_config)
+            and canonical_issuer_config != legacy_issuer_config
+        )
+        if canonical_shape:
+            # This HML-only contract has its own default-off gate and key. Never
+            # authenticate it with the legacy/general Student webhook secret.
+            secret = os.getenv("VIVAION_CANONICAL_HML_WEBHOOK_SECRET", "") if canonical_enabled else ""
+        else:
+            secret = os.getenv("VIVAION_WEBHOOK_SECRET", "")
         if len(secret) < 32:
             raise HTTPException(503, "Integração temporariamente indisponível")
-        raw_body = await request.body()
         timestamp_text = request.headers.get("x-vivaion-timestamp", "")
         signature_header = request.headers.get("x-vivaion-signature", "")
         try:
@@ -4156,33 +4201,52 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             event_id = str(uuid.UUID(str(event["event_id"])))
             event_type = event["event_type"]
             issuer = event["issuer"]
-            subject = str(uuid.UUID(str(event["subject"])))
+            subject = str(event["subject"]) if canonical_shape else str(uuid.UUID(str(event["subject"])))
         except (ValueError, TypeError, KeyError, json.JSONDecodeError):
             raise HTTPException(422, "Evento inválido") from None
         if not isinstance(event_type, str):
             raise HTTPException(422, "Tipo de evento inválido")
-        expected_issuer = os.getenv("VIVAION_STUDENT_ISSUER", "https://student.vivaion.com.br").strip()
+        expected_issuer = (
+            canonical_issuer_config if canonical_shape else legacy_issuer_config
+        )
+        if canonical_shape and (not canonical_enabled or not expected_issuer):
+            raise HTTPException(503, "Integração temporariamente indisponível")
+        if canonical_shape and (not isinstance(event.get("issuer"), str) or not isinstance(event.get("subject"), str)):
+            raise HTTPException(422, "Evento canônico inválido")
         if issuer != expected_issuer:
             raise HTTPException(401, "Emissor inválido")
         course_topics: list[str] = []
         student_course_id: uuid.UUID | None = None
         if event_type == "student.conecta.opted_in":
-            required = {"event_id", "event_type", "issuer", "subject", "email", "email_verified", "consent_version", "consented_at"}
-            allowed = required | {"cpf_fingerprint"}
-            email = str(event.get("email", "")).strip().casefold()
-            incoming_cpf_fingerprint = event.get("cpf_fingerprint")
-            try:
-                source_changed_at = datetime.fromisoformat(str(event.get("consented_at", "")).replace("Z", "+00:00"))
-            except ValueError:
-                raise HTTPException(422, "Evento de adesão inválido") from None
-            if (set(event) not in (required, allowed) or not isinstance(event.get("email_verified"), bool)
-                    or (incoming_cpf_fingerprint is not None and (not isinstance(incoming_cpf_fingerprint, str) or not re.fullmatch(r"[a-f0-9]{64}", incoming_cpf_fingerprint)))
-                    or not re.fullmatch(r"[^@\s]{1,64}@[^@\s.]+(?:\.[^@\s.]+)+", email)
-                    or not isinstance(event.get("consent_version"), str)
-                    or not event["consent_version"] or len(event["consent_version"]) > 64
-                    or source_changed_at.tzinfo is None):
-                raise HTTPException(422, "Evento de adesão inválido")
-            source_changed_at = source_changed_at.astimezone(timezone.utc)
+            if canonical_shape:
+                required = {"event_id", "event_type", "issuer", "subject", "consent_version", "consented_at"}
+                try:
+                    source_changed_at = datetime.fromisoformat(str(event.get("consented_at", "")).replace("Z", "+00:00"))
+                except ValueError:
+                    raise HTTPException(422, "Evento de adesão inválido") from None
+                if (set(event) != required or not isinstance(subject, str) or not subject or len(subject) > 500
+                        or not isinstance(event.get("consent_version"), str) or not event["consent_version"]
+                        or len(event["consent_version"]) > 64 or source_changed_at.tzinfo is None):
+                    raise HTTPException(422, "Evento de adesão inválido")
+                source_changed_at = source_changed_at.astimezone(timezone.utc)
+                email = None
+            else:
+                required = {"event_id", "event_type", "issuer", "subject", "email", "email_verified", "consent_version", "consented_at"}
+                allowed = required | {"cpf_fingerprint"}
+                email = str(event.get("email", "")).strip().casefold()
+                incoming_cpf_fingerprint = event.get("cpf_fingerprint")
+                try:
+                    source_changed_at = datetime.fromisoformat(str(event.get("consented_at", "")).replace("Z", "+00:00"))
+                except ValueError:
+                    raise HTTPException(422, "Evento de adesão inválido") from None
+                if (set(event) not in (required, allowed) or not isinstance(event.get("email_verified"), bool)
+                        or (incoming_cpf_fingerprint is not None and (not isinstance(incoming_cpf_fingerprint, str) or not re.fullmatch(r"[a-f0-9]{64}", incoming_cpf_fingerprint)))
+                        or not re.fullmatch(r"[^@\s]{1,64}@[^@\s.]+(?:\.[^@\s.]+)+", email)
+                        or not isinstance(event.get("consent_version"), str)
+                        or not event["consent_version"] or len(event["consent_version"]) > 64
+                        or source_changed_at.tzinfo is None):
+                    raise HTTPException(422, "Evento de adesão inválido")
+                source_changed_at = source_changed_at.astimezone(timezone.utc)
         elif event_type in {"student.conecta.product_granted", "student.conecta.product_revoked"}:
             base_fields = {"event_id", "event_type", "issuer", "subject", "source_reference", "product_type", "changed_at"}
             product_fields = set(event) - {"search_topics"}
@@ -4247,7 +4311,11 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             source_changed_at = source_changed_at.astimezone(timezone.utc)
             email = None
         elif event_type == "student.conecta.revoked":
-            if set(event) != {"event_id", "event_type", "issuer", "subject", "revoked_at"}:
+            required = canonical_fields_by_type[event_type] if canonical_shape else {
+                "event_id", "event_type", "issuer", "subject", "revoked_at",
+            }
+            if (set(event) != required
+                    or (canonical_shape and (not subject or len(subject) > 500))):
                 raise HTTPException(422, "Evento de revogação inválido")
             try:
                 source_changed_at = datetime.fromisoformat(str(event["revoked_at"]).replace("Z", "+00:00"))
@@ -4295,11 +4363,14 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 db.add(stored)
                 db.flush()
 
-            identity = db.scalar(select(ExternalIdentity).where(
+            identity_query = select(ExternalIdentity).where(
                 ExternalIdentity.issuer == issuer,
                 ExternalIdentity.subject == subject,
-            ).with_for_update())
-            if event_type == "student.conecta.opted_in" and identity is None:
+            )
+            if canonical_shape:
+                identity_query = identity_query.where(ExternalIdentity.provider == "vivaion_oidc")
+            identity = db.scalar(identity_query.with_for_update())
+            if event_type == "student.conecta.opted_in" and (identity is None or canonical_shape):
                 revocation_filter = (
                     ProviderEvent.provider == "vivaion_student",
                     ProviderEvent.processing_status == "processed",
@@ -4467,7 +4538,40 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                     outcome = "course_completion_recorded"
                 stored.processed_at = datetime.now(timezone.utc)
             else:
-                account = db.get(Account, identity.account_id) if identity is not None else None
+                if canonical_shape:
+                    account = db.get(Account, identity.account_id) if identity is not None else None
+                    if account is None or account.status != "active":
+                        stored.processing_status = "ignored"
+                        stored.normalized_data = {**stored.normalized_data, "reason": "manual_link_required"}
+                        stored.processed_at = datetime.now(timezone.utc)
+                        outcome = "manual_link_required"
+                        return {"accepted": True, "outcome": outcome}
+                    affiliation = db.get(StudentAffiliation, account.id)
+                    if affiliation is not None and (affiliation.issuer != issuer or affiliation.subject != subject):
+                        stored.processing_status = "ignored"
+                        stored.normalized_data = {**stored.normalized_data, "reason": "manual_link_required"}
+                        stored.processed_at = datetime.now(timezone.utc)
+                        return {"accepted": True, "outcome": "manual_link_required"}
+                    if affiliation is None:
+                        db.add(StudentAffiliation(
+                            account_id=account.id, issuer=issuer, subject=subject,
+                            status="active", last_event_id=event_id,
+                            source_changed_at=source_changed_at,
+                        ))
+                    else:
+                        previous_change = affiliation.source_changed_at
+                        if previous_change.tzinfo is None:
+                            previous_change = previous_change.replace(tzinfo=timezone.utc)
+                        if source_changed_at > previous_change:
+                            affiliation.status = "active"
+                            affiliation.last_event_id = event_id
+                            affiliation.source_changed_at = source_changed_at
+                    stored.processing_status = "processed"
+                    stored.processed_at = datetime.now(timezone.utc)
+                    outcome = "canonical_identity_linked"
+                    return {"accepted": True, "outcome": outcome}
+                else:
+                    account = db.get(Account, identity.account_id) if identity is not None else None
                 if account is not None and incoming_cpf_fingerprint and account.cpf_fingerprint and not hmac.compare_digest(account.cpf_fingerprint, incoming_cpf_fingerprint):
                     stored.processing_status = "ignored"
                     stored.normalized_data = {**stored.normalized_data, "reason": "identity_fingerprint_mismatch"}

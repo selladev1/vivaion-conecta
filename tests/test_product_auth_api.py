@@ -18,6 +18,7 @@ from app.db.models import (
     StaffMembership, AuditEvent, GamificationConfig, GamificationPointEntry, ProfessionalRequirement,
 )
 from app.product_app import MailerUnavailable, create_product_app
+from app.services import student_benefits
 from app.services.auth import _DUMMY_PASSWORD_HASH, authenticate, create_session, get_session, verify_email, verify_password
 from app.services.email_outbox import derive_password_setup_token, password_setup_secret, process_email_outbox
 
@@ -501,6 +502,148 @@ def test_signed_student_event_does_not_link_an_existing_account_by_email(setup_a
         assert db.scalar(select(StudentAffiliation)) is None
 
 
+def canonical_student_opt_in(*, event_id=None, issuer="https://identity.example.test", subject="opaque-subject-42", consented_at=None):
+    return {
+        "event_id": event_id or str(uuid.uuid4()),
+        "event_type": "student.conecta.opted_in",
+        "issuer": issuer,
+        "subject": subject,
+        "consent_version": "consent-v1",
+        "consented_at": consented_at or datetime.now(timezone.utc).isoformat(),
+    }
+
+
+def canonical_student_revoke(*, event_id=None, issuer="https://identity.example.test", subject="opaque-subject-42", revoked_at=None):
+    return {
+        "event_id": event_id or str(uuid.uuid4()),
+        "event_type": "student.conecta.revoked",
+        "issuer": issuer,
+        "subject": subject,
+        "revoked_at": revoked_at or datetime.now(timezone.utc).isoformat(),
+    }
+
+
+def configure_canonical_hml(monkeypatch, *, issuer="https://identity.example.test", secret="canonical-hml-test-key-with-at-least-32-chars"):
+    monkeypatch.setenv("VIVAION_CANONICAL_HML_EVENTS_ENABLED", "true")
+    monkeypatch.setenv("VIVAION_CANONICAL_HML_ISSUER", issuer)
+    monkeypatch.setenv("VIVAION_CANONICAL_HML_WEBHOOK_SECRET", secret)
+    return secret
+
+
+def test_canonical_hml_opt_in_links_only_exact_oidc_identity_and_replays_idempotently(setup_api, monkeypatch):
+    engine, mailer, client = setup_api
+    secret = configure_canonical_hml(monkeypatch)
+    account_id = uuid.uuid4()
+    with Session(engine) as db, db.begin():
+        db.add(Account(id=account_id, email_normalized="oidc@example.test", status="active"))
+        db.add(ExternalIdentity(
+            id=uuid.uuid4(), account_id=account_id,
+            issuer="https://identity.example.test", subject="opaque-subject-42", provider="vivaion_oidc",
+        ))
+    payload = canonical_student_opt_in()
+    response = signed_student_event(client, payload, secret=secret)
+    assert response.status_code == 202
+    assert response.json()["outcome"] == "canonical_identity_linked"
+    assert signed_student_event(client, payload, secret=secret).json()["outcome"] == "duplicate"
+    assert mailer.password_setup == []
+    with Session(engine) as db:
+        affiliation = db.get(StudentAffiliation, account_id)
+        assert affiliation is not None and affiliation.subject == "opaque-subject-42"
+        assert db.query(Account).count() == 1
+        assert db.query(ExternalIdentity).count() == 1
+
+
+def test_canonical_hml_requires_its_own_default_off_key_and_pinned_issuer(setup_api, monkeypatch):
+    _engine, _mailer, client = setup_api
+    monkeypatch.setenv("VIVAION_WEBHOOK_SECRET", "legacy-generic-webhook-key-with-at-least-32-chars")
+    monkeypatch.delenv("VIVAION_CANONICAL_HML_EVENTS_ENABLED", raising=False)
+    assert signed_student_event(client, canonical_student_opt_in(), secret="legacy-generic-webhook-key-with-at-least-32-chars").status_code == 503
+    secret = configure_canonical_hml(monkeypatch)
+    wrong_issuer = canonical_student_opt_in(issuer="https://other-issuer.example.test")
+    assert signed_student_event(client, wrong_issuer, secret=secret).status_code == 401
+    assert signed_student_event(client, canonical_student_opt_in(), secret=secret, signature_override="0" * 64).status_code == 401
+
+
+def test_canonical_hml_configuration_rejects_legacy_issuer_or_shared_key(setup_api, monkeypatch):
+    engine, mailer, _client = setup_api
+    monkeypatch.setenv("VIVAION_CANONICAL_HML_EVENTS_ENABLED", "true")
+    monkeypatch.setenv("VIVAION_CANONICAL_HML_ISSUER", "https://student.vivaion.com.br")
+    monkeypatch.setenv("VIVAION_CANONICAL_HML_WEBHOOK_SECRET", "same-key-with-at-least-32-characters")
+    monkeypatch.setenv("VIVAION_WEBHOOK_SECRET", "same-key-with-at-least-32-characters")
+    with pytest.raises(RuntimeError, match="distinct issuer and dedicated signing key"):
+        create_product_app(engine=engine, mailer=mailer, allowed_origins={ORIGIN}, environment="test")
+
+
+def test_canonical_hml_receiver_stays_closed_in_production(setup_api, monkeypatch):
+    engine, mailer, _client = setup_api
+    secret = configure_canonical_hml(monkeypatch)
+    production_app = create_product_app(
+        engine=engine,
+        mailer=mailer,
+        allowed_origins={"https://conecta.vivaion.com.br"},
+        environment="production",
+        secure_cookies=True,
+    )
+    with TestClient(production_app, base_url="https://conecta.vivaion.com.br") as client:
+        response = signed_student_event(client, canonical_student_opt_in(), secret=secret)
+    assert response.status_code == 503
+
+
+def test_canonical_hml_revocation_uses_opaque_identity_and_blocks_stale_opt_in(setup_api, monkeypatch):
+    engine, mailer, client = setup_api
+    secret = configure_canonical_hml(monkeypatch)
+    revoked_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+    revocation = canonical_student_revoke(revoked_at=revoked_at.isoformat())
+    account_id = uuid.uuid4()
+    with Session(engine) as db, db.begin():
+        db.add(Account(id=account_id, email_normalized="oidc@example.test", status="active"))
+        db.add(ExternalIdentity(
+            id=uuid.uuid4(), account_id=account_id,
+            issuer="https://identity.example.test", subject="opaque-subject-42", provider="vivaion_oidc",
+        ))
+        db.add(StudentAffiliation(
+            account_id=account_id, issuer="https://identity.example.test", subject="opaque-subject-42",
+            status="active", last_event_id=str(uuid.uuid4()), source_changed_at=revoked_at - timedelta(minutes=1),
+        ))
+
+    response = signed_student_event(client, revocation, secret=secret)
+    assert response.status_code == 202
+    assert response.json()["outcome"] == "accepted"
+
+    stale_opt_in = canonical_student_opt_in(consented_at=(revoked_at - timedelta(seconds=1)).isoformat())
+    stale_response = signed_student_event(client, stale_opt_in, secret=secret)
+    assert stale_response.status_code == 202
+    assert stale_response.json()["outcome"] == "ignored_revoked_student_opt_in"
+    with Session(engine) as db:
+        affiliation = db.get(StudentAffiliation, account_id)
+        assert affiliation is not None and affiliation.status == "revoked"
+
+    fresh_opt_in = canonical_student_opt_in(consented_at=(revoked_at + timedelta(seconds=1)).isoformat())
+    fresh_response = signed_student_event(client, fresh_opt_in, secret=secret)
+    assert fresh_response.status_code == 202
+    assert fresh_response.json()["outcome"] == "canonical_identity_linked"
+    with Session(engine) as db:
+        affiliation = db.get(StudentAffiliation, account_id)
+        assert affiliation is not None and affiliation.status == "active"
+        assert db.query(Account).count() == 1
+    assert mailer.password_setup == []
+
+
+def test_canonical_hml_unknown_identity_never_creates_or_links_account(setup_api, monkeypatch):
+    engine, mailer, client = setup_api
+    secret = configure_canonical_hml(monkeypatch)
+    with Session(engine) as db, db.begin():
+        db.add(Account(id=uuid.uuid4(), email_normalized="same-email@example.test", status="active"))
+    response = signed_student_event(client, canonical_student_opt_in(), secret=secret)
+    assert response.status_code == 202
+    assert response.json()["outcome"] == "manual_link_required"
+    assert mailer.password_setup == []
+    with Session(engine) as db:
+        assert db.query(Account).count() == 1
+        assert db.query(ExternalIdentity).count() == 0
+        assert db.query(StudentAffiliation).count() == 0
+
+
 def test_revocation_wins_over_stale_student_opt_in(setup_api, monkeypatch):
     engine, mailer, client = setup_api
     secret = "test-vivaion-webhook-secret-at-least-32-chars"
@@ -888,6 +1031,15 @@ def test_student_partial_refund_revokes_product_benefit_and_is_auditable(setup_a
     engine, _mailer, client = setup_api
     secret = "s" * 40
     monkeypatch.setenv("VIVAION_WEBHOOK_SECRET", secret)
+    cutoff = student_benefits.LEGACY_STUDENT_BENEFIT_CUTOFF.astimezone(timezone.utc)
+    frozen_now = cutoff - timedelta(minutes=5)
+
+    class FrozenBenefitDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return frozen_now.replace(tzinfo=None) if tz is None else frozen_now.astimezone(tz)
+
+    monkeypatch.setattr(student_benefits, "datetime", FrozenBenefitDateTime)
     now = datetime.now(timezone.utc)
     subject = uuid.uuid4()
     account_id = uuid.uuid4()
