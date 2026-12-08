@@ -4,6 +4,7 @@ import hashlib
 import importlib.util
 import json
 import platform
+import re
 import sys
 from pathlib import Path
 import pytest
@@ -46,3 +47,23 @@ def test_requirements_must_be_pinned_and_hashed(tmp_path: Path) -> None:
     wheelhouse = fixture_wheelhouse(tmp_path)
     (wheelhouse / "requirements-offline.txt").write_text("# placeholder\n", encoding="utf-8")
     assert not bootstrap.requirements_are_hashed(wheelhouse / "requirements-offline.txt")
+
+def test_release_wheelhouse_contains_every_locked_runtime_dependency() -> None:
+    root = MODULE_PATH.parents[1]
+    wheelhouse = root / "vendor" / "wheels"
+    manifest = bootstrap.verify(wheelhouse)
+    available = {item["name"].lower().replace("_", "-"): item["version"] for item in manifest}
+    offline = {}
+    for line in (wheelhouse / "requirements-offline.txt").read_text(encoding="utf-8").splitlines():
+        match = re.match(r"([A-Za-z0-9_.-]+)==([^ ;]+)", line.strip())
+        if match:
+            offline[match.group(1).lower().replace("_", "-")] = match.group(2)
+    locked = {}
+    for line in (root / "requirements.lock").read_text(encoding="utf-8").splitlines():
+        match = re.match(r"([A-Za-z0-9_.-]+)==([^ ;]+)", line.strip())
+        if match:
+            locked[match.group(1).lower().replace("_", "-")] = match.group(2)
+
+    assert locked
+    assert {name: available.get(name) for name in locked} == locked
+    assert {name: offline.get(name) for name in locked} == locked

@@ -36,6 +36,13 @@
       "sha256": "c66ae634e0b8228396b801741beb3294326d4b6102f7bba4041c0dfb58c29026"
     },
     {
+      "filename": "authlib-1.9.10-py2.py3-none-any.whl",
+      "name": "authlib",
+      "version": "1.9.10",
+      "size": 267693,
+      "sha256": "c62d10e1b23945c6d4c578a16170bfefe4879bd23d4be62edea494993dce70aa"
+    },
+    {
       "filename": "certifi-2026.10.23-py3-none-any.whl",
       "name": "certifi",
       "version": "2026.10.23",
@@ -43,11 +50,25 @@
       "sha256": "e9b54de76e530bb6cf0ccd036787103acb58fd42ba930ea8bf948ddbaa2f61d1"
     },
     {
+      "filename": "cffi-2.1.1-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+      "name": "cffi",
+      "version": "2.1.1",
+      "size": 221822,
+      "sha256": "c1453022f490d2459a11819d83ad1d586e9ff65a12ac3e705ffebd46d3685dcf"
+    },
+    {
       "filename": "click-8.5.1-py3-none-any.whl",
       "name": "click",
       "version": "8.5.1",
       "size": 126163,
       "sha256": "8bb5376d2006950386f8c6427613334a2acadc5f559cb80e638d00b4df957e37"
+    },
+    {
+      "filename": "cryptography-50.0.2-cp311-abi3-manylinux_2_34_x86_64.whl",
+      "name": "cryptography",
+      "version": "50.0.2",
+      "size": 4752576,
+      "sha256": "9dab55f57c74c3cad24c323bacbbd04be4705ba6eb0d92e920b1fc4837ed5079"
     },
     {
       "filename": "fastapi-0.128.2-py3-none-any.whl",
@@ -92,6 +113,20 @@
       "sha256": "9121e2c1fdb355232495be3194c8dfe87ccc2d5dee45947b78e68f499790d7a7"
     },
     {
+      "filename": "itsdangerous-2.2.0-py3-none-any.whl",
+      "name": "itsdangerous",
+      "version": "2.2.0",
+      "size": 16234,
+      "sha256": "c6242fc49e35958c8b15141343aa660db5fc54d4f13a1db01a3f5891b98700ef"
+    },
+    {
+      "filename": "joserfc-1.8.0-py3-none-any.whl",
+      "name": "joserfc",
+      "version": "1.8.0",
+      "size": 73147,
+      "sha256": "176b836ac7ed9a46a88629e24076314b475f33a75d0bad7f26146e572eed7c79"
+    },
+    {
       "filename": "mako-1.4.3-py3-none-any.whl",
       "name": "mako",
       "version": "1.4.3",
@@ -132,6 +167,13 @@
       "version": "3.3.8",
       "size": 5241603,
       "sha256": "a7cdba018e4decf3837793c1e18dbe3dd71709adef54892ab83d81c00e866dc3"
+    },
+    {
+      "filename": "pycparser-3.12-py3-none-any.whl",
+      "name": "pycparser",
+      "version": "3.12",
+      "size": 62600,
+      "sha256": "a076f3f489b39b43ed13563a1dafe42447445bec2e294154ec5c57fcdda4c85e"
     },
     {
       "filename": "pydantic-2.13.5-py3-none-any.whl",
