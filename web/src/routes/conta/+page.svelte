@@ -27,7 +27,7 @@
     if (params.get('mode') === 'register') mode = 'register';
     referralCode = params.get('ref') ?? '';
     if (params.get('auth') === 'account_link_required') {
-      authNotice = 'Sua conta Conecta existente precisa ser associada com segurança. Entre abaixo; depois, em Minha conta, escolha Conectar identidade Vivaion.';
+      authNotice = 'Se você já usa o Conecta, entre abaixo e escolha Conectar identidade Vivaion em Minha conta. Se ainda não tem uma conta, fale com o suporte Vivaion para concluir a conexão.';
     } else if (params.get('auth') === 'unavailable') {
       authNotice = 'Não foi possível concluir a conexão agora. Tente novamente mais tarde.';
     }

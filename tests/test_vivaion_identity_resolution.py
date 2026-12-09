@@ -75,6 +75,22 @@ def test_verified_cpf_match_links_existing_account_even_when_email_changed(sessi
     assert session.scalar(select(ExternalIdentity)).account_id == existing.id
 
 
+def test_verified_cpf_match_still_links_while_legacy_coverage_is_indeterminate(session):
+    existing = Account(id=uuid.uuid4(), email_normalized="legacy@example.test",
+                       cpf_fingerprint="b" * 64, cpf_match_fingerprint="a" * 64, status="active")
+    uncovered = Account(id=uuid.uuid4(), email_normalized="other-legacy@example.test",
+                        cpf_fingerprint="c" * 64, status="active")
+    session.add_all([existing, uncovered])
+    session.commit()
+
+    result = resolve_vivaion_identity(session, claims(), expected_issuer=ISSUER)
+    session.commit()
+
+    assert result.account.id == existing.id
+    assert result.linked is True
+    assert len(session.scalars(select(Account)).all()) == 2
+
+
 def test_matching_cpf_and_email_pointing_to_different_accounts_is_rejected(session):
     email_account = Account(id=uuid.uuid4(), email_normalized="aluno@example.test", status="active")
     cpf_account = Account(id=uuid.uuid4(), email_normalized="legacy@example.test",
@@ -97,6 +113,32 @@ def test_existing_email_is_not_linked_automatically(session):
 
     assert session.scalar(select(ExternalIdentity)) is None
     assert len(session.scalars(select(Account)).all()) == 1
+
+
+def test_new_account_is_suspended_until_active_legacy_coverage_is_resolved(session):
+    legacy = Account(id=uuid.uuid4(), email_normalized="old-email@example.test",
+                     cpf_fingerprint="b" * 64, status="active")
+    session.add(legacy)
+    session.commit()
+
+    with pytest.raises(IdentityResolutionError, match="IDENTITY_CPF_COVERAGE_INDETERMINATE"):
+        resolve_vivaion_identity(
+            session, claims(email="changed-email@example.test"), expected_issuer=ISSUER,
+        )
+    assert len(session.scalars(select(Account)).all()) == 1
+    assert session.scalar(select(ExternalIdentity)) is None
+
+    # Coverage is read from current rows on each attempt, not cached as a flag.
+    legacy.cpf_match_fingerprint = "d" * 64
+    session.commit()
+    result = resolve_vivaion_identity(
+        session, claims(email="changed-email@example.test"), expected_issuer=ISSUER,
+    )
+    session.commit()
+
+    assert result.created is True
+    assert result.account.email_normalized == "changed-email@example.test"
+    assert len(session.scalars(select(Account)).all()) == 2
 
 
 @pytest.mark.parametrize(

@@ -201,6 +201,45 @@ def test_signup_requires_explicit_consent_before_oidc_and_provisions_only_after_
         engine.dispose()
 
 
+def test_signup_callback_with_changed_email_and_uncovered_legacy_account_requires_safe_link(monkeypatch):
+    engine, app, _raw_session, _raw_csrf = setup_link_client(monkeypatch)
+    with Session(engine) as db, db.begin():
+        legacy = db.query(Account).one()
+        legacy.cpf_fingerprint = "b" * 64
+    original = app.state.vivaion_oidc_client.authorize_access_token
+
+    async def changed_email_claims(request):
+        token = await original(request)
+        token["userinfo"]["email"] = "changed-at-identity@example.test"
+        return token
+
+    app.state.vivaion_oidc_client.authorize_access_token = changed_email_claims
+    try:
+        with TestClient(app, base_url=ORIGIN) as client:
+            page = client.get("/api/v1/auth/vivaion/start")
+            consent_token = re.search(r"consent_token:'([A-Za-z0-9_-]+)'", page.text).group(1)
+            headers = {"Origin": ORIGIN, "X-Conecta-Request": "product", "Content-Type": "application/json"}
+            accepted = client.post(
+                "/api/v1/auth/vivaion/consent", json={"consent_token": consent_token}, headers=headers,
+            )
+            assert accepted.status_code == 200
+            response = client.get(
+                "/api/v1/auth/vivaion/callback?code=synthetic&state=signed-test-state", follow_redirects=False,
+            )
+            assert response.status_code == 303
+            assert response.headers["location"] == "/conta?auth=account_link_required"
+            assert "conecta_session" not in response.cookies
+
+        with Session(engine) as db:
+            account = db.query(Account).one()
+            assert account.email_normalized == "legacy@example.test"
+            assert account.cpf_fingerprint == "b" * 64
+            assert account.cpf_match_fingerprint is None
+            assert db.query(ExternalIdentity).count() == 0
+    finally:
+        engine.dispose()
+
+
 def test_legacy_password_registration_is_refused_when_vivaion_oidc_is_enabled(monkeypatch):
     engine, app, _raw_session, _raw_csrf = setup_link_client(monkeypatch)
     try:

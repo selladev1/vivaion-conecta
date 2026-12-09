@@ -5745,7 +5745,9 @@ button.addEventListener('click',async()=>{{button.disabled=true;status.textConte
                 response = RedirectResponse(web_redirect_path("/"), status_code=303)
         except IdentityResolutionError as exc:
             logger.info("Vivaion OIDC callback rejected: %s", exc.code)
-            safe_code = "account_link_required" if exc.code == "IDENTITY_ACCOUNT_LINK_REQUIRED" else "unavailable"
+            safe_code = "account_link_required" if exc.code in {
+                "IDENTITY_ACCOUNT_LINK_REQUIRED", "IDENTITY_CPF_COVERAGE_INDETERMINATE",
+            } else "unavailable"
             response = RedirectResponse(web_redirect_path(f"/conta?auth={safe_code}"), status_code=303)
         except Exception as exc:
             logger.warning("Vivaion OIDC callback failed (%s)", type(exc).__name__)

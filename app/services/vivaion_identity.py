@@ -91,6 +91,14 @@ def _lock_identity_resolution(
             session.execute(select(func.pg_advisory_xact_lock(func.hashtext(lock_key))))
 
 
+def _lock_provisioning_coverage(session: Session) -> None:
+    """Serialize new-account decisions while checking legacy CPF coverage."""
+    if session.get_bind().dialect.name == "postgresql":
+        session.execute(select(func.pg_advisory_xact_lock(func.hashtext(
+            "conecta-vivaion-provisioning-coverage",
+        ))))
+
+
 def _find_identity(session: Session, issuer: str, subject: str) -> ExternalIdentity | None:
     return session.scalar(
         select(ExternalIdentity)
@@ -123,6 +131,8 @@ def resolve_vivaion_identity(
             raise IdentityResolutionError("IDENTITY_ACCOUNT_UNAVAILABLE")
         return IdentityResolution(account=account, created=False)
 
+    # Keep decisions about new accounts consistent before reading the candidate rows.
+    _lock_provisioning_coverage(session)
     existing_account = session.scalar(
         select(Account).where(Account.email_normalized == email).with_for_update()
     )
@@ -143,6 +153,19 @@ def resolve_vivaion_identity(
     if existing_account is not None:
         # Email match is only a conflict signal. It cannot prove account control.
         raise IdentityResolutionError("IDENTITY_ACCOUNT_LINK_REQUIRED")
+
+    uncovered_legacy_account = session.scalar(
+        select(Account.id)
+        .where(
+            Account.status == "active",
+            Account.cpf_fingerprint.is_not(None),
+            Account.cpf_match_fingerprint.is_(None),
+        )
+        .limit(1)
+        .with_for_update()
+    )
+    if uncovered_legacy_account is not None:
+        raise IdentityResolutionError("IDENTITY_CPF_COVERAGE_INDETERMINATE")
 
     account = Account(
         id=uuid.uuid4(), email_normalized=email, status="active", cpf_fingerprint=None,
