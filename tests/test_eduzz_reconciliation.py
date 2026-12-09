@@ -14,7 +14,7 @@ from sqlalchemy.pool import StaticPool
 from app.db.models import (
     Account, AuditEvent, Base, CommercialCheckoutAttempt, CommercialEntitlement,
     CommercialPayment, CommercialSubscription, CommercialSubscriptionPolicy,
-    ProfessionalProfile, ProviderEvent,
+    ProfessionalProfile, ProviderEvent, StudentProductBenefit,
 )
 from app.product_app import create_product_app
 from app.services.eduzz_api import VerifiedInvoice, VerifiedSubscription
@@ -275,6 +275,132 @@ def test_reconciliation_links_verified_paid_renewal_to_existing_subscription(rec
         assert entitlement.expires_at == subscription.next_billing_at
         assert event.processing_status == "processed"
         assert db.scalar(select(AuditEvent).where(AuditEvent.action == "eduzz.invoice_renewal_reconciled")) is not None
+
+
+def test_full_refund_revokes_only_matching_current_conecta_period(reconciliation_api, monkeypatch):
+    from app.services import eduzz_api
+    engine, client = reconciliation_api
+    account_id, professional_id, subscription_id, _attempt_id, invoice_id, contract_id, event_id, _paid_at = seed_paid_renewal(engine)
+    now = datetime.now(timezone.utc)
+    period_start, period_end = now - timedelta(days=5), now + timedelta(days=25)
+    with Session(engine) as db:
+        subscription = db.get(CommercialSubscription, subscription_id)
+        subscription.current_period_starts_at, subscription.current_period_ends_at = period_start, period_end
+        payment = db.scalar(select(CommercialPayment).where(CommercialPayment.subscription_id == subscription_id))
+        payment.provider_order_id = invoice_id
+        payment.paid_at = period_start
+        payment.period_starts_at, payment.period_ends_at = period_start, period_end
+        entitlement = db.scalar(select(CommercialEntitlement).where(
+            CommercialEntitlement.source == "subscription",
+            CommercialEntitlement.source_reference == contract_id,
+        ))
+        entitlement.starts_at, entitlement.expires_at = period_start, period_end
+        db.add(StudentProductBenefit(
+            id=uuid.uuid4(), account_id=account_id, provider="vivaion_student",
+            source_reference="c" * 64, product_type="curso_livre", status="active",
+            purchased_at=period_start, access_released_at=period_start, benefit_fraction=1,
+            source_changed_at=period_start, last_event_id="student-course-event-001",
+            benefit_months=3, rule_version=1,
+        ))
+        event = db.scalar(select(ProviderEvent).where(ProviderEvent.provider_event_id == event_id))
+        event.normalized_data = {
+            **event.normalized_data, "event": "myeduzz.invoice_refunded",
+            "invoice_id": invoice_id, "contract_id": contract_id, "status": "refunded",
+        }
+        db.commit()
+    verify_sub, verify_invoice = verified_api(contract_id, invoice_id, period_start.isoformat(), invoice_status="refunded")
+    monkeypatch.setattr(eduzz_api, "verify_subscription", verify_sub)
+    monkeypatch.setattr(eduzz_api, "verify_invoice", verify_invoice)
+
+    response = sign_request(client, event_id)
+    assert response.status_code == 200, response.text
+    assert response.json()["outcome"] == "full_refund_confirmed"
+    assert response.json()["access_changed"] is True
+    assert response.json()["student_course_benefits_changed"] is False
+    with Session(engine) as db:
+        payment = db.scalar(select(CommercialPayment).where(
+            CommercialPayment.provider == "eduzz", CommercialPayment.provider_order_id == invoice_id,
+        ))
+        subscription = db.get(CommercialSubscription, subscription_id)
+        entitlement = db.scalar(select(CommercialEntitlement).where(
+            CommercialEntitlement.professional_id == professional_id,
+            CommercialEntitlement.source == "subscription",
+        ))
+        course_benefit = db.scalar(select(StudentProductBenefit).where(StudentProductBenefit.account_id == account_id))
+        event = db.scalar(select(ProviderEvent).where(ProviderEvent.provider_event_id == event_id))
+        assert payment.status == "refunded" and payment.refunded_amount_cents == payment.amount_cents == 990
+        assert subscription.status == "review"
+        assert entitlement.status == "revoked"
+        assert course_benefit.status == "active"
+        assert event.processing_status == "processed"
+        assert db.scalar(select(AuditEvent).where(AuditEvent.action == "eduzz.invoice_refund_reconciled")) is not None
+
+
+def test_partial_refund_stays_in_review_without_ledger_or_access_change(reconciliation_api, monkeypatch):
+    from app.services import eduzz_api
+    engine, client = reconciliation_api
+    _account_id, professional_id, subscription_id, _attempt_id, invoice_id, contract_id, event_id, _paid_at = seed_paid_renewal(engine)
+    now = datetime.now(timezone.utc)
+    period_start, period_end = now - timedelta(days=5), now + timedelta(days=25)
+    with Session(engine) as db:
+        subscription = db.get(CommercialSubscription, subscription_id)
+        subscription.current_period_starts_at, subscription.current_period_ends_at = period_start, period_end
+        payment = db.scalar(select(CommercialPayment).where(CommercialPayment.subscription_id == subscription_id))
+        payment.provider_order_id = invoice_id
+        payment.paid_at = period_start
+        payment.period_starts_at, payment.period_ends_at = period_start, period_end
+        event = db.scalar(select(ProviderEvent).where(ProviderEvent.provider_event_id == event_id))
+        event.normalized_data = {
+            **event.normalized_data, "event": "myeduzz.invoice_refunded",
+            "invoice_id": invoice_id, "contract_id": contract_id,
+        }
+        db.commit()
+    verify_sub, verify_invoice = verified_api(contract_id, invoice_id, period_start.isoformat(), invoice_status="partialRefund")
+    monkeypatch.setattr(eduzz_api, "verify_subscription", verify_sub)
+    monkeypatch.setattr(eduzz_api, "verify_invoice", verify_invoice)
+
+    response = sign_request(client, event_id)
+    assert response.status_code == 409
+    with Session(engine) as db:
+        payment = db.scalar(select(CommercialPayment).where(
+            CommercialPayment.provider == "eduzz", CommercialPayment.provider_order_id == invoice_id,
+        ))
+        subscription = db.get(CommercialSubscription, subscription_id)
+        entitlement = db.scalar(select(CommercialEntitlement).where(
+            CommercialEntitlement.professional_id == professional_id,
+            CommercialEntitlement.source == "subscription",
+        ))
+        event = db.scalar(select(ProviderEvent).where(ProviderEvent.provider_event_id == event_id))
+        assert payment.status == "paid" and payment.refunded_amount_cents == 0
+        assert subscription.status == "active"
+        assert entitlement.status == "subscription_active"
+        assert event.processing_status == "received"
+
+
+@pytest.mark.parametrize("unsupported_event", [
+    "myeduzz.invoice_waiting_refund", "myeduzz.invoice_chargeback",
+])
+def test_pending_refund_and_chargeback_events_remain_unresolved(reconciliation_api, unsupported_event):
+    engine, client = reconciliation_api
+    _account_id, professional_id, subscription_id, _attempt_id, _invoice_id, _contract_id, event_id, _paid_at = seed_paid_renewal(engine)
+    with Session(engine) as db:
+        event = db.scalar(select(ProviderEvent).where(ProviderEvent.provider_event_id == event_id))
+        event.normalized_data = {**event.normalized_data, "event": unsupported_event}
+        db.commit()
+    response = sign_request(client, event_id)
+    assert response.status_code == 409
+    with Session(engine) as db:
+        payment = db.scalar(select(CommercialPayment).where(CommercialPayment.provider == "eduzz"))
+        subscription = db.get(CommercialSubscription, subscription_id)
+        entitlement = db.scalar(select(CommercialEntitlement).where(
+            CommercialEntitlement.professional_id == professional_id,
+            CommercialEntitlement.source == "subscription",
+        ))
+        event = db.scalar(select(ProviderEvent).where(ProviderEvent.provider_event_id == event_id))
+        assert payment.status == "paid" and payment.refunded_amount_cents == 0
+        assert subscription.status == "active"
+        assert entitlement.status == "subscription_active"
+        assert event.processing_status == "received"
 
 
 def test_paid_renewal_during_student_benefit_stays_in_review(reconciliation_api, monkeypatch):

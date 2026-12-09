@@ -2277,9 +2277,58 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             paid_at_raw = source.get("paid_at")
             created_at_raw = source.get("created_at")
             reference_status = str(source.get("checkout_reference_status") or "")
+            if source.get("event") == "myeduzz.invoice_refunded":
+                if not contract_id or not invoice_id:
+                    raise HTTPException(409, "Estorno sem contrato ou fatura identificável; mantenha em revisão")
+                payment = db.scalar(select(CommercialPayment).where(
+                    CommercialPayment.provider == "eduzz",
+                    CommercialPayment.provider_order_id == invoice_id,
+                ))
+                if payment is None:
+                    raise HTTPException(409, "Fatura ainda não está vinculada a pagamento conciliado")
+                refund_subscription = db.get(CommercialSubscription, payment.subscription_id)
+                if (refund_subscription is None or refund_subscription.provider != "eduzz"
+                        or refund_subscription.provider_subscription_id != contract_id):
+                    raise HTTPException(409, "Fatura e contrato não correspondem à mesma assinatura Eduzz")
+                refund_snapshot = {key: source.get(key) for key in (
+                    "event", "contract_id", "invoice_id", "status",
+                )}
+                refund_payment_id = payment.id
+                refund_subscription_id = refund_subscription.id
+                refund_amount_cents = payment.amount_cents
+                refund_payment_status = payment.status
+                refund_already_cents = payment.refunded_amount_cents
+                refund_currency = payment.currency
+                refund_paid_at = payment.paid_at
+                refund_period_start = payment.period_starts_at
+                refund_period_end = payment.period_ends_at
+                current_period_start = refund_subscription.current_period_starts_at
+                current_period_end = refund_subscription.current_period_ends_at
+            else:
+                refund_snapshot = None
+                refund_payment_id = refund_subscription_id = None
+                refund_amount_cents = refund_already_cents = None
+                refund_payment_status = refund_currency = None
+                refund_paid_at = refund_period_start = refund_period_end = None
+                current_period_start = current_period_end = None
             if (source.get("event") != "myeduzz.invoice_paid" or not invoice_id
-                    or not isinstance(paid_at_raw, str)):
+                    or not isinstance(paid_at_raw, str)) and refund_snapshot is None:
                 raise HTTPException(409, "É necessária uma fatura paga com data de pagamento correspondente")
+            if refund_snapshot is not None:
+                if (refund_amount_cents is None or refund_amount_cents <= 0
+                        or refund_currency != "BRL"
+                        or refund_payment_status not in {"paid", "partially_refunded"}
+                        or refund_already_cents >= refund_amount_cents
+                        or refund_paid_at is None or refund_period_start is None or refund_period_end is None
+                        or refund_period_end <= refund_period_start):
+                    raise HTTPException(409, "Ledger ou período do pagamento exige revisão antes do estorno")
+                if current_period_start is None or current_period_end is None or current_period_end <= current_period_start:
+                    raise HTTPException(409, "Período vigente da assinatura não está definido para conciliação segura")
+                refund_start_utc = (refund_period_start.replace(tzinfo=timezone.utc)
+                                    if refund_period_start.tzinfo is None
+                                    else refund_period_start.astimezone(timezone.utc))
+                if refund_start_utc > datetime.now(timezone.utc):
+                    raise HTTPException(409, "Estorno de período futuro exige revisão manual")
             attempt_uuid = None
             attempt = None
             if reference_status == "matched_api_verification_required" and re.fullmatch(r"vc_[0-9a-f]{32}", reference):
@@ -2328,6 +2377,137 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             verified_invoice = await eduzz_api.verify_invoice(contract_id, invoice_id)
         except eduzz_api.EduzzApiError:
             raise HTTPException(503, "Não foi possível confirmar contrato e fatura na API Eduzz") from None
+
+        if refund_snapshot is not None:
+            if (verified_subscription.subscription_id != contract_id
+                    or verified_invoice.subscription_id != contract_id
+                    or verified_invoice.invoice_id != invoice_id
+                    or not verified_subscription.product_verified
+                    or not verified_invoice.product_verified
+                    or verified_invoice.status != "refunded"
+                    or verified_invoice.currency != "BRL"
+                    or verified_invoice.amount is None
+                    or verified_invoice.amount * 100 != Decimal(refund_amount_cents)):
+                raise HTTPException(409, "A API Eduzz não confirma estorno integral desta fatura Conecta")
+            now = datetime.now(timezone.utc)
+            with session_factory() as db, db.begin():
+                actor, request_id = require_admin_actor(db, request, identity)
+                if request_id:
+                    record_dashboard_admin_request(db, (actor, request_id), permission)
+                if db.bind is not None and db.bind.dialect.name == "postgresql":
+                    db.execute(select(func.pg_advisory_xact_lock(func.hashtext(
+                        f"eduzz:subscription:{contract_id}")))
+                    )
+                event = db.scalar(select(ProviderEvent).where(
+                    ProviderEvent.provider == "eduzz",
+                    ProviderEvent.provider_event_id == data.event_id,
+                    ProviderEvent.processing_status == "received",
+                ).with_for_update())
+                payment = db.scalar(select(CommercialPayment).where(
+                    CommercialPayment.id == refund_payment_id,
+                    CommercialPayment.provider == "eduzz",
+                    CommercialPayment.provider_order_id == invoice_id,
+                ).with_for_update())
+                subscription = db.scalar(select(CommercialSubscription).where(
+                    CommercialSubscription.id == refund_subscription_id,
+                    CommercialSubscription.provider == "eduzz",
+                    CommercialSubscription.provider_subscription_id == contract_id,
+                ).with_for_update())
+                if event is None or payment is None or subscription is None:
+                    raise HTTPException(409, "Evento, pagamento ou assinatura mudou durante a verificação")
+                current = dict(event.normalized_data or {})
+                if any(current.get(key) != value for key, value in refund_snapshot.items()):
+                    raise HTTPException(409, "O evento Eduzz mudou durante a verificação")
+                if (payment.amount_cents != refund_amount_cents or payment.currency != "BRL"
+                        or payment.refunded_amount_cents != refund_already_cents
+                        or payment.status != refund_payment_status
+                        or subscription.current_period_starts_at != current_period_start
+                        or subscription.current_period_ends_at != current_period_end):
+                    raise HTTPException(409, "O ledger mudou durante a consulta; mantenha o caso em revisão")
+                # If the refunded payment is the exact current paid period, revoke
+                # only the Conecta subscription entitlement. Student course
+                # benefits are separate records and are intentionally untouched.
+                payment_is_current = (
+                    refund_period_start == current_period_start
+                    and refund_period_end == current_period_end
+                    and (refund_period_start.replace(tzinfo=timezone.utc)
+                         if refund_period_start.tzinfo is None
+                         else refund_period_start.astimezone(timezone.utc)) <= now
+                    < (refund_period_end.replace(tzinfo=timezone.utc)
+                       if refund_period_end.tzinfo is None
+                       else refund_period_end.astimezone(timezone.utc))
+                )
+                payment_is_recorded_current_period = (
+                    refund_period_start == current_period_start
+                    and refund_period_end == current_period_end
+                )
+                if (not payment_is_current and not payment_is_recorded_current_period
+                        and refund_period_end > current_period_start):
+                    raise HTTPException(409, "Período do pagamento se sobrepõe à vigência atual; revisão manual necessária")
+                entitlement = None
+                if payment_is_current and subscription.professional_id is None:
+                    raise HTTPException(409, "Assinatura sem perfil Conecta associado; mantenha o caso em revisão")
+                if payment_is_current:
+                    entitlement = db.scalar(select(CommercialEntitlement).where(
+                        CommercialEntitlement.professional_id == subscription.professional_id,
+                        CommercialEntitlement.source == "subscription",
+                        CommercialEntitlement.source_reference == contract_id,
+                    ).with_for_update())
+                    if (entitlement is None or entitlement.starts_at != current_period_start
+                            or entitlement.expires_at != current_period_end):
+                        raise HTTPException(409, "Entitlement Conecta não corresponde ao período estornado")
+                    other_current_paid = db.scalar(select(CommercialPayment.id).where(
+                        CommercialPayment.subscription_id == subscription.id,
+                        CommercialPayment.provider == "eduzz",
+                        CommercialPayment.id != payment.id,
+                        CommercialPayment.status == "paid",
+                        CommercialPayment.refunded_amount_cents == 0,
+                        CommercialPayment.period_starts_at <= now,
+                        CommercialPayment.period_ends_at > now,
+                    ).limit(1))
+                    if other_current_paid is not None:
+                        raise HTTPException(409, "Outro pagamento cobre o período atual; revisão manual necessária")
+                payment.refunded_amount_cents = payment.amount_cents
+                payment.status = "refunded"
+                payment.updated_at = now
+                if payment_is_current:
+                    subscription.status = "review"
+                    subscription.updated_at = now
+                    entitlement.status = "revoked"
+                current.update({
+                    "reason": "admin_reconciled_full_refund",
+                    "reverified_at": now.isoformat(),
+                    "verified_invoice_status": verified_invoice.status,
+                    "verified_amount_cents": refund_amount_cents,
+                    "resolution": {
+                        "outcome": "full_refund_confirmed",
+                        "dashboard_actor_id": actor,
+                        "request_id": request_id,
+                        "resolved_at": now.isoformat(),
+                        "payment_id": str(payment.id),
+                        "subscription_id": str(subscription.id),
+                        "access_changed": payment_is_current,
+                    },
+                })
+                event.normalized_data = current
+                event.processing_status = "processed"
+                event.processed_at = now
+                db.add(AuditEvent(
+                    action="eduzz.invoice_refund_reconciled", target_type="provider_event",
+                    target_id=data.event_id, details={
+                        "dashboard_actor_id": actor, "request_id": request_id,
+                        "reason": data.reason, "payment_id": str(payment.id),
+                        "subscription_id": str(subscription.id),
+                        "amount_cents": refund_amount_cents,
+                        "access_changed": payment_is_current,
+                    },
+                ))
+                return {
+                    "event_id": data.event_id, "status": "processed",
+                    "outcome": "full_refund_confirmed",
+                    "payment_id": str(payment.id), "access_changed": payment_is_current,
+                    "student_course_benefits_changed": False,
+                }
 
         if (verified_subscription.subscription_id != contract_id
                 or verified_invoice.subscription_id != contract_id
