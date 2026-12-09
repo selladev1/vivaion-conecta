@@ -489,7 +489,9 @@ def test_student_invitation_stays_durable_when_smtp_fails(setup_api, monkeypatch
     )
     assert retried == {"sent": 1, "retrying": 0, "dead": 0}
     assert mailer.password_setup == [("retry@example.test", raw_token)]
-    assert signed_student_event(client, payload, secret=secret).json()["outcome"] == "duplicate"
+    assert signed_student_event(client, payload, secret=secret).json() == {
+        "accepted": True, "outcome": "duplicate",
+    }
     with Session(engine) as db:
         assert db.scalar(select(EmailOutbox).where(EmailOutbox.provider_event_id == event_id)).status == "sent"
 
@@ -1482,7 +1484,9 @@ def test_canonical_hml_product_grant_revoke_and_replay_update_only_linked_accoun
     first = signed_student_event(client, grant, secret=secret)
     assert first.status_code == 202
     assert first.json()["outcome"] == "benefit_updated"
-    assert signed_student_event(client, grant, secret=secret).json()["outcome"] == "duplicate"
+    assert signed_student_event(client, grant, secret=secret).json() == {
+        "accepted": True, "outcome": "duplicate", "original_outcome": "benefit_updated",
+    }
     conflict = {**grant, "product_type": "formacao"}
     assert signed_student_event(client, conflict, secret=secret).status_code == 409
 
@@ -1492,7 +1496,9 @@ def test_canonical_hml_product_grant_revoke_and_replay_update_only_linked_accoun
     )
     revoked = signed_student_event(client, revoke, secret=secret)
     assert revoked.status_code == 202 and revoked.json()["outcome"] == "benefit_updated"
-    assert signed_student_event(client, revoke, secret=secret).json()["outcome"] == "duplicate"
+    assert signed_student_event(client, revoke, secret=secret).json() == {
+        "accepted": True, "outcome": "duplicate", "original_outcome": "benefit_updated",
+    }
     with Session(engine) as db:
         benefit = db.scalar(select(StudentProductBenefit).where(
             StudentProductBenefit.account_id == account_id,
@@ -1571,7 +1577,9 @@ def test_canonical_hml_opt_in_links_only_exact_oidc_identity_and_replays_idempot
     response = signed_student_event(client, payload, secret=secret)
     assert response.status_code == 202
     assert response.json()["outcome"] == "canonical_identity_linked"
-    assert signed_student_event(client, payload, secret=secret).json()["outcome"] == "duplicate"
+    assert signed_student_event(client, payload, secret=secret).json() == {
+        "accepted": True, "outcome": "duplicate", "original_outcome": "canonical_identity_linked",
+    }
     assert mailer.password_setup == []
     with Session(engine) as db:
         affiliation = db.get(StudentAffiliation, account_id)
@@ -1722,11 +1730,17 @@ def test_canonical_hml_revocation_uses_opaque_identity_and_blocks_stale_opt_in(s
     response = signed_student_event(client, revocation, secret=secret)
     assert response.status_code == 202
     assert response.json()["outcome"] == "accepted"
+    assert signed_student_event(client, revocation, secret=secret).json() == {
+        "accepted": True, "outcome": "duplicate", "original_outcome": "accepted",
+    }
 
     stale_opt_in = canonical_student_opt_in(consented_at=(revoked_at - timedelta(seconds=1)).isoformat())
     stale_response = signed_student_event(client, stale_opt_in, secret=secret)
     assert stale_response.status_code == 202
     assert stale_response.json()["outcome"] == "ignored_revoked_student_opt_in"
+    assert signed_student_event(client, stale_opt_in, secret=secret).json() == {
+        "accepted": True, "outcome": "duplicate", "original_outcome": "ignored_revoked_student_opt_in",
+    }
     with Session(engine) as db:
         affiliation = db.get(StudentAffiliation, account_id)
         assert affiliation is not None and affiliation.status == "revoked"
@@ -1747,14 +1761,34 @@ def test_canonical_hml_unknown_identity_never_creates_or_links_account(setup_api
     secret = configure_canonical_hml(monkeypatch)
     with Session(engine) as db, db.begin():
         db.add(Account(id=uuid.uuid4(), email_normalized="same-email@example.test", status="active"))
-    response = signed_student_event(client, canonical_student_opt_in(), secret=secret)
+    payload = canonical_student_opt_in()
+    response = signed_student_event(client, payload, secret=secret)
     assert response.status_code == 202
     assert response.json()["outcome"] == "manual_link_required"
+    assert signed_student_event(client, payload, secret=secret).json() == {
+        "accepted": True, "outcome": "duplicate", "original_outcome": "manual_link_required",
+    }
     assert mailer.password_setup == []
     with Session(engine) as db:
         assert db.query(Account).count() == 1
         assert db.query(ExternalIdentity).count() == 0
         assert db.query(StudentAffiliation).count() == 0
+
+
+def test_canonical_hml_historical_event_has_no_replay_disposition(setup_api, monkeypatch):
+    engine, _mailer, client = setup_api
+    secret = configure_canonical_hml(monkeypatch)
+    payload = canonical_student_opt_in()
+    assert signed_student_event(client, payload, secret=secret).status_code == 202
+    with Session(engine) as db, db.begin():
+        stored = db.scalar(select(ProviderEvent).where(ProviderEvent.provider_event_id == payload["event_id"]))
+        historical_data = dict(stored.normalized_data)
+        del historical_data["original_outcome"]
+        stored.normalized_data = historical_data
+
+    assert signed_student_event(client, payload, secret=secret).json() == {
+        "accepted": True, "outcome": "duplicate",
+    }
 
 
 def test_canonical_hml_blocks_legacy_account_provisioning_but_keeps_legacy_withdrawal(setup_api, monkeypatch):

@@ -4395,6 +4395,11 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
         else:
             raise HTTPException(422, "Tipo de evento inválido")
 
+        def event_result(stored: ProviderEvent, outcome: str) -> dict[str, bool | str]:
+            if canonical_shape:
+                stored.normalized_data = {**stored.normalized_data, "original_outcome": outcome}
+            return {"accepted": True, "outcome": outcome}
+
         digest = hashlib.sha256(raw_body).hexdigest()
         setup_event_id = None
         email_secret = None
@@ -4414,6 +4419,10 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             if duplicate and stored.processing_status in {"processed", "ignored"}:
                 # A Student retry must not rotate an activation token or repeat
                 # enrollment-side effects after the event was durably handled.
+                if canonical_shape:
+                    original_outcome = stored.normalized_data.get("original_outcome")
+                    if isinstance(original_outcome, str) and original_outcome:
+                        return {"accepted": True, "outcome": "duplicate", "original_outcome": original_outcome}
                 return {"accepted": True, "outcome": "duplicate"}
             if stored is None:
                 stored = ProviderEvent(
@@ -4460,7 +4469,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                         "reason": "prior_revocation_requires_review" if unknown_revocation is not None else "opt_in_superseded_by_revocation",
                     }
                     stored.processed_at = datetime.now(timezone.utc)
-                    return {"accepted": True, "outcome": "ignored_revoked_student_opt_in"}
+                    return event_result(stored, "ignored_revoked_student_opt_in")
             if event_type == "student.conecta.revoked":
                 if identity is not None:
                     affiliation = db.get(StudentAffiliation, identity.account_id)
@@ -4561,7 +4570,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                         stored.processing_status = "ignored"
                         stored.normalized_data = {**stored.normalized_data, "reason": "stale_completion_event"}
                         stored.processed_at = datetime.now(timezone.utc)
-                        return {"accepted": True, "outcome": "ignored_stale_completion_event"}
+                        return event_result(stored, "ignored_stale_completion_event")
                     if completion is None:
                         db.add(StudentCourseCompletion(
                             id=uuid.uuid4(), account_id=account.id, provider="vivaion_student",
@@ -4611,14 +4620,13 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                         stored.processing_status = "ignored"
                         stored.normalized_data = {**stored.normalized_data, "reason": "manual_link_required"}
                         stored.processed_at = datetime.now(timezone.utc)
-                        outcome = "manual_link_required"
-                        return {"accepted": True, "outcome": outcome}
+                        return event_result(stored, "manual_link_required")
                     affiliation = db.get(StudentAffiliation, account.id)
                     if affiliation is not None and (affiliation.issuer != issuer or affiliation.subject != subject):
                         stored.processing_status = "ignored"
                         stored.normalized_data = {**stored.normalized_data, "reason": "manual_link_required"}
                         stored.processed_at = datetime.now(timezone.utc)
-                        return {"accepted": True, "outcome": "manual_link_required"}
+                        return event_result(stored, "manual_link_required")
                     if affiliation is None:
                         db.add(StudentAffiliation(
                             account_id=account.id, issuer=issuer, subject=subject,
@@ -4635,8 +4643,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                             affiliation.source_changed_at = source_changed_at
                     stored.processing_status = "processed"
                     stored.processed_at = datetime.now(timezone.utc)
-                    outcome = "canonical_identity_linked"
-                    return {"accepted": True, "outcome": outcome}
+                    return event_result(stored, "canonical_identity_linked")
                 else:
                     account = db.get(Account, identity.account_id) if identity is not None else None
                 if account is not None and incoming_cpf_fingerprint and account.cpf_fingerprint and not hmac.compare_digest(account.cpf_fingerprint, incoming_cpf_fingerprint):
@@ -4766,6 +4773,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                         setup_event_id = event_id
             if duplicate and stored.processing_status == "ignored":
                 outcome = "manual_link_required"
+            result = event_result(stored, outcome)
 
         if setup_event_id is not None and email_secret is not None:
             # The event and invitation are already committed together. SMTP failure is
@@ -4774,7 +4782,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 session_factory, app.state.mailer, secret=email_secret,
                 limit=1, event_id=setup_event_id,
             )
-        return {"accepted": True, "outcome": outcome}
+        return result
 
     @app.post("/api/v1/auth/request-reset")
     def request_password_reset(data: PasswordResetRequestInput, background_tasks: BackgroundTasks):
