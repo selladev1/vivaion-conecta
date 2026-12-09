@@ -264,26 +264,27 @@ def link_vivaion_identity(
             account.cpf_match_fingerprint = cpf_match
         return IdentityResolution(account=account, created=False, linked=True)
 
-    # A newly created local account may only be linked with the consented
-    # pairwise HMAC from a verified CPF and a ready duplicate-match index.
-    if not cpf_match_enabled:
-        raise IdentityResolutionError("IDENTITY_CPF_MATCH_DISABLED")
-    if not cpf_match:
-        raise IdentityResolutionError("IDENTITY_CPF_MATCH_UNAVAILABLE")
-    if not cpf_match_index_ready:
-        raise IdentityResolutionError("IDENTITY_CPF_INDEX_NOT_READY")
-
-    if cpf_match and account.cpf_match_fingerprint not in (None, cpf_match):
-        raise IdentityResolutionError("IDENTITY_CPF_ACCOUNT_CONFLICT")
-    if cpf_match and cpf_match_enabled:
+    # This branch is reachable only when the caller already authenticated the
+    # target account locally and recorded explicit link consent. Bind that
+    # account to the exact issuer+subject without consulting email or requiring
+    # the global CPF matcher. If a CPF HMAC is present, retain all matcher,
+    # readiness, ownership, and conflict checks before persisting it.
+    if cpf_match:
+        if not cpf_match_enabled:
+            raise IdentityResolutionError("IDENTITY_CPF_MATCH_DISABLED")
+        if not cpf_match_index_ready:
+            raise IdentityResolutionError("IDENTITY_CPF_INDEX_NOT_READY")
+        if account.cpf_match_fingerprint not in (None, cpf_match):
+            raise IdentityResolutionError("IDENTITY_CPF_ACCOUNT_CONFLICT")
         cpf_owner = session.scalar(
             select(Account).where(Account.cpf_match_fingerprint == cpf_match).with_for_update()
         )
         if cpf_owner is not None and cpf_owner.id != account.id:
             raise IdentityResolutionError("IDENTITY_ACCOUNT_AMBIGUOUS")
 
-    # The account is authenticated locally and the Identity claim is verified.
-    # Persist only the pairwise HMAC; raw CPF never crosses this boundary.
+    # For no-CPF linking, persist only the explicit issuer+subject relation.
+    # When the verified HMAC was supplied and checked above, persist only that
+    # pairwise fingerprint; raw CPF never crosses this boundary.
     if cpf_match and cpf_match_enabled:
         account.cpf_match_fingerprint = cpf_match
 

@@ -253,7 +253,10 @@ def test_identity_already_linked_to_another_account_is_never_reassigned(session)
 
     with pytest.raises(IdentityResolutionError, match="IDENTITY_ALREADY_LINKED"):
         link_vivaion_identity(
-            session, claims(), expected_issuer=ISSUER, expected_audience=AUDIENCE, cpf_match_enabled=True, cpf_match_index_ready=True, target_account_id=str(target.id),
+            session, claims(vivaion_cpf_verified=False, vivaion_cpf_match=None),
+            expected_issuer=ISSUER, expected_audience=AUDIENCE,
+            cpf_match_enabled=False, cpf_match_index_ready=False,
+            target_account_id=str(target.id),
         )
     assert session.scalar(select(ExternalIdentity)).account_id == owner.id
     assert target.cpf_match_fingerprint is None
@@ -318,34 +321,45 @@ def test_first_account_creation_requires_cpf_index_readiness(session):
     assert session.scalar(select(ExternalIdentity)) is None
 
 
-def test_first_account_link_requires_verified_cpf_and_ready_index(session):
+def test_authenticated_first_link_without_cpf_does_not_require_global_index(session):
     from app.services.vivaion_identity import link_vivaion_identity
 
     account = Account(id=uuid.uuid4(), email_normalized="legacy@example.test", status="active")
     session.add(account)
     session.commit()
 
-    with pytest.raises(IdentityResolutionError, match="IDENTITY_CPF_MATCH_UNAVAILABLE"):
-        link_vivaion_identity(
-            session, claims(vivaion_cpf_verified=False, vivaion_cpf_match=None),
-            expected_issuer=ISSUER, expected_audience=AUDIENCE,
-            cpf_match_enabled=True, cpf_match_index_ready=True,
-            target_account_id=str(account.id),
-        )
+    result = link_vivaion_identity(
+        session, claims(email="changed-verified@example.test", vivaion_cpf_verified=False, vivaion_cpf_match=None),
+        expected_issuer=ISSUER, expected_audience=AUDIENCE,
+        cpf_match_enabled=False, cpf_match_index_ready=False,
+        target_account_id=str(account.id),
+    )
+    session.commit()
+    assert result.account.id == account.id and result.linked is True
+    assert account.email_normalized == "legacy@example.test"
+    assert account.cpf_match_fingerprint is None
+    identity = session.scalar(select(ExternalIdentity))
+    assert identity.account_id == account.id and identity.subject == "opaque-vivaion-subject-1"
+
+    # Supplying a verified CPF HMAC still requires the explicit matcher and
+    # ready index; explicit linking never bypasses a contradictory CPF claim.
+    other = Account(id=uuid.uuid4(), email_normalized="another-legacy@example.test", status="active")
+    session.add(other)
+    session.commit()
     with pytest.raises(IdentityResolutionError, match="IDENTITY_CPF_MATCH_DISABLED"):
         link_vivaion_identity(
-            session, claims(), expected_issuer=ISSUER, expected_audience=AUDIENCE,
+            session, claims(sub=str(uuid.uuid4())), expected_issuer=ISSUER, expected_audience=AUDIENCE,
             cpf_match_enabled=False, cpf_match_index_ready=True,
-            target_account_id=str(account.id),
+            target_account_id=str(other.id),
         )
     with pytest.raises(IdentityResolutionError, match="IDENTITY_CPF_INDEX_NOT_READY"):
         link_vivaion_identity(
-            session, claims(), expected_issuer=ISSUER, expected_audience=AUDIENCE,
+            session, claims(sub=str(uuid.uuid4())), expected_issuer=ISSUER, expected_audience=AUDIENCE,
             cpf_match_enabled=True, cpf_match_index_ready=False,
-            target_account_id=str(account.id),
+            target_account_id=str(other.id),
         )
-    assert session.scalar(select(ExternalIdentity)) is None
-    assert account.cpf_match_fingerprint is None
+    assert len(session.scalars(select(ExternalIdentity)).all()) == 1
+    assert other.cpf_match_fingerprint is None
 
 
 def test_exact_existing_link_remains_idempotent_without_cpf_or_matcher(session):
