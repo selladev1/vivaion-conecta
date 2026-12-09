@@ -10,7 +10,10 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 from starlette.responses import RedirectResponse
 
-from app.db.models import Account, AccountSession, Base, ExternalIdentity
+from app.db.models import (
+    Account, AccountCredential, AccountSession, Base, CommercialSubscription,
+    ExternalIdentity, ProfessionalProfile, StudentBenefitLedgerEntry,
+)
 from app.product_app import create_product_app
 from app.services.auth import create_session
 
@@ -39,7 +42,7 @@ class FakeOidcClient:
         }}
 
 
-def setup_link_client(monkeypatch):
+def setup_link_client(monkeypatch, *, seed_existing_account=True):
     monkeypatch.setenv("VIVAION_OIDC_ENABLED", "1")
     monkeypatch.setenv("VIVAION_IDENTITY_ISSUER", "https://identity.example.test")
     monkeypatch.setenv("VIVAION_OIDC_CLIENT_ID", "conecta-test")
@@ -53,11 +56,13 @@ def setup_link_client(monkeypatch):
     Base.metadata.create_all(engine)
     app = create_product_app(engine=engine, allowed_origins={ORIGIN}, environment="test")
     app.state.vivaion_oidc_client = FakeOidcClient()
-    with Session(engine) as db, db.begin():
-        account = Account(id=uuid.uuid4(), email_normalized="legacy@example.test", status="active")
-        db.add(account)
-        db.flush()
-        raw_session, raw_csrf, _row = create_session(db, account.id)
+    raw_session = raw_csrf = None
+    if seed_existing_account:
+        with Session(engine) as db, db.begin():
+            account = Account(id=uuid.uuid4(), email_normalized="legacy@example.test", status="active")
+            db.add(account)
+            db.flush()
+            raw_session, raw_csrf, _row = create_session(db, account.id)
     return engine, app, raw_session, raw_csrf
 
 
@@ -199,6 +204,66 @@ def test_signup_requires_explicit_consent_before_oidc_and_provisions_only_after_
             identity = db.query(ExternalIdentity).filter_by(subject="opaque-vivaion-subject-test").one()
             assert db.get(Account, identity.account_id).email_normalized == "verified@example.test"
             assert db.query(Account).count() == 2
+    finally:
+        engine.dispose()
+
+
+def test_first_signup_callback_creates_one_empty_account_and_repeat_does_not_duplicate(monkeypatch):
+    engine, app, _raw_session, _raw_csrf = setup_link_client(monkeypatch, seed_existing_account=False)
+    try:
+        with TestClient(app, base_url=ORIGIN) as client:
+            page = client.get("/api/v1/auth/vivaion/start")
+            assert page.status_code == 200
+            assert "será criada uma conta básica e vazia" in page.text
+            consent_token = re.search(r"consent_token:'([A-Za-z0-9_-]+)'", page.text).group(1)
+            headers = {"Origin": ORIGIN, "X-Conecta-Request": "product", "Content-Type": "application/json"}
+            accepted = client.post(
+                "/api/v1/auth/vivaion/consent", json={"consent_token": consent_token}, headers=headers,
+            )
+            assert accepted.status_code == 200
+            callback = client.get(
+                "/api/v1/auth/vivaion/callback?code=synthetic&state=signed-test-state", follow_redirects=False,
+            )
+            assert callback.status_code == 303 and callback.headers["location"] == "/"
+            assert client.cookies.get("conecta_session")
+
+            with Session(engine) as db:
+                account = db.query(Account).one()
+                identity = db.query(ExternalIdentity).one()
+                assert identity.account_id == account.id
+                assert identity.issuer == "https://identity.example.test"
+                assert identity.subject == "opaque-vivaion-subject-test"
+                assert account.email_normalized == "verified@example.test"
+                assert account.status == "active"
+                assert account.cpf_fingerprint is None
+                assert account.cpf_match_fingerprint == "a" * 64
+                assert db.query(AccountCredential).count() == 0
+                assert db.query(ProfessionalProfile).count() == 0
+                assert db.query(CommercialSubscription).count() == 0
+                assert db.query(StudentBenefitLedgerEntry).count() == 0
+
+            # Repeating the canonical identity callback through the authenticated
+            # link route must retain the same account and unique issuer+subject row.
+            csrf = client.cookies.get("conecta_csrf")
+            assert csrf
+            linked = client.post(
+                "/api/v1/auth/vivaion/link", json={"consent": True},
+                headers={**headers, "X-CSRF-Token": csrf},
+            )
+            assert linked.status_code == 200
+            repeated = client.get(
+                "/api/v1/auth/vivaion/callback?code=synthetic&state=signed-test-state", follow_redirects=False,
+            )
+            assert repeated.status_code == 303
+            assert repeated.headers["location"] == "/conta/painel?auth=linked"
+
+        with Session(engine) as db:
+            assert db.query(Account).count() == 1
+            assert db.query(ExternalIdentity).count() == 1
+            assert db.query(AccountCredential).count() == 0
+            assert db.query(ProfessionalProfile).count() == 0
+            assert db.query(CommercialSubscription).count() == 0
+            assert db.query(StudentBenefitLedgerEntry).count() == 0
     finally:
         engine.dispose()
 
