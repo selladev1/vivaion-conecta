@@ -48,7 +48,9 @@ def _valid_issuer(value: str) -> bool:
         return False
 
 
-def _validate_claims(claims: dict[str, object], expected_issuer: str) -> tuple[str, str, str]:
+def _validate_claims(
+    claims: dict[str, object], expected_issuer: str, expected_audience: str,
+) -> tuple[str, str, str]:
     if not _valid_issuer(expected_issuer) or claims.get("iss") != expected_issuer:
         raise IdentityResolutionError("IDENTITY_ISSUER_INVALID")
 
@@ -57,13 +59,20 @@ def _validate_claims(claims: dict[str, object], expected_issuer: str) -> tuple[s
         raise IdentityResolutionError("IDENTITY_SUBJECT_INVALID")
     subject = subject.strip()
 
+    audience = claims.get("aud")
+    audiences = [audience] if isinstance(audience, str) else audience
+    if (not isinstance(audiences, list) or not expected_audience
+            or expected_audience not in audiences):
+        raise IdentityResolutionError("IDENTITY_AUDIENCE_INVALID")
+
     if claims.get("email_verified") is not True:
         raise IdentityResolutionError("IDENTITY_EMAIL_UNVERIFIED")
-    if claims.get("vivaion_cpf_verified") is not True:
-        raise IdentityResolutionError("IDENTITY_CPF_UNVERIFIED")
     cpf_match = claims.get("vivaion_cpf_match")
-    if not isinstance(cpf_match, str) or not re.fullmatch(r"[a-f0-9]{64}", cpf_match):
-        raise IdentityResolutionError("IDENTITY_CPF_MATCH_UNAVAILABLE")
+    if cpf_match is not None:
+        if claims.get("vivaion_cpf_verified") is not True:
+            raise IdentityResolutionError("IDENTITY_CPF_UNVERIFIED")
+        if not isinstance(cpf_match, str) or not re.fullmatch(r"[a-f0-9]{64}", cpf_match):
+            raise IdentityResolutionError("IDENTITY_CPF_MATCH_UNAVAILABLE")
 
     email = claims.get("email")
     if not isinstance(email, str):
@@ -74,21 +83,22 @@ def _validate_claims(claims: dict[str, object], expected_issuer: str) -> tuple[s
         or not re.fullmatch(r"[^@\s]{1,64}@[^@\s.]+(?:\.[^@\s.]+)+", normalized_email)
     ):
         raise IdentityResolutionError("IDENTITY_EMAIL_INVALID")
-    return subject, normalized_email, cpf_match
+    return subject, normalized_email, cpf_match if isinstance(cpf_match, str) else ""
 
 
 def _lock_identity_resolution(
-    session: Session, issuer: str, subject: str, cpf_match: str,
+    session: Session, issuer: str, subject: str, cpf_match: str | None = None,
 ) -> None:
-    """Serialize callbacks by both OIDC subject and verified CPF fingerprint."""
+    """Serialize by exact subject, then optionally by verified CPF fingerprint."""
     bind = session.get_bind()
     if bind.dialect.name == "postgresql":
-        lock_keys = sorted((
+        session.execute(select(func.pg_advisory_xact_lock(func.hashtext(
             f"conecta-vivaion-identity:{issuer}:{subject}",
-            f"conecta-vivaion-cpf-match:{issuer}:{cpf_match}",
-        ))
-        for lock_key in lock_keys:
-            session.execute(select(func.pg_advisory_xact_lock(func.hashtext(lock_key))))
+        ))))
+        if cpf_match:
+            session.execute(select(func.pg_advisory_xact_lock(func.hashtext(
+                f"conecta-vivaion-cpf-match:{issuer}:{cpf_match}",
+            ))))
 
 
 def _lock_provisioning_coverage(session: Session) -> None:
@@ -112,16 +122,19 @@ def resolve_vivaion_identity(
     claims: dict[str, object],
     *,
     expected_issuer: str,
+    expected_audience: str,
+    auto_provision_enabled: bool = False,
+    cpf_match_enabled: bool = False,
 ) -> IdentityResolution:
-    """Return a linked account or provision a new empty Conecta account.
+    """Resolve only an exact verified OIDC link; provisioning is separately gated.
 
     `claims` must come only from a cryptographically validated OIDC ID token.
-    `vivaion_cpf_verified` is an issuer assertion, not a CPF value; Conecta
-    receives no raw CPF and stores only the issuer-signed pairwise HMAC used
-    to resolve or link the matching account.
+    An exact issuer+subject link is authoritative after issuer, audience and
+    verified-email validation. New-account creation additionally requires the
+    explicit auto-provision flag and a verified pairwise CPF HMAC.
     """
-    subject, email, cpf_match = _validate_claims(claims, expected_issuer)
-    _lock_identity_resolution(session, expected_issuer, subject, cpf_match)
+    subject, email, cpf_match = _validate_claims(claims, expected_issuer, expected_audience)
+    _lock_identity_resolution(session, expected_issuer, subject)
     linked = _find_identity(session, expected_issuer, subject)
     if linked is not None:
         account = session.scalar(
@@ -129,6 +142,32 @@ def resolve_vivaion_identity(
         )
         if account is None or account.status != "active":
             raise IdentityResolutionError("IDENTITY_ACCOUNT_UNAVAILABLE")
+        if cpf_match:
+            # A verified CPF assertion cannot silently contradict an existing
+            # explicit link. Unknown stored CPF state is also fail-closed.
+            if account.cpf_match_fingerprint != cpf_match:
+                raise IdentityResolutionError("IDENTITY_CPF_ACCOUNT_CONFLICT")
+        return IdentityResolution(account=account, created=False)
+
+    if not auto_provision_enabled:
+        raise IdentityResolutionError("IDENTITY_AUTO_PROVISION_DISABLED")
+    if not cpf_match_enabled:
+        raise IdentityResolutionError("IDENTITY_CPF_MATCH_DISABLED")
+    if not cpf_match:
+        raise IdentityResolutionError("IDENTITY_CPF_MATCH_UNAVAILABLE")
+
+    _lock_identity_resolution(session, expected_issuer, subject, cpf_match)
+    # Recheck after acquiring both locks, protecting against a concurrent link
+    # created between the first exact-subject lookup and the CPF lock.
+    linked = _find_identity(session, expected_issuer, subject)
+    if linked is not None:
+        account = session.scalar(
+            select(Account).where(Account.id == linked.account_id).with_for_update()
+        )
+        if account is None or account.status != "active":
+            raise IdentityResolutionError("IDENTITY_ACCOUNT_UNAVAILABLE")
+        if account.cpf_match_fingerprint != cpf_match:
+            raise IdentityResolutionError("IDENTITY_CPF_ACCOUNT_CONFLICT")
         return IdentityResolution(account=account, created=False)
 
     # Keep decisions about new accounts consistent before reading the candidate rows.
@@ -186,16 +225,18 @@ def link_vivaion_identity(
     claims: dict[str, object],
     *,
     expected_issuer: str,
+    expected_audience: str,
+    cpf_match_enabled: bool = False,
     target_account_id: str,
 ) -> IdentityResolution:
     """Attach an OIDC subject only to an already authenticated target account."""
-    subject, _email, cpf_match = _validate_claims(claims, expected_issuer)
+    subject, _email, cpf_match = _validate_claims(claims, expected_issuer, expected_audience)
     try:
         account_uuid = uuid.UUID(target_account_id)
     except (TypeError, ValueError, AttributeError):
         raise IdentityResolutionError("IDENTITY_LINK_TARGET_INVALID") from None
 
-    _lock_identity_resolution(session, expected_issuer, subject, cpf_match)
+    _lock_identity_resolution(session, expected_issuer, subject, cpf_match or None)
     account = session.scalar(
         select(Account).where(Account.id == account_uuid).with_for_update()
     )
@@ -206,17 +247,19 @@ def link_vivaion_identity(
     if existing is not None and existing.account_id != account.id:
         raise IdentityResolutionError("IDENTITY_ALREADY_LINKED")
 
-    if account.cpf_match_fingerprint not in (None, cpf_match):
+    if cpf_match and account.cpf_match_fingerprint not in (None, cpf_match):
         raise IdentityResolutionError("IDENTITY_CPF_ACCOUNT_CONFLICT")
-    cpf_owner = session.scalar(
-        select(Account).where(Account.cpf_match_fingerprint == cpf_match).with_for_update()
-    )
-    if cpf_owner is not None and cpf_owner.id != account.id:
-        raise IdentityResolutionError("IDENTITY_ACCOUNT_AMBIGUOUS")
+    if cpf_match and cpf_match_enabled:
+        cpf_owner = session.scalar(
+            select(Account).where(Account.cpf_match_fingerprint == cpf_match).with_for_update()
+        )
+        if cpf_owner is not None and cpf_owner.id != account.id:
+            raise IdentityResolutionError("IDENTITY_ACCOUNT_AMBIGUOUS")
 
     # The account is authenticated locally and the Identity claim is verified.
     # Persist only the pairwise HMAC; raw CPF never crosses this boundary.
-    account.cpf_match_fingerprint = cpf_match
+    if cpf_match and cpf_match_enabled:
+        account.cpf_match_fingerprint = cpf_match
 
     if existing is not None:
         return IdentityResolution(account=account, created=False, linked=True)

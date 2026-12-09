@@ -30,6 +30,7 @@ class FakeOidcClient:
         assert request.query_params.get("state") == request.session.get("state")
         return {"userinfo": {
             "iss": "https://identity.example.test",
+            "aud": ["conecta-test"],
             "sub": "opaque-vivaion-subject-test",
             "email": "verified@example.test",
             "email_verified": True,
@@ -47,6 +48,7 @@ def setup_link_client(monkeypatch):
     monkeypatch.setenv("VIVAION_OIDC_POST_LOGOUT_REDIRECT_URI", ORIGIN + "/api/v1/auth/vivaion/logout-callback")
     monkeypatch.setenv("VIVAION_OIDC_FLOW_SECRET", "f" * 40)
     monkeypatch.setenv("VIVAION_OIDC_CPF_MATCH_ENABLED", "1")
+    monkeypatch.setenv("VIVAION_OIDC_AUTO_PROVISION_ENABLED", "1")
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(engine)
     app = create_product_app(engine=engine, allowed_origins={ORIGIN}, environment="test")

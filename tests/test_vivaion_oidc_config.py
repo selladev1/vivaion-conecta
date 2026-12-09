@@ -11,7 +11,7 @@ BASE = {
     "VIVAION_OIDC_REDIRECT_URI": "https://conecta-hml.example.test/api/v1/auth/vivaion/callback",
     "VIVAION_OIDC_POST_LOGOUT_REDIRECT_URI": "https://conecta-hml.example.test/api/v1/auth/vivaion/logout-callback",
     "VIVAION_OIDC_FLOW_SECRET": "y" * 40,
-    "VIVAION_OIDC_CPF_MATCH_ENABLED": "1",
+    "VIVAION_OIDC_CPF_MATCH_ENABLED": "0",
 }
 ORIGINS = {"https://conecta-hml.example.test"}
 
@@ -26,9 +26,9 @@ def test_complete_configuration_is_accepted():
     assert config.issuer == BASE["VIVAION_IDENTITY_ISSUER"]
     assert config.redirect_uri == BASE["VIVAION_OIDC_REDIRECT_URI"]
     assert config.post_logout_redirect_uri == BASE["VIVAION_OIDC_POST_LOGOUT_REDIRECT_URI"]
-    assert config.cpf_match_enabled is True
+    assert config.cpf_match_enabled is False
     client = register_vivaion_oidc_client(config)
-    assert client.client_kwargs["scope"] == "openid email vivaion_cpf_match"
+    assert client.client_kwargs["scope"] == "openid email"
     assert client.client_kwargs["code_challenge_method"] == "S256"
 
 
@@ -55,11 +55,20 @@ def test_unsafe_or_partial_configuration_fails_closed(key, value, message):
         load_vivaion_oidc_settings(config, environment="staging", allowed_origins=ORIGINS)
 
 
-def test_verified_account_matching_scope_is_required_when_oidc_is_enabled():
+def test_auto_provision_requires_explicit_cpf_match_flag():
     config = dict(BASE)
-    config["VIVAION_OIDC_CPF_MATCH_ENABLED"] = "0"
-    with pytest.raises(RuntimeError, match="CPF_MATCH_ENABLED=1"):
+    config["VIVAION_OIDC_AUTO_PROVISION_ENABLED"] = "1"
+    with pytest.raises(RuntimeError, match="requires CPF matching"):
         load_vivaion_oidc_settings(config, environment="staging", allowed_origins=ORIGINS)
+
+
+def test_auto_provision_defaults_off_and_requires_verified_cpf_scope_when_enabled():
+    config = load_vivaion_oidc_settings(BASE, environment="staging", allowed_origins=ORIGINS)
+    assert config is not None and config.auto_provision_enabled is False
+    enabled = dict(BASE, VIVAION_OIDC_CPF_MATCH_ENABLED="1", VIVAION_OIDC_AUTO_PROVISION_ENABLED="1")
+    config = load_vivaion_oidc_settings(enabled, environment="staging", allowed_origins=ORIGINS)
+    assert config is not None and config.auto_provision_enabled is True and config.cpf_match_enabled is True
+    assert register_vivaion_oidc_client(config).client_kwargs["scope"] == "openid email vivaion_cpf_match"
 
 
 def test_canonical_path_identity_issuer_is_accepted():

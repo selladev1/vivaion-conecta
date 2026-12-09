@@ -5692,12 +5692,18 @@ button.addEventListener('click',async()=>{{if(!consent.checked)return;button.dis
         else:
             consent_token = secrets.token_urlsafe(32)
             request.session["vivaion_signup_consent_token"] = consent_token
+            account_creation_notice = (
+                "Se ainda não existir uma conta Conecta vinculada, será criada uma conta básica e vazia para você."
+                if settings.auto_provision_enabled else
+                "Esta entrada só funciona para uma conta Conecta já vinculada à sua identidade Vivaion. "
+                "Se ainda não houver vínculo, nenhuma conta será criada."
+            )
             html = f"""<!doctype html>
 <html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Conectar com Vivaion</title>
 <style nonce="{nonce}">body{{font:16px system-ui,sans-serif;background:#071d3b;color:#f5f8ff;margin:0;min-height:100vh;display:grid;place-items:center}}main{{max-width:600px;margin:24px;padding:32px;border:1px solid #385677;border-radius:18px;background:#0c2b4d}}h1{{font-size:1.7rem}}p{{line-height:1.6}}button{{border:0;border-radius:8px;padding:13px 18px;background:#ffad69;color:#082342;font-weight:700;cursor:pointer}}a{{color:#b5d8ee;margin-left:16px}}#status{{color:#ffc0a9}}</style>
 <main><p>VIVAION CONECTA</p><h1>Entrar com sua conta Vivaion</h1>
-<p>Ao continuar, você autoriza a Vivaion a entrar no Conecta com sua identidade verificada. Se ainda não existir uma conta Conecta vinculada, será criada uma conta básica e vazia para você.</p>
+<p>Ao continuar, você autoriza a Vivaion a entrar no Conecta com sua identidade verificada. {account_creation_notice}</p>
 <p>Essa conta não cria perfil profissional, matrícula, acesso acadêmico, publicação nem consentimento de marketing. Sua senha não será copiada ou compartilhada com o Conecta.</p>
 <p id="status" role="status"></p><button id="continue" type="button">Continuar e autorizar</button><a href="/api/v1/auth/vivaion/cancel">Cancelar</a></main>
 <script nonce="{nonce}">
@@ -5783,6 +5789,8 @@ button.addEventListener('click',async()=>{{button.disabled=true;status.textConte
                         raise IdentityResolutionError("IDENTITY_LINK_SESSION_INVALID")
                     link_vivaion_identity(
                         db, claims, expected_issuer=settings.issuer,
+                        expected_audience=settings.client_id,
+                        cpf_match_enabled=settings.cpf_match_enabled,
                         target_account_id=link_target_id,
                     )
                 response = RedirectResponse(web_redirect_path("/conta/painel?auth=linked"), status_code=303)
@@ -5792,6 +5800,9 @@ button.addEventListener('click',async()=>{{button.disabled=true;status.textConte
                 with session_factory() as db, db.begin():
                     resolution = resolve_vivaion_identity(
                         db, claims, expected_issuer=settings.issuer,
+                        expected_audience=settings.client_id,
+                        auto_provision_enabled=settings.auto_provision_enabled,
+                        cpf_match_enabled=settings.cpf_match_enabled,
                     )
                     raw_session, raw_csrf, _row = create_session(db, resolution.account.id)
                 response = RedirectResponse(web_redirect_path("/"), status_code=303)
@@ -5863,9 +5874,11 @@ button.addEventListener('click',async()=>{{button.disabled=true;status.textConte
 
     @app.get("/api/v1/auth/vivaion/status")
     def vivaion_oidc_status(request: Request):
-        oidc_enabled = request.app.state.vivaion_oidc_settings is not None
+        settings = request.app.state.vivaion_oidc_settings
+        oidc_enabled = settings is not None
         local_signup_allowed = request.app.state.environment in {"development", "test"}
-        return {"enabled": oidc_enabled, "signup_available": oidc_enabled or local_signup_allowed}
+        identity_signup_allowed = oidc_enabled and settings.auto_provision_enabled
+        return {"enabled": oidc_enabled, "signup_available": identity_signup_allowed or local_signup_allowed}
 
     @app.get("/api/v1/auth/me")
     def me(request: Request):

@@ -9,6 +9,7 @@ from app.services.vivaion_identity import IdentityResolutionError, resolve_vivai
 
 
 ISSUER = "https://identity-hml.example.test"
+AUDIENCE = "conecta-hml"
 
 
 @pytest.fixture
@@ -23,6 +24,7 @@ def session():
 def claims(**overrides):
     value = {
         "iss": ISSUER,
+        "aud": [AUDIENCE],
         "sub": "opaque-vivaion-subject-1",
         "email": "Aluno@Example.Test",
         "email_verified": True,
@@ -34,7 +36,7 @@ def claims(**overrides):
 
 
 def test_verified_identity_provisions_an_empty_account_without_credentials(session):
-    result = resolve_vivaion_identity(session, claims(), expected_issuer=ISSUER)
+    result = resolve_vivaion_identity(session, claims(), expected_issuer=ISSUER, expected_audience=AUDIENCE, auto_provision_enabled=True, cpf_match_enabled=True)
     session.commit()
 
     assert result.created is True
@@ -48,10 +50,11 @@ def test_verified_identity_provisions_an_empty_account_without_credentials(sessi
 
 
 def test_same_issuer_subject_resolves_to_the_same_account(session):
-    first = resolve_vivaion_identity(session, claims(), expected_issuer=ISSUER)
+    first = resolve_vivaion_identity(session, claims(), expected_issuer=ISSUER, expected_audience=AUDIENCE,
+                                     auto_provision_enabled=True, cpf_match_enabled=True)
     session.commit()
 
-    second = resolve_vivaion_identity(session, claims(), expected_issuer=ISSUER)
+    second = resolve_vivaion_identity(session, claims(), expected_issuer=ISSUER, expected_audience=AUDIENCE)
 
     assert second.created is False
     assert second.account.id == first.account.id
@@ -64,7 +67,7 @@ def test_verified_cpf_match_links_existing_account_even_when_email_changed(sessi
     session.add(existing)
     session.commit()
 
-    result = resolve_vivaion_identity(session, claims(), expected_issuer=ISSUER)
+    result = resolve_vivaion_identity(session, claims(), expected_issuer=ISSUER, expected_audience=AUDIENCE, auto_provision_enabled=True, cpf_match_enabled=True)
     session.commit()
 
     assert result.created is False
@@ -83,7 +86,7 @@ def test_verified_cpf_match_still_links_while_legacy_coverage_is_indeterminate(s
     session.add_all([existing, uncovered])
     session.commit()
 
-    result = resolve_vivaion_identity(session, claims(), expected_issuer=ISSUER)
+    result = resolve_vivaion_identity(session, claims(), expected_issuer=ISSUER, expected_audience=AUDIENCE, auto_provision_enabled=True, cpf_match_enabled=True)
     session.commit()
 
     assert result.account.id == existing.id
@@ -99,7 +102,7 @@ def test_matching_cpf_and_email_pointing_to_different_accounts_is_rejected(sessi
     session.commit()
 
     with pytest.raises(IdentityResolutionError, match="IDENTITY_ACCOUNT_AMBIGUOUS"):
-        resolve_vivaion_identity(session, claims(), expected_issuer=ISSUER)
+        resolve_vivaion_identity(session, claims(), expected_issuer=ISSUER, expected_audience=AUDIENCE, auto_provision_enabled=True, cpf_match_enabled=True)
     assert session.scalar(select(ExternalIdentity)) is None
 
 
@@ -109,7 +112,7 @@ def test_existing_email_is_not_linked_automatically(session):
     session.commit()
 
     with pytest.raises(IdentityResolutionError, match="IDENTITY_ACCOUNT_LINK_REQUIRED"):
-        resolve_vivaion_identity(session, claims(), expected_issuer=ISSUER)
+        resolve_vivaion_identity(session, claims(), expected_issuer=ISSUER, expected_audience=AUDIENCE, auto_provision_enabled=True, cpf_match_enabled=True)
 
     assert session.scalar(select(ExternalIdentity)) is None
     assert len(session.scalars(select(Account)).all()) == 1
@@ -123,7 +126,7 @@ def test_new_account_is_suspended_until_active_legacy_coverage_is_resolved(sessi
 
     with pytest.raises(IdentityResolutionError, match="IDENTITY_CPF_COVERAGE_INDETERMINATE"):
         resolve_vivaion_identity(
-            session, claims(email="changed-email@example.test"), expected_issuer=ISSUER,
+            session, claims(email="changed-email@example.test"), expected_issuer=ISSUER, expected_audience=AUDIENCE, auto_provision_enabled=True, cpf_match_enabled=True,
         )
     assert len(session.scalars(select(Account)).all()) == 1
     assert session.scalar(select(ExternalIdentity)) is None
@@ -132,7 +135,7 @@ def test_new_account_is_suspended_until_active_legacy_coverage_is_resolved(sessi
     legacy.cpf_match_fingerprint = "d" * 64
     session.commit()
     result = resolve_vivaion_identity(
-        session, claims(email="changed-email@example.test"), expected_issuer=ISSUER,
+        session, claims(email="changed-email@example.test"), expected_issuer=ISSUER, expected_audience=AUDIENCE, auto_provision_enabled=True, cpf_match_enabled=True,
     )
     session.commit()
 
@@ -154,7 +157,7 @@ def test_new_account_is_suspended_until_active_legacy_coverage_is_resolved(sessi
 )
 def test_untrusted_or_incomplete_claims_fail_closed(session, changes, expected):
     with pytest.raises(IdentityResolutionError, match=expected):
-        resolve_vivaion_identity(session, claims(**changes), expected_issuer=ISSUER)
+        resolve_vivaion_identity(session, claims(**changes), expected_issuer=ISSUER, expected_audience=AUDIENCE, auto_provision_enabled=True, cpf_match_enabled=True)
 
     assert session.scalar(select(Account)) is None
     assert session.scalar(select(ExternalIdentity)) is None
@@ -169,7 +172,7 @@ def test_explicit_link_attaches_verified_subject_to_authenticated_target(session
 
     result = link_vivaion_identity(
         session, claims(email="different-verified@example.test"),
-        expected_issuer=ISSUER, target_account_id=str(account.id),
+        expected_issuer=ISSUER, expected_audience=AUDIENCE, cpf_match_enabled=True, target_account_id=str(account.id),
     )
     session.commit()
 
@@ -192,7 +195,7 @@ def test_explicit_link_rejects_cpf_conflict_with_target_account(session):
 
     with pytest.raises(IdentityResolutionError, match="IDENTITY_CPF_ACCOUNT_CONFLICT"):
         link_vivaion_identity(
-            session, claims(), expected_issuer=ISSUER, target_account_id=str(account.id),
+            session, claims(), expected_issuer=ISSUER, expected_audience=AUDIENCE, cpf_match_enabled=True, target_account_id=str(account.id),
         )
     assert session.scalar(select(ExternalIdentity)) is None
     assert account.cpf_match_fingerprint == "b" * 64
@@ -209,7 +212,7 @@ def test_explicit_link_rejects_cpf_owned_by_another_account(session):
 
     with pytest.raises(IdentityResolutionError, match="IDENTITY_ACCOUNT_AMBIGUOUS"):
         link_vivaion_identity(
-            session, claims(), expected_issuer=ISSUER, target_account_id=str(target.id),
+            session, claims(), expected_issuer=ISSUER, expected_audience=AUDIENCE, cpf_match_enabled=True, target_account_id=str(target.id),
         )
     assert session.scalar(select(ExternalIdentity)) is None
     assert target.cpf_match_fingerprint is None
@@ -217,7 +220,8 @@ def test_explicit_link_rejects_cpf_owned_by_another_account(session):
 
 
 def test_explicit_link_is_idempotent_for_same_account(session):
-    account = Account(id=uuid.uuid4(), email_normalized="legacy@example.test", status="active")
+    account = Account(id=uuid.uuid4(), email_normalized="legacy@example.test",
+                      cpf_match_fingerprint="a" * 64, status="active")
     session.add(account)
     session.add(ExternalIdentity(
         id=uuid.uuid4(), account_id=account.id, issuer=ISSUER,
@@ -228,7 +232,7 @@ def test_explicit_link_is_idempotent_for_same_account(session):
     from app.services.vivaion_identity import link_vivaion_identity
 
     result = link_vivaion_identity(
-        session, claims(), expected_issuer=ISSUER, target_account_id=str(account.id),
+        session, claims(), expected_issuer=ISSUER, expected_audience=AUDIENCE, cpf_match_enabled=True, target_account_id=str(account.id),
     )
     assert result.linked is True
     assert result.account.id == account.id
@@ -249,7 +253,7 @@ def test_identity_already_linked_to_another_account_is_never_reassigned(session)
 
     with pytest.raises(IdentityResolutionError, match="IDENTITY_ALREADY_LINKED"):
         link_vivaion_identity(
-            session, claims(), expected_issuer=ISSUER, target_account_id=str(target.id),
+            session, claims(), expected_issuer=ISSUER, expected_audience=AUDIENCE, cpf_match_enabled=True, target_account_id=str(target.id),
         )
     assert session.scalar(select(ExternalIdentity)).account_id == owner.id
     assert target.cpf_match_fingerprint is None
@@ -260,16 +264,54 @@ def test_linking_requires_a_valid_active_target(session):
 
     with pytest.raises(IdentityResolutionError, match="IDENTITY_LINK_TARGET_INVALID"):
         link_vivaion_identity(
-            session, claims(), expected_issuer=ISSUER, target_account_id="bad-target",
+            session, claims(), expected_issuer=ISSUER, expected_audience=AUDIENCE, target_account_id="bad-target",
         )
 
 
 def test_identity_issuer_allows_http_only_for_loopback_sandbox(session):
     issuer = "http://127.0.0.1:18768"
-    result = resolve_vivaion_identity(session, claims(iss=issuer), expected_issuer=issuer)
+    result = resolve_vivaion_identity(session, claims(iss=issuer), expected_issuer=issuer, expected_audience=AUDIENCE, auto_provision_enabled=True, cpf_match_enabled=True)
     assert result.created is True
     assert result.account.status == "active"
 
     remote_issuer = "http://identity.example.test"
     with pytest.raises(IdentityResolutionError, match="IDENTITY_ISSUER_INVALID"):
-        resolve_vivaion_identity(session, claims(iss=remote_issuer), expected_issuer=remote_issuer)
+        resolve_vivaion_identity(session, claims(iss=remote_issuer), expected_issuer=remote_issuer, expected_audience=AUDIENCE, auto_provision_enabled=True, cpf_match_enabled=True)
+
+
+def test_exact_link_without_cpf_works_with_both_provisioning_flags_off(session):
+    account = Account(id=uuid.uuid4(), email_normalized="legacy@example.test", status="active")
+    session.add(account)
+    session.flush()
+    session.add(ExternalIdentity(
+        id=uuid.uuid4(), account_id=account.id, issuer=ISSUER,
+        subject="opaque-vivaion-subject-1", provider="vivaion_oidc",
+    ))
+    session.commit()
+    result = resolve_vivaion_identity(
+        session, claims(vivaion_cpf_verified=False, vivaion_cpf_match=None),
+        expected_issuer=ISSUER, expected_audience=AUDIENCE,
+    )
+    assert result.account.id == account.id and result.created is False
+    assert len(session.scalars(select(Account)).all()) == 1
+
+
+def test_unlinked_without_cpf_is_rejected_without_writes_even_when_auto_provision_requested(session):
+    with pytest.raises(IdentityResolutionError, match="IDENTITY_CPF_MATCH_UNAVAILABLE"):
+        resolve_vivaion_identity(
+            session, claims(vivaion_cpf_verified=False, vivaion_cpf_match=None),
+            expected_issuer=ISSUER, expected_audience=AUDIENCE,
+            auto_provision_enabled=True, cpf_match_enabled=True,
+        )
+    assert session.scalar(select(Account)) is None
+    assert session.scalar(select(ExternalIdentity)) is None
+
+
+def test_wrong_audience_fails_before_lookup_or_writes(session):
+    with pytest.raises(IdentityResolutionError, match="IDENTITY_AUDIENCE_INVALID"):
+        resolve_vivaion_identity(
+            session, claims(aud=["another-client"]), expected_issuer=ISSUER,
+            expected_audience=AUDIENCE, auto_provision_enabled=True, cpf_match_enabled=True,
+        )
+    assert session.scalar(select(Account)) is None
+    assert session.scalar(select(ExternalIdentity)) is None
