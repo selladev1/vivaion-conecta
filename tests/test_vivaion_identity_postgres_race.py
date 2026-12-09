@@ -16,17 +16,19 @@ from app.services.vivaion_identity import resolve_vivaion_identity
 
 
 DATABASE_URL = os.environ.get("VIVAION_IDENTITY_TEST_DATABASE_URL", "")
-EXPECTED_DATABASE = "identity_no_cpf_r195_fixture"
+EXPECTED_DATABASE = os.environ.get("VIVAION_IDENTITY_TEST_DATABASE_NAME", "identity_no_cpf_r195_fixture")
+EXPECTED_PORT = os.environ.get("VIVAION_IDENTITY_TEST_DATABASE_PORT", "55477")
+EXPECTED_SOCKET = os.environ.get("VIVAION_IDENTITY_TEST_DATABASE_SOCKET", "/var/run/postgresql")
 
 
 def test_concurrent_first_login_is_idempotent_on_disposable_postgres():
     if not DATABASE_URL:
-        pytest.skip("set VIVAION_IDENTITY_TEST_DATABASE_URL to the isolated port-55477 fixture")
+        pytest.skip("set VIVAION_IDENTITY_TEST_DATABASE_URL to an explicitly disposable PostgreSQL fixture")
     url = make_url(DATABASE_URL)
     assert url.drivername == "postgresql+psycopg"
     assert url.database == EXPECTED_DATABASE
-    assert url.query.get("port") == "55477"
-    assert url.query.get("host") == "/var/run/postgresql"
+    assert url.query.get("port") == EXPECTED_PORT
+    assert url.query.get("host") == EXPECTED_SOCKET
 
     engine = create_engine(DATABASE_URL, pool_size=4)
     Base.metadata.create_all(engine)
