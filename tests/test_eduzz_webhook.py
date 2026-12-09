@@ -310,6 +310,27 @@ def test_mixed_product_and_unsupported_events_are_ignored(monkeypatch):
     engine.dispose()
 
 
+def test_official_webhook_sample_event_is_signed_and_ignored_without_database(monkeypatch):
+    """Eduzz's test.event_one ping must validate its HMAC but never touch commerce state."""
+    monkeypatch.setenv("CONECTA_EDUZZ_WEBHOOK_SECRET", SECRET)
+    app = FastAPI()
+    app.include_router(router)
+    app.add_middleware(EduzzRawBodyCapture)
+    payload = {"id": "synthetic-eduzz-sample-001", "event": "test.event_one", "data": {}}
+    body = json.dumps(payload, separators=(",", ":")).encode()
+    signature = hmac.new(SECRET.encode(), body, hashlib.sha256).hexdigest()
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/v1/integrations/eduzz/webhook",
+            content=body,
+            headers={"content-type": "application/json", "x-signature": signature},
+        )
+
+    assert response.status_code == 200
+    assert response.json() == {"ok": True, "ignored": True}
+
+
 def test_contract_update_stores_only_conecta_contract_identity(monkeypatch):
     monkeypatch.setenv("CONECTA_EDUZZ_WEBHOOK_SECRET", SECRET)
     client, factory, engine = make_client()
