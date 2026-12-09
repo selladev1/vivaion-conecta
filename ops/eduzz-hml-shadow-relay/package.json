@@ -1,0 +1,10 @@
+{
+  "name": "vivaion-eduzz-hml-shadow-relay",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test relay-server.test.js shadow-smoke.test.js",
+    "smoke": "node shadow-smoke.mjs",
+    "start": "node relay-server.js"
+  }
+}
