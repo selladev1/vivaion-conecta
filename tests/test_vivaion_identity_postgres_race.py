@@ -8,7 +8,7 @@ from threading import Barrier
 import uuid
 
 import pytest
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
 
@@ -17,12 +17,12 @@ from app.services.vivaion_identity import link_vivaion_identity, resolve_vivaion
 
 
 DATABASE_URL = os.environ.get("VIVAION_IDENTITY_TEST_DATABASE_URL", "")
-EXPECTED_DATABASE = os.environ.get("VIVAION_IDENTITY_TEST_DATABASE_NAME", "identity_no_cpf_r195_fixture")
-EXPECTED_PORT = os.environ.get("VIVAION_IDENTITY_TEST_DATABASE_PORT", "55477")
-EXPECTED_SOCKET = os.environ.get("VIVAION_IDENTITY_TEST_DATABASE_SOCKET", "/var/run/postgresql")
+EXPECTED_DATABASE = "identity_no_cpf_r198_link_race"
+EXPECTED_PORT = "55483"
+EXPECTED_SOCKET = "/tmp/conecta-codex2-pg-socket"
 
 
-def test_concurrent_first_login_is_idempotent_on_disposable_postgres():
+def _validated_disposable_engine():
     if not DATABASE_URL:
         pytest.skip("set VIVAION_IDENTITY_TEST_DATABASE_URL to an explicitly disposable PostgreSQL fixture")
     url = make_url(DATABASE_URL)
@@ -32,6 +32,24 @@ def test_concurrent_first_login_is_idempotent_on_disposable_postgres():
     assert url.query.get("host") == EXPECTED_SOCKET
 
     engine = create_engine(DATABASE_URL, pool_size=4)
+    try:
+        with engine.connect() as connection:
+            actual_database, actual_port, socket_directories, no_tcp_address = connection.execute(text(
+                "select current_database(), current_setting('port'), "
+                "current_setting('unix_socket_directories'), inet_server_addr() is null"
+            )).one()
+        assert actual_database == EXPECTED_DATABASE
+        assert str(actual_port) == EXPECTED_PORT
+        assert EXPECTED_SOCKET in socket_directories.split(",")
+        assert no_tcp_address is True
+    except Exception:
+        engine.dispose()
+        raise
+    return engine
+
+
+def test_concurrent_first_login_is_idempotent_on_disposable_postgres():
+    engine = _validated_disposable_engine()
     Base.metadata.create_all(engine)
     issuer = "https://identity-hml.example.test"
     audience = "conecta-hml"
@@ -82,15 +100,7 @@ def test_concurrent_first_login_is_idempotent_on_disposable_postgres():
 
 def test_concurrent_authenticated_no_cpf_link_is_idempotent_on_disposable_postgres():
     """Two authenticated link callbacks attach one exact subject to one target."""
-    if not DATABASE_URL:
-        pytest.skip("set VIVAION_IDENTITY_TEST_DATABASE_URL to an explicitly disposable PostgreSQL fixture")
-    url = make_url(DATABASE_URL)
-    assert url.drivername == "postgresql+psycopg"
-    assert url.database == EXPECTED_DATABASE
-    assert url.query.get("port") == EXPECTED_PORT
-    assert url.query.get("host") == EXPECTED_SOCKET
-
-    engine = create_engine(DATABASE_URL, pool_size=4)
+    engine = _validated_disposable_engine()
     Base.metadata.create_all(engine)
     issuer = "https://identity-hml.example.test"
     audience = "conecta-hml"
