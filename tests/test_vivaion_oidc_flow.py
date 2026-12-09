@@ -42,7 +42,10 @@ class FakeOidcClient:
         }}
 
 
-def setup_link_client(monkeypatch, *, seed_existing_account=True):
+def setup_link_client(
+    monkeypatch, *, seed_existing_account=True,
+    cpf_match_enabled=True, auto_provision_enabled=True, cpf_match_index_ready=True,
+):
     monkeypatch.setenv("VIVAION_OIDC_ENABLED", "1")
     monkeypatch.setenv("VIVAION_IDENTITY_ISSUER", "https://identity.example.test")
     monkeypatch.setenv("VIVAION_OIDC_CLIENT_ID", "conecta-test")
@@ -50,8 +53,9 @@ def setup_link_client(monkeypatch, *, seed_existing_account=True):
     monkeypatch.setenv("VIVAION_OIDC_REDIRECT_URI", ORIGIN + "/api/v1/auth/vivaion/callback")
     monkeypatch.setenv("VIVAION_OIDC_POST_LOGOUT_REDIRECT_URI", ORIGIN + "/api/v1/auth/vivaion/logout-callback")
     monkeypatch.setenv("VIVAION_OIDC_FLOW_SECRET", "f" * 40)
-    monkeypatch.setenv("VIVAION_OIDC_CPF_MATCH_ENABLED", "1")
-    monkeypatch.setenv("VIVAION_OIDC_AUTO_PROVISION_ENABLED", "1")
+    monkeypatch.setenv("VIVAION_OIDC_CPF_MATCH_ENABLED", "1" if cpf_match_enabled else "0")
+    monkeypatch.setenv("VIVAION_IDENTITY_CPF_MATCH_INDEX_READY", "1" if cpf_match_index_ready else "0")
+    monkeypatch.setenv("VIVAION_OIDC_AUTO_PROVISION_ENABLED", "1" if auto_provision_enabled else "0")
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(engine)
     app = create_product_app(engine=engine, allowed_origins={ORIGIN}, environment="test")
@@ -264,6 +268,42 @@ def test_first_signup_callback_creates_one_empty_account_and_repeat_does_not_dup
             assert db.query(ProfessionalProfile).count() == 0
             assert db.query(CommercialSubscription).count() == 0
             assert db.query(StudentBenefitLedgerEntry).count() == 0
+    finally:
+        engine.dispose()
+
+
+def test_new_account_callback_without_verified_cpf_is_blocked_without_writes(monkeypatch):
+    engine, app, _raw_session, _raw_csrf = setup_link_client(
+        monkeypatch, seed_existing_account=False,
+        cpf_match_enabled=False, auto_provision_enabled=False, cpf_match_index_ready=False,
+    )
+    original = app.state.vivaion_oidc_client.authorize_access_token
+
+    async def no_cpf_claims(request):
+        token = await original(request)
+        token["userinfo"].update(vivaion_cpf_verified=False)
+        token["userinfo"].pop("vivaion_cpf_match", None)
+        return token
+
+    app.state.vivaion_oidc_client.authorize_access_token = no_cpf_claims
+    try:
+        with TestClient(app, base_url=ORIGIN) as client:
+            page = client.get("/api/v1/auth/vivaion/start")
+            consent_token = re.search(r"consent_token:'([A-Za-z0-9_-]+)'", page.text).group(1)
+            headers = {"Origin": ORIGIN, "X-Conecta-Request": "product", "Content-Type": "application/json"}
+            accepted = client.post(
+                "/api/v1/auth/vivaion/consent", json={"consent_token": consent_token}, headers=headers,
+            )
+            assert accepted.status_code == 200
+            callback = client.get(
+                "/api/v1/auth/vivaion/callback?code=synthetic&state=signed-test-state", follow_redirects=False,
+            )
+            assert callback.status_code == 303
+            assert callback.headers["location"] == "/conta?auth=unavailable"
+            assert "conecta_session" not in callback.cookies
+        with Session(engine) as db:
+            assert db.query(Account).count() == 0
+            assert db.query(ExternalIdentity).count() == 0
     finally:
         engine.dispose()
 

@@ -12,6 +12,7 @@ BASE = {
     "VIVAION_OIDC_POST_LOGOUT_REDIRECT_URI": "https://conecta-hml.example.test/api/v1/auth/vivaion/logout-callback",
     "VIVAION_OIDC_FLOW_SECRET": "y" * 40,
     "VIVAION_OIDC_CPF_MATCH_ENABLED": "0",
+    "VIVAION_IDENTITY_CPF_MATCH_INDEX_READY": "0",
 }
 ORIGINS = {"https://conecta-hml.example.test"}
 
@@ -66,8 +67,12 @@ def test_auto_provision_defaults_off_and_requires_verified_cpf_scope_when_enable
     config = load_vivaion_oidc_settings(BASE, environment="staging", allowed_origins=ORIGINS)
     assert config is not None and config.auto_provision_enabled is False
     enabled = dict(BASE, VIVAION_OIDC_CPF_MATCH_ENABLED="1", VIVAION_OIDC_AUTO_PROVISION_ENABLED="1")
+    with pytest.raises(RuntimeError, match="requires CPF match index readiness"):
+        load_vivaion_oidc_settings(enabled, environment="staging", allowed_origins=ORIGINS)
+    enabled["VIVAION_IDENTITY_CPF_MATCH_INDEX_READY"] = "1"
     config = load_vivaion_oidc_settings(enabled, environment="staging", allowed_origins=ORIGINS)
     assert config is not None and config.auto_provision_enabled is True and config.cpf_match_enabled is True
+    assert config.cpf_match_index_ready is True
     assert register_vivaion_oidc_client(config).client_kwargs["scope"] == "openid email vivaion_cpf_match"
 
 

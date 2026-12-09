@@ -18,6 +18,7 @@ class VivaionOidcSettings:
     flow_secret: str
     allow_loopback_http: bool = False
     cpf_match_enabled: bool = False
+    cpf_match_index_ready: bool = False
     auto_provision_enabled: bool = False
 
 
@@ -55,6 +56,7 @@ def load_vivaion_oidc_settings(
     post_logout_redirect_uri = env.get("VIVAION_OIDC_POST_LOGOUT_REDIRECT_URI", "").strip()
     flow_secret = env.get("VIVAION_OIDC_FLOW_SECRET", "")
     cpf_match_enabled = env.get("VIVAION_OIDC_CPF_MATCH_ENABLED", "").strip() == "1"
+    cpf_match_index_ready = env.get("VIVAION_IDENTITY_CPF_MATCH_INDEX_READY", "").strip() == "1"
     auto_provision_enabled = env.get("VIVAION_OIDC_AUTO_PROVISION_ENABLED", "").strip() == "1"
     allow_loopback_http = environment in {"development", "test"}
 
@@ -68,6 +70,8 @@ def load_vivaion_oidc_settings(
         raise RuntimeError("VIVAION_OIDC_FLOW_SECRET must contain at least 32 characters")
     if auto_provision_enabled and not cpf_match_enabled:
         raise RuntimeError("VIVAION_OIDC_AUTO_PROVISION_ENABLED requires CPF matching")
+    if auto_provision_enabled and not cpf_match_index_ready:
+        raise RuntimeError("VIVAION_OIDC_AUTO_PROVISION_ENABLED requires CPF match index readiness")
     if not redirect_uri or not _https_url(redirect_uri, allow_loopback_http=allow_loopback_http):
         raise RuntimeError("VIVAION_OIDC_REDIRECT_URI must be an exact safe callback URL")
 
@@ -100,6 +104,7 @@ def load_vivaion_oidc_settings(
         flow_secret=flow_secret,
         allow_loopback_http=allow_loopback_http,
         cpf_match_enabled=cpf_match_enabled,
+        cpf_match_index_ready=cpf_match_index_ready,
         auto_provision_enabled=auto_provision_enabled,
     )
 

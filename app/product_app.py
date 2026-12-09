@@ -5791,6 +5791,7 @@ button.addEventListener('click',async()=>{{button.disabled=true;status.textConte
                         db, claims, expected_issuer=settings.issuer,
                         expected_audience=settings.client_id,
                         cpf_match_enabled=settings.cpf_match_enabled,
+                        cpf_match_index_ready=settings.cpf_match_index_ready,
                         target_account_id=link_target_id,
                     )
                 response = RedirectResponse(web_redirect_path("/conta/painel?auth=linked"), status_code=303)
@@ -5803,6 +5804,7 @@ button.addEventListener('click',async()=>{{button.disabled=true;status.textConte
                         expected_audience=settings.client_id,
                         auto_provision_enabled=settings.auto_provision_enabled,
                         cpf_match_enabled=settings.cpf_match_enabled,
+                        cpf_match_index_ready=settings.cpf_match_index_ready,
                     )
                     raw_session, raw_csrf, _row = create_session(db, resolution.account.id)
                 response = RedirectResponse(web_redirect_path("/"), status_code=303)

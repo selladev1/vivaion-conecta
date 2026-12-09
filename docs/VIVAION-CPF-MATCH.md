@@ -9,7 +9,7 @@ O fluxo OIDC do Conecta solicita `openid email vivaion_cpf_match`. A tela de con
 - O cliente OIDC Conecta no Identity precisa de `cpf_match_enabled: true`; essa autorização limita a emissão da claim ao cliente registrado.
 - A chave `fingerprint_key` do matcher `conecta` no Identity deve corresponder a `VIVAION_CPF_MATCH_HMAC_KEY` no Conecta. A chave é exclusiva do par Identity↔Conecta, diferente das chaves de Área e Student, e tem pelo menos 32 bytes aleatórios. Não reutilizar `IDENTITY_CPF_HMAC_KEY` nem `VIVAION_WEBHOOK_SECRET`.
 - O fingerprint é HMAC-SHA256 do domínio `vivaion-cpf-match:v1:` seguido do CPF normalizado em 11 dígitos; cada produto usa um fingerprint diferente. A coluna `accounts.cpf_match_fingerprint` tem índice único e permite o vínculo sob transação e lock por subject/CPF. Se e-mail e fingerprint apontarem para contas diferentes, o callback falha fechado.
-- Uma identidade aprovada pode provisionar uma conta Conecta vazia quando não houver conta correspondente. O callback não cria perfil profissional e não copia a senha do Identity; o acesso segue a sessão SSO.
+- Uma identidade aprovada pode provisionar uma conta Conecta vazia quando não houver conta correspondente, somente com `VIVAION_OIDC_AUTO_PROVISION_ENABLED=1`, `VIVAION_OIDC_CPF_MATCH_ENABLED=1`, `VIVAION_IDENTITY_CPF_MATCH_INDEX_READY=1` e a claim HMAC verificada. Se o índice não estiver pronto, o serviço recusa iniciar com auto-provisionamento ligado ou rejeita o cadastro sem gravar. O callback não cria perfil profissional nem concede benefício e não copia a senha do Identity; o acesso segue a sessão SSO.
 
 ## Contas Conecta anteriores
 

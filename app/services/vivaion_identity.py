@@ -125,13 +125,15 @@ def resolve_vivaion_identity(
     expected_audience: str,
     auto_provision_enabled: bool = False,
     cpf_match_enabled: bool = False,
+    cpf_match_index_ready: bool = False,
 ) -> IdentityResolution:
     """Resolve only an exact verified OIDC link; provisioning is separately gated.
 
     `claims` must come only from a cryptographically validated OIDC ID token.
     An exact issuer+subject link is authoritative after issuer, audience and
     verified-email validation. New-account creation additionally requires the
-    explicit auto-provision flag and a verified pairwise CPF HMAC.
+    explicit auto-provision flag, the verified CPF match scope, and a ready
+    local CPF match index; no email-only account linking is performed.
     """
     subject, email, cpf_match = _validate_claims(claims, expected_issuer, expected_audience)
     _lock_identity_resolution(session, expected_issuer, subject)
@@ -155,6 +157,8 @@ def resolve_vivaion_identity(
         raise IdentityResolutionError("IDENTITY_CPF_MATCH_DISABLED")
     if not cpf_match:
         raise IdentityResolutionError("IDENTITY_CPF_MATCH_UNAVAILABLE")
+    if not cpf_match_index_ready:
+        raise IdentityResolutionError("IDENTITY_CPF_INDEX_NOT_READY")
 
     _lock_identity_resolution(session, expected_issuer, subject, cpf_match)
     # Recheck after acquiring both locks, protecting against a concurrent link
@@ -227,6 +231,7 @@ def link_vivaion_identity(
     expected_issuer: str,
     expected_audience: str,
     cpf_match_enabled: bool = False,
+    cpf_match_index_ready: bool = False,
     target_account_id: str,
 ) -> IdentityResolution:
     """Attach an OIDC subject only to an already authenticated target account."""
@@ -246,6 +251,27 @@ def link_vivaion_identity(
     existing = _find_identity(session, expected_issuer, subject)
     if existing is not None and existing.account_id != account.id:
         raise IdentityResolutionError("IDENTITY_ALREADY_LINKED")
+
+    if existing is not None:
+        if cpf_match and account.cpf_match_fingerprint not in (None, cpf_match):
+            raise IdentityResolutionError("IDENTITY_CPF_ACCOUNT_CONFLICT")
+        if cpf_match and cpf_match_enabled and cpf_match_index_ready:
+            cpf_owner = session.scalar(
+                select(Account).where(Account.cpf_match_fingerprint == cpf_match).with_for_update()
+            )
+            if cpf_owner is not None and cpf_owner.id != account.id:
+                raise IdentityResolutionError("IDENTITY_ACCOUNT_AMBIGUOUS")
+            account.cpf_match_fingerprint = cpf_match
+        return IdentityResolution(account=account, created=False, linked=True)
+
+    # A newly created local account may only be linked with the consented
+    # pairwise HMAC from a verified CPF and a ready duplicate-match index.
+    if not cpf_match_enabled:
+        raise IdentityResolutionError("IDENTITY_CPF_MATCH_DISABLED")
+    if not cpf_match:
+        raise IdentityResolutionError("IDENTITY_CPF_MATCH_UNAVAILABLE")
+    if not cpf_match_index_ready:
+        raise IdentityResolutionError("IDENTITY_CPF_INDEX_NOT_READY")
 
     if cpf_match and account.cpf_match_fingerprint not in (None, cpf_match):
         raise IdentityResolutionError("IDENTITY_CPF_ACCOUNT_CONFLICT")

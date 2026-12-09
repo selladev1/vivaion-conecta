@@ -53,7 +53,7 @@ def test_concurrent_first_login_is_idempotent_on_disposable_postgres():
                 expected_issuer=issuer,
                 expected_audience=audience,
                 auto_provision_enabled=True,
-                cpf_match_enabled=True,
+                cpf_match_enabled=True, cpf_match_index_ready=True,
             )
             return result.account.id, result.created
 
