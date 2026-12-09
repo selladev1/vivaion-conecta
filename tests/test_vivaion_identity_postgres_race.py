@@ -4,6 +4,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import os
+from threading import Barrier
 import uuid
 
 import pytest
@@ -11,8 +12,8 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
 
-from app.db.models import Account, Base, ExternalIdentity
-from app.services.vivaion_identity import resolve_vivaion_identity
+from app.db.models import Account, Base, CommercialSubscription, ExternalIdentity, StudentBenefitLedgerEntry
+from app.services.vivaion_identity import link_vivaion_identity, resolve_vivaion_identity
 
 
 DATABASE_URL = os.environ.get("VIVAION_IDENTITY_TEST_DATABASE_URL", "")
@@ -76,4 +77,79 @@ def test_concurrent_first_login_is_idempotent_on_disposable_postgres():
             if account is not None:
                 db.query(ExternalIdentity).filter_by(issuer=issuer, subject=sub).delete()
                 db.delete(account)
+        engine.dispose()
+
+
+def test_concurrent_authenticated_no_cpf_link_is_idempotent_on_disposable_postgres():
+    """Two authenticated link callbacks attach one exact subject to one target."""
+    if not DATABASE_URL:
+        pytest.skip("set VIVAION_IDENTITY_TEST_DATABASE_URL to an explicitly disposable PostgreSQL fixture")
+    url = make_url(DATABASE_URL)
+    assert url.drivername == "postgresql+psycopg"
+    assert url.database == EXPECTED_DATABASE
+    assert url.query.get("port") == EXPECTED_PORT
+    assert url.query.get("host") == EXPECTED_SOCKET
+
+    engine = create_engine(DATABASE_URL, pool_size=4)
+    Base.metadata.create_all(engine)
+    issuer = "https://identity-hml.example.test"
+    audience = "conecta-hml"
+    subject = f"synthetic-no-cpf-link-{uuid.uuid4()}"
+    email = f"legacy-target-{uuid.uuid4()}@example.test"
+    target_id = uuid.uuid4()
+    claims = {
+        "iss": issuer,
+        "sub": subject,
+        "aud": [audience],
+        # This email deliberately differs from the local account; it must not
+        # participate in account selection or rewrite the target's email.
+        "email": f"changed-{uuid.uuid4()}@example.test",
+        "email_verified": True,
+        "vivaion_cpf_verified": False,
+    }
+    barrier = Barrier(2)
+
+    try:
+        with Session(engine) as db, db.begin():
+            db.add(Account(
+                id=target_id, email_normalized=email, status="active",
+                cpf_fingerprint=None, cpf_match_fingerprint=None,
+            ))
+
+        def attach():
+            with Session(engine) as db, db.begin():
+                barrier.wait(timeout=10)
+                result = link_vivaion_identity(
+                    db, claims,
+                    expected_issuer=issuer,
+                    expected_audience=audience,
+                    cpf_match_enabled=False,
+                    cpf_match_index_ready=False,
+                    target_account_id=str(target_id),
+                )
+                return result.account.id, result.created, result.linked
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(lambda _index: attach(), range(2)))
+
+        assert results == [(target_id, False, True), (target_id, False, True)]
+        with Session(engine) as db:
+            accounts = db.scalars(select(Account)).all()
+            identities = db.scalars(select(ExternalIdentity).where(
+                ExternalIdentity.issuer == issuer,
+                ExternalIdentity.subject == subject,
+            )).all()
+            assert len(accounts) == 1
+            assert len(identities) == 1
+            assert identities[0].account_id == target_id
+            assert identities[0].provider == "vivaion_oidc"
+            assert accounts[0].email_normalized == email
+            assert accounts[0].cpf_fingerprint is None
+            assert accounts[0].cpf_match_fingerprint is None
+            assert db.query(CommercialSubscription).count() == 0
+            assert db.query(StudentBenefitLedgerEntry).count() == 0
+    finally:
+        with Session(engine) as db, db.begin():
+            db.query(ExternalIdentity).filter_by(issuer=issuer, subject=subject).delete()
+            db.query(Account).filter_by(id=target_id).delete()
         engine.dispose()
