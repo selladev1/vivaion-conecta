@@ -95,6 +95,9 @@ def test_eduzz_checkout_attempt_is_idempotent_and_does_not_grant_access(monkeypa
     )
     assert resumed.status_code == 200
     assert resumed.json()["checkout_url"] == first.json()["checkout_url"]
+    attempt_status = client.get(f"/api/v1/account/subscription/checkout/{attempt_id}")
+    assert attempt_status.status_code == 200
+    assert attempt_status.json()["provider"] == "eduzz"
     assert client.post(
         f"/api/v1/account/subscription/eduzz-checkout/{attempt_id}/continue",
         json={}, headers={**WRITE_HEADERS, "X-CSRF-Token": "invalid-token"},
@@ -118,5 +121,30 @@ def test_eduzz_checkout_does_not_allow_non_eduzz_hosts(monkeypatch, eduzz_user):
         headers={**WRITE_HEADERS, "X-CSRF-Token": csrf},
     )
     assert response.status_code == 503
+    with Session(engine) as db:
+        assert db.scalars(select(CommercialCheckoutAttempt)).all() == []
+
+
+def test_checkout_config_and_legacy_routes_are_eduzz_only(monkeypatch, eduzz_user):
+    engine, client, csrf = eduzz_user
+    monkeypatch.setenv("CONECTA_SUBSCRIPTION_PROVIDER", "appmax")
+    monkeypatch.setenv("APPMAX_SANDBOX_CLIENT_ID", "synthetic-client-id")
+    monkeypatch.setenv("APPMAX_SANDBOX_CLIENT_SECRET", "synthetic-client-secret")
+    monkeypatch.setenv("APPMAX_SANDBOX_SITE_ID", "synthetic-site")
+    monkeypatch.setenv("APPMAX_SANDBOX_APP_ID", "synthetic-app")
+
+    config = client.get("/api/v1/account/subscription/checkout-config")
+    assert config.status_code == 200
+    assert config.json()["provider"] == "eduzz"
+    assert config.json()["selected_provider"] == "eduzz"
+
+    headers = {**WRITE_HEADERS, "X-CSRF-Token": csrf}
+    start = client.post("/api/v1/account/subscription/checkout", json={}, headers=headers)
+    pay = client.post(
+        f"/api/v1/account/subscription/checkout/{uuid.uuid4()}/pay",
+        json={}, headers=headers,
+    )
+    assert start.status_code == 410
+    assert pay.status_code == 410
     with Session(engine) as db:
         assert db.scalars(select(CommercialCheckoutAttempt)).all() == []

@@ -247,6 +247,8 @@ Todos os arquivos foram modificados **somente** dentro de `chat-conecta-hml-0df1
 
 # Relatório de continuidade para o Codex — Vivaion Conecta
 
+> **Decisão vigente (09/12/2026):** Eduzz é o único provedor para novas vendas. Qualquer plano ou lista de credenciais Appmax abaixo é histórico e está supersedido por `EDUZZ_ONLY_POLICY.md`. Mantenha Appmax apenas para auditoria e reconciliação de registros antigos; não reative checkout.
+
 **Atualização:** 20/11/2026 (Brasil, America/Sao_Paulo)
 **Workspace único preservado:** `chat-conecta-hml-0df1072`
 **Local:** `/srv/vivaion-chat-data/workspaces/chat-conecta-hml-0df1072`

@@ -1,5 +1,7 @@
 # Homologação integrada e futura migração de domínio
 
+> **Decisão vigente:** novas vendas e pagamentos usam somente Eduzz. As instruções Appmax deste documento são históricas e estão supersedidas por [EDUZZ_ONLY_POLICY.md](EDUZZ_ONLY_POLICY.md). Não configure nem homologue Appmax para novas vendas; preserve registros, webhooks e reconciliação legada enquanto existirem obrigações antigas.
+
 Data: 20/11/2026. Escopo desta etapa: workspace isolado `chat-conecta-hml-0df1072`. Nenhum comando deste documento foi executado contra HML, produção ou dados reais nesta etapa. Os resultados locais efetivamente executados estão em `RELATORIO_CONTINUIDADE_CODEX.md`.
 
 ## 1. Retomar exatamente o código revisado
@@ -59,7 +61,11 @@ Revogações novas preservam sua data de origem no registro mínimo. Uma revoga�
 
 O receptor não comprova o estado v4/backfill v7 do emissor. O Dashboard deve consultar a fonte Student conforme `CONTRATO_DASHBOARD_CONECTA.md`.
 
-## 4. Appmax: configuração e bloqueio ainda relevante
+## 4. Cobrança: decisão atual e registros legados
+
+O único fluxo de novas cobranças é Eduzz. O candidato deve permanecer fechado até a oferta, o checkout, OAuth e o webhook Eduzz serem validados separadamente. Não use credenciais Appmax nem habilite a automação legada para iniciar vendas.
+
+As instruções Appmax abaixo foram mantidas apenas como histórico do trabalho anterior. Elas não autorizam integração, teste ou venda nova. Siga `EDUZZ_ONLY_POLICY.md` para os gates atuais. O suporte a dados e eventos Appmax deve ser mantido apenas para auditoria e reconciliação de assinaturas preexistentes.
 
 O código usa somente endpoints sandbox. Não adicionar hosts de produção para fazer esta homologação.
 

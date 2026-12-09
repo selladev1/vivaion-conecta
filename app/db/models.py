@@ -659,7 +659,7 @@ class CommercialCheckoutAttempt(Base):
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     account_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("accounts.id", ondelete="RESTRICT"), nullable=False)
     professional_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("professional_profiles.id", ondelete="RESTRICT"))
-    provider: Mapped[str] = mapped_column(String(32), nullable=False, default="appmax")
+    provider: Mapped[str] = mapped_column(String(32), nullable=False, default="eduzz", server_default="eduzz")
     idempotency_key: Mapped[str] = mapped_column(String(64), nullable=False)
     provider_customer_id: Mapped[str | None] = mapped_column(String(96))
     provider_order_id: Mapped[str | None] = mapped_column(String(96), unique=True)

@@ -1,4 +1,4 @@
-// Local browser tests: API responses and Appmax SDK are synthetic.
+// Local browser tests: API responses are synthetic; payment providers are never contacted.
 // All requests outside the local test origin are blocked.
 import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
@@ -271,29 +271,27 @@ test('document upload refreshes private list and removal restores the empty stat
   await page.context().close();
 });
 
-test('checkout renders before SDK and refresh never creates a payment',async()=>{
+test('Eduzz checkout status renders without provider SDK and refresh never creates a payment',async()=>{
   let reads=0;
   /** @type {string[]} */
   const mutations=[];
   const page=await localPage((path,request)=>{
     if(request.method()!=='GET')mutations.push(path);
-    if(path.endsWith('/checkout-config'))return json({enabled:true,external_id:'synthetic',script_url:'/synthetic-sdk.js',
+    if(path.endsWith('/checkout-config'))return json({enabled:true,provider:'eduzz',selected_provider:'eduzz',
       price_cents:990,billing_interval:'month',reason:null});
-    if(path==='/synthetic-sdk.js')return{status:200,contentType:'application/javascript',
-      body:"window.AppmaxScripts={init(options){window.syntheticSdkSawForm=Boolean(document.querySelector('[data-appmax-checkout]'));options.onIp({ip:'192.0.2.44'});}};"};
     if(path==='/api/v1/account/subscription/checkout/attempt-synthetic'){
-      reads++;return json({attempt_id:'attempt-synthetic',status:reads===1?'processing':'active',amount_cents:990});
+      reads++;return json({attempt_id:'attempt-synthetic',provider:'eduzz',status:reads===1?'processing':'active',amount_cents:990});
     }
   });
   await page.addInitScript(()=>localStorage.setItem('conecta-checkout-attempt','attempt-synthetic'));
   await page.goto(origin+'/conta/assinar');
   await page.getByRole('button',{name:'Atualizar situação do pedido'}).waitFor();
-  await page.waitForFunction(()=>'syntheticSdkSawForm' in window && window.syntheticSdkSawForm===true);
-  assert.equal(await page.getByRole('button',{name:'Pedido já preparado'}).isDisabled(),true);
+  assert.equal(await page.getByRole('button',{name:'Checkout já iniciado'}).isDisabled(),true);
+  assert.equal(await page.locator('[data-appmax-checkout]').count(),0);
   await page.getByRole('button',{name:'Atualizar situação do pedido'}).click();
   await page.getByText('Assinatura ativa. Seu acesso comercial foi atualizado.',{exact:true}).waitFor();
   assert.equal(reads,2);assert.deepEqual(mutations,[]);
-  assert.equal(await page.getByRole('button',{name:'Preparar cobrança →'}).count(),0);
+  assert.equal(await page.getByRole('button',{name:'Continuar para pagamento seguro →'}).count(),0);
 });
 
 

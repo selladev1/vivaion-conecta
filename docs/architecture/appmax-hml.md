@@ -1,5 +1,7 @@
 # Appmax HML e verificacao de cobrancas
 
+> **LEGADO / NÃO USAR PARA NOVAS VENDAS:** a decisão vigente é usar somente Eduzz. Este documento descreve a integração antiga para preservar contexto, dados e reconciliação de assinaturas preexistentes. Não configure credenciais, não homologue checkout Appmax e não inicie novas cobranças. Consulte `../EDUZZ_ONLY_POLICY.md`.
+
 ## Provedor
 
 A Appmax foi selecionada para o fluxo recorrente do Conecta porque documenta pausa temporaria com data final e retomada de assinatura. Isso e necessario para congelar a mensalidade enquanto um beneficio Vivaion estiver vigente.
