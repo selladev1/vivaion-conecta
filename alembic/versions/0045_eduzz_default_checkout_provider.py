@@ -3,7 +3,7 @@ from alembic import op
 import sqlalchemy as sa
 
 
-revision = "0045_eduzz_default_checkout_provider"
+revision = "0045_eduzz_default_provider"
 down_revision = "0044_cpf_match_fingerprint"
 branch_labels = None
 depends_on = None
