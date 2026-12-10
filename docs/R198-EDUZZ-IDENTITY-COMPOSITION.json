@@ -81,6 +81,43 @@
         "signup_client_in_synthetic_allowlist": false,
         "secrets_printed_or_copied": false,
         "runtime_registry_changed": false
+      },
+      "area_product_overlay_candidates": {
+        "status": "candidate only; no service or runtime apply",
+        "area_overlay": {
+          "path": "ops/r198-candidate-overlays/area-hml.env.example",
+          "sha256": "c4f395807e5f2d66a0d16d04edcde28b28b62da4d3151c5d0a9364023c673053"
+        },
+        "product_overlay": {
+          "path": "ops/r198-candidate-overlays/product-hml.env.example",
+          "sha256": "cfbf14f4fe83c5362525b315c49dd828aa4bf092d1a8c262db2fcc33912a27c9"
+        },
+        "validator": {
+          "path": "ops/r198-candidate-overlays/validate_overlays.py",
+          "sha256": "0120887756e39ce0fd5c4c9f02bd84ce5f35fa58b988ff85a7d1dcdb069a2b31",
+          "tests": "tests/test_r198_candidate_overlays.py: 3 passed"
+        },
+        "secret_files": [
+          {
+            "path": "/etc/vivaion/hml-r198/area-oidc-client-secrets.env",
+            "expected_mode": "0600 root:root",
+            "exists": false,
+            "values_in_candidate": false
+          },
+          {
+            "path": "/etc/vivaion/hml-r198/product-oidc-client-secrets.env",
+            "expected_mode": "0600 root:root",
+            "exists": false,
+            "values_in_candidate": false
+          }
+        ],
+        "oidc_enabled": false,
+        "area_rollout": "allowlist with empty user allowlist",
+        "cpf_match": false,
+        "cpf_index_ready": false,
+        "auto_provision": false,
+        "signup_client_included": false,
+        "applied": false
       }
     },
     "product_api": {
@@ -136,9 +173,10 @@
       },
       "runtime_registry_changed": false,
       "hml_overlay_status": {
-        "area": "not complete: exact HML issuer/client, OIDC_ENABLED, callback host, HML return/start host, rollout and closed allowlist are not pinned in candidate overlay",
-        "product": "not complete: exact HML issuer/client and OIDC_ENABLED are not pinned in candidate overlay",
-        "cpf": "keep matcher/index/auto-provision disabled for non-CPF prelinked pilot; signup client remains non-operational until index readiness is proven",
+        "area": "candidate overlay pins exact /identity issuer, HML callbacks, CALLBACK_HOST, Conecta HML start/host, explicit OIDC=0, allowlist rollout with no user, CPF matcher/index off; candidate only",
+        "product": "candidate overlay pins exact /identity issuer and Product callback/logout, explicit OIDC=0, CPF matcher/index/autoprovision off; candidate only",
+        "signup": "no signup overlay included; CPF matcher/index readiness is unknown and operational signup remains NO-GO",
+        "secret_values": "excluded; separate protected EnvironmentFile paths are referenced",
         "apply_performed": false
       }
     },
@@ -305,7 +343,7 @@
     "Final composed issuer-to-Product flow still needs the live candidate journey for existing account, eligible new account, idempotent benefit grant/revocation/re-consent, and Area legacy link without email matching/duplicate account. Local unit/contract tests do not replace this composed runtime gate.",
     "Personal pilot remains pending: account holder must complete normal email verification and MFA, review the client, and make the consent decision personally.",
     "Codex1's exact predecessor backups for every affected component/database, atomic switch, post-switch health checks, and automatic rollback rehearsal remain pending.",
-    "R198 overlays are not operationally complete: Area must pin the exact HML issuer, OIDC_ENABLED, allowed callback host, HML Conecta start/return host, rollout and a closed account allowlist; Product must pin OIDC_ENABLED and the same exact HML issuer/client contract. No overlay was applied.",
+    "Concrete Area and Product candidate overlays now pin the HML /identity issuer, exact HML callbacks, Area CALLBACK_HOST and Conecta HML start host, OIDC explicitly disabled, closed/empty Area allowlist, and CPF matcher/index/autoprovision disabled; files are candidate-only and secrets are external references. Runtime registration/callbacks, component composition, and personal pilot remain unvalidated; no overlay was applied.",
     "The CPF/signup client remains NO-GO: CPF matcher/index readiness has not been established. Keep CPF match, index writes, and automatic provisioning disabled; the no-CPF pilot is limited to an exact prelinked subject and does not prove first-account signup."
   ],
   "rollback_policy": "No DB downgrade or deletion. Before any future deployment, preserve exact prior service pointers/config and checksummed DB backups; deploy atomically with candidate-specific rollback to the exact predecessor. This document authorizes no apply.",
