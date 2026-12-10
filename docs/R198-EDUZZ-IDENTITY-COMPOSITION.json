@@ -200,7 +200,25 @@
       "artifact_sha256": "8029e31a1bc1aae4f055211f2c08b230131aded064d1262d4ad5da84fd0eb5bd",
       "identity_contract_source_archive_sha256": "c90654cfbea9935d601ad932d03764dd62cd19c19421b40a41b57912f1aeeccd",
       "compiled_link_module_sha256": "897902d0b902bbce222e4037c857de73d47e22c6724c9e0a794f59899c6bb89d",
-      "gap": "HML overlay and exact R198 runtime composition/rollback are not validated together"
+      "runtime_artifact": {
+        "path": "/nvme/vivaion-conecta-r198-candidate-20261209/qa-student-20261210/student-api-r198-qa-d5a65d55-8e5733e.tar.gz",
+        "sha256": "e233aeddff33146a6852e7a7fe05afd72366b15984d8c3c8716f78c835ed0a65",
+        "size_bytes": 63738347,
+        "manifest_member": "student-api-r198-qa/RUNTIME-MANIFEST.json",
+        "manifest_sha256": "96835c808104bd2d869e6e0db65c94b2f6e698e8d10b0f4aabce312d322cf4ee",
+        "source_base_commit": "d5a65d55cc5449a30833091bc2e836d35b3e0dc1",
+        "source_overlay_commit": "8e5733e73b90481c642ad4c84060d9ab17916091",
+        "source_overlay_tree": "f7846216fb3a7111cb0824a8512a929cb9d3b8a6",
+        "reused_r196_bundle_sha256": "f7cf2a36efa2ea3581be2c732680ba1db0290dab97c0462e283883e84a10c32b",
+        "workspace_lock_sha256": "3ad9e5357153160ae3fb39d21475f03061985ba611861f23a159d1a51693c6f4",
+        "backend_lock_sha256": "d505040f9a23c5969a119151786f9732827eb771573a7889bbeea98c563d0759",
+        "entrypoint": "backend/dist/index.js",
+        "pilot_migration": "db/migrations/20261209_001_student_hml_pilot_accounts.sql",
+        "provenance": "All eight overlay files match the pinned overlay archive and Git. All 418 dist files reused from the immutable R196 archive matched an offline npm run build of the exact overlay tree with Node 22.21.0 and TypeScript 5.9.3.",
+        "validation": "All 22945 regular file hashes checked after fresh extraction. The compiled Student route passed a loopback smoke with a synthetic in-memory database and IdP fixture: selected-account binding denied, exact prelinked identity accepted, and callback replay denied. The full entrypoint was syntax-checked.",
+        "deployable": false
+      },
+      "gap": "Student API module and route smoke passed. Full Student API startup on disposable PostgreSQL, the combined R198 runtime and coordinated rollback still need validation."
     },
     "eduzz_relay": {
       "source_commit": "ae0549597796f9e24a34de88b72afe3dd7ffb1ee",
