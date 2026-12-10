@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
 import uuid
 from urllib.parse import urlsplit
@@ -32,6 +33,11 @@ SYNTHETIC_PASSWORD = "disposable-only-password-2026"
 SYNTHETIC_PROVENANCE = "HML-SYNTHETIC-PRODUCT-E2E-01"
 IDENTITY_COMMIT = "b2ba58b3d23cba463dc468efb8bdc3f32e3f86d9"
 IDENTITY_ARCHIVE_SHA256 = "2d9038841817b173968fb6818c8b29f21e7616403e3b14c6b0b3e9dcc8ce4b21"
+STUDENT_COMMIT = "d5a65d55cc5449a30833091bc2e836d35b3e0dc1"
+STUDENT_ARCHIVE_SHA256 = "c90654cfbea9935d601ad932d03764dd62cd19c19421b40a41b57912f1aeeccd"
+STUDENT_LINK_MODULE_SHA256 = "897902d0b902bbce222e4037c857de73d47e22c6724c9e0a794f59899c6bb89d"
+STUDENT_TENANT_ID = "22222222-2222-4222-8222-222222222222"
+STUDENT_USER_ID = "33333333-3333-4333-8333-333333333333"
 
 
 def _verify_identity_candidate(source: str, archive: str) -> None:
@@ -50,6 +56,63 @@ def _verify_identity_candidate(source: str, archive: str) -> None:
         assert prefix == "vivaion-identity"
         candidate_file = source_path / relative
         assert hashlib.sha256(candidate_file.read_bytes()).hexdigest() == entry["sha256"]
+
+
+def _exercise_student_identity_contract(*, product_account_id: str, issuer: str, subject: str) -> dict[str, object]:
+    from pathlib import Path
+
+    archive_path = Path(os.environ["STUDENT_API_ARCHIVE"]).resolve()
+    module_path = Path(os.environ["STUDENT_IDENTITY_LINK_MODULE"]).resolve()
+    dependency_root = Path(os.environ["STUDENT_BACKEND_NODE_MODULES"]).resolve()
+    artifact_root = archive_path.parent / archive_path.name.removesuffix(".tar.gz")
+    release = json.loads((artifact_root / "RELEASE.json").read_text())
+    sums = (artifact_root / "SHA256SUMS").read_text().splitlines()
+    module_sum = next(
+        line.split()[0] for line in sums
+        if line.split(maxsplit=1)[1].strip() == "./dist/services/vivaion-student-identity-link.js"
+    )
+    assert hashlib.sha256(archive_path.read_bytes()).hexdigest() == STUDENT_ARCHIVE_SHA256
+    assert release["source_commit"] == STUDENT_COMMIT
+    assert module_sum == STUDENT_LINK_MODULE_SHA256
+    assert hashlib.sha256(module_path.read_bytes()).hexdigest() == STUDENT_LINK_MODULE_SHA256
+    assert dependency_root.is_dir()
+
+    runner = Path(__file__).parent / "fixtures" / "student_identity_contract_bridge.cjs"
+    runner_input = json.dumps({
+        "tenantId": STUDENT_TENANT_ID,
+        "studentUserId": STUDENT_USER_ID,
+        "productAccountId": product_account_id,
+        "issuer": issuer,
+        "subject": subject,
+    })
+    version_guard = "0" * 40
+    child_env = {
+        "PATH": os.environ.get("PATH", os.defpath),
+        "NODE_PATH": str(dependency_root),
+        "UNYOM_MANAGED_RELEASE_SHA": version_guard,
+        "APP_VERSION": version_guard,
+        "RELEASE_VERSION": version_guard,
+        "UNYOM_LOCAL_VALIDATION": "1",
+        "NODE_ENV": "test",
+        # Deliberately unusable; the injected in-memory DB fake is the only DB.
+        "DATABASE_URL": "postgresql://127.0.0.1:1/never_connect",
+    }
+    result = subprocess.run(
+        ["node", str(runner), str(module_path)],
+        input=runner_input, text=True, capture_output=True, check=False,
+        env=child_env, timeout=10,
+    )
+    assert result.returncode == 0, "Student contract adapter failed: " + result.stderr[-1000:]
+    outcome = json.loads(result.stdout)
+    assert outcome == {
+        "firstPersisted": True,
+        "sameLinkReplay": True,
+        "differentSubjectForSameStudentRejected": True,
+        "sameSubjectForDifferentStudentRejected": True,
+        "linkRows": 1,
+        "productAccountPresent": True,
+    }
+    return outcome
 
 
 def _import_identity_candidate(source: str):
@@ -265,8 +328,10 @@ def _product_callback(client, callback_url: str):
 
 
 @pytest.mark.skipif(
-    not os.getenv("IDENTITY_PROVIDER_SOURCE") or not os.getenv("IDENTITY_PROVIDER_ARCHIVE"),
-    reason="set source and archive paths to the pinned Identity candidate",
+    not os.getenv("IDENTITY_PROVIDER_SOURCE") or not os.getenv("IDENTITY_PROVIDER_ARCHIVE")
+    or not os.getenv("STUDENT_API_ARCHIVE") or not os.getenv("STUDENT_IDENTITY_LINK_MODULE")
+    or not os.getenv("STUDENT_BACKEND_NODE_MODULES"),
+    reason="set source/archive paths for the pinned Identity and Student candidates",
 )
 def test_real_identity_oidc_callback_preserves_exact_product_account_without_cpf(monkeypatch):
     from sqlalchemy import create_engine, select
@@ -333,6 +398,16 @@ def test_real_identity_oidc_callback_preserves_exact_product_account_without_cpf
             assert db.query(CommercialSubscription).count() == 0
             assert db.query(StudentBenefitLedgerEntry).count() == 0
             assert db.get(AccountSession, legacy_session_id) is not None
+
+        # Feed the exact issuer+subject emitted by Identity and accepted by the
+        # real Product callback into the pinned Student persistence contract.
+        # The Student adapter uses only an in-memory DB fake; this proves the
+        # canonical tuple contract, not a Student HTTP/JWT/network handoff.
+        student_contract = _exercise_student_identity_contract(
+            product_account_id=str(legacy_id), issuer=IDENTITY_ISSUER,
+            subject=SYNTHETIC_SUBJECT,
+        )
+        assert student_contract["linkRows"] == 1
 
         # The same one-use callback code is rejected on replay without writes.
         replay = _product_callback(client, callback_url)
