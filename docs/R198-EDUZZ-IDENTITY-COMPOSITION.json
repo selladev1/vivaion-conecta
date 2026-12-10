@@ -10,7 +10,7 @@
   "candidate_worktree": "/home/ubuntu/.codex/worktrees/eduzz-identity-combined-20261210/vivaion-conecta-product",
   "candidate_branch": "codex/eduzz-identity-combined-20261210",
   "candidate_source_commit": "6d5f7d39bbe6e29b7e021ff9856a8e34493a84e2",
-  "manifest_commit_before_this_file": "7e6488bebaa2903db3a5347d11c06ad2ba55bb31",
+  "manifest_commit_before_this_file": "f764c22b9e419de12298cece0fe3c92161126df4",
   "source_relationships": {
     "eduzz_only_commit": "52954d95c4698773c31fdd4576c8591dfe9301dc",
     "eduzz_commit_is_ancestor_of_candidate": true,
@@ -20,10 +20,10 @@
   },
   "components": {
     "area": {
-      "source_commit": "f9d636ca79c889078bd322b7d8654a7f21453ecf",
-      "artifact": "/nvme/vivaion-conecta-r198-candidate-20261209/area-r198-f9/area-f9d636c.tar.gz",
-      "artifact_sha256": "794f81826690e2504f50f29c7fb0fbf550a9f1fdf902719b44c85579d9243875",
-      "artifact_manifest_sha256": "edc208349794f56542fb019c27b30f90ef6e7c60ebbc317df9f0971e738eb061",
+      "source_commit": "a12acef832cf45422e4f589d3776bed7109ce737",
+      "artifact": "/nvme/vivaion-conecta-r198-candidate-20261209/qa-jornada-20261210/qa-composicao/area-f9d636c-logout-qa.tar.gz",
+      "artifact_sha256": "756dd57cb24097254e41eeccb4c1a2ba674070865ec1503728b0b0dc71f26ae4",
+      "artifact_manifest_sha256": "1b996bcef0b053244bdbb8208c11f2e8db46205724828f726a7f703acbd2cefc",
       "source_files": 9090,
       "contains_active_env_or_database_dump": false,
       "contains_user_uploads_or_private_documents": false,
@@ -48,7 +48,17 @@
           "sha256": "1f1c1e2e6a3b459021b59f29b130e34a46dc0405fb4f5cdf0721f563abe14123"
         }
       ],
-      "candidate_schema_application": "not performed; active Area migration provenance/revision not proven"
+      "candidate_schema_application": "not performed; active Area migration provenance/revision not proven",
+      "artifact_provenance": {
+        "size_bytes": 37310848,
+        "manifest_member": "AREA-LOGOUT-QA-MANIFEST.json",
+        "source_base_commit": "f9d636ca79c889078bd322b7d8654a7f21453ecf",
+        "source_patch_sha256": "3efcfd09e11150200cb8aa5f30956f7f7e51935a8f5b73212b5ed63d59afa6c0",
+        "provenance": "Reproducible Area QA artifact derived from the initial R198 Area archive and the reviewed three-file patch. All three changed archive members match the corresponding blobs in the pinned Area source commit.",
+        "validation": "35 focused tests passed from the extracted artifact, including explicit :443 issuer compatibility; 30 templates checked. Seven targets were healthy simultaneously in isolated HTTP/TLS and PostgreSQL; Identity, Area, Product and Student resolved the exact same synthetic issuer and subject. The marked HML synthetic session still receives Identity HTTP 401 for federated logout.",
+        "deployable": false,
+        "original_artifact_sha256": "794f81826690e2504f50f29c7fb0fbf550a9f1fdf902719b44c85579d9243875"
+      }
     },
     "identity": {
       "source_commit": "b2ba58b3d23cba463dc468efb8bdc3f32e3f86d9",
@@ -352,16 +362,16 @@
     "limitations": "these are separate/local evidence; not a composed HML runtime or personal pilot"
   },
   "release_gaps": [
-    "Product API Python runtime archive is now built and locally smoke-tested against a disposable PostgreSQL database; this does not validate the composed HML overlay, client registry, DB provenance/readiness, or atomic deployment/rollback.",
-    "Apache HML mounts /identity/ to 19641; the currently active Product issuer/discovery and synthetic authorization callback passed read-only/local checks. The root issuer on 19630 is a separate legacy route. The R198 registry and logout callback have not been exercised.",
+    "The composed runtime booted all seven pinned components in isolated TLS with disposable PostgreSQL. Production deployment, actual HML schema provenance and exact coordinated rollback remain pending.",
+    "The isolated R198 registry and mounted issuer were exercised across Area, Product and Student. The marked synthetic session preserves the restriction on federated logout. Normal federated logout, signed delivery and idempotent replay were verified with the final pinned Area artifact in a separate four-component disposable QA rehearsal.",
     "Identity migration objects matching 0011-0014 exist in the active HML catalog without a migration ledger; exact provenance is unknown. CPF index readiness is unknown. Require exact catalog-vs-DDL comparison, checksum backup, rollback rehearsal, and release-owner decision; never reapply 0014 blindly.",
     "Area and Student application schema revisions are not proven by alembic_version; compare their exact DDL/migration state against archives and database backups before any schema operation.",
-    "No single startup of the exact Area, Identity, Product API/Web, Student UI/API, and relay artifacts has passed. The Student UI route is served by an R182 launcher at inventory time, not the R198 3cb bundle; visual absence of the legacy panel must be verified on the final composed bundle.",
+    "All seven components started and answered in the same isolated rehearsal. The Student bundle also rendered successfully in the separate authenticated browser rehearsal. The shared HML host still serves earlier component versions.",
     "The Eduzz HMAC/inbox/idempotency/checkout/grant/revocation unit cases passed only in isolated SQLite/TestClient/mocked conditions; they do not prove an Eduzz-signed webhook or real offer reconciliation. Keep CONECTA_EDUZZ_CHECKOUT_HOMOLOGATED=false and checkout closed. External gate: Eduzz must provide a non-charged test invoice/subscription visible to the read API and its corresponding signed webhook; no external event or purchase was run.",
-    "Final composed issuer-to-Product flow still needs the live candidate journey for existing account, eligible new account, idempotent benefit grant/revocation/re-consent, and Area legacy link without email matching/duplicate account. Local unit/contract tests do not replace this composed runtime gate.",
+    "The isolated seven-component HTTP rehearsal proved one existing issuer+subject across Identity, Area, Product and Student, with the original Product account retained. Verify eligible signup and the composed benefits grant, revocation and re-consent separately.",
     "Personal pilot remains pending: account holder must complete normal email verification and MFA, review the client, and make the consent decision personally.",
-    "Codex1's exact predecessor backups for every affected component/database, atomic switch, post-switch health checks, and automatic rollback rehearsal remain pending.",
-    "Concrete Area and Product candidate overlays now pin the HML /identity issuer, exact HML callbacks, Area CALLBACK_HOST and Conecta HML start host, OIDC explicitly disabled, closed/empty Area allowlist, and CPF matcher/index/autoprovision disabled; files are candidate-only and secrets are external references. Runtime registration/callbacks, component composition, and personal pilot remain unvalidated; no overlay was applied.",
+    "The seven-target synthetic pointer rehearsal and the real isolated Product API rollback over schema 0045 passed. The full set of exact predecessor captures and composed runtime recovery remain pending.",
+    "The unchanged candidate overlays pin the HML /identity issuer and callbacks with OIDC and provisioning disabled by default. Only separately scoped synthetic overlays were enabled during the isolated runtime rehearsal. Shared HML and personal pilot are pending.",
     "The CPF/signup client remains NO-GO: CPF matcher/index readiness has not been established. Keep CPF match, index writes, and automatic provisioning disabled; the no-CPF pilot is limited to an exact prelinked subject and does not prove first-account signup."
   ],
   "rollback_policy": "No DB downgrade or deletion. Before any future deployment, preserve exact prior service pointers/config and checksummed DB backups; deploy atomically with candidate-specific rollback to the exact predecessor. This document authorizes no apply.",
