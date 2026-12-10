@@ -1,0 +1,42 @@
+{
+  "status": "preliminary",
+  "deployable": false,
+  "scope": "Eduzz as sole new checkout provider plus authenticated Vivaion identity linking, including the tested Student issuer-subject persistence contract",
+  "repository": "vivaion-conecta-product",
+  "worktree_branch": "codex/eduzz-identity-combined-20261210",
+  "source_revisions": {
+    "eduzz_only_product": {
+      "commit": "52954d95c4698773c31fdd4576c8591dfe9301dc",
+      "relationship": "ancestor of combined source"
+    },
+    "combined_product_and_identity_link": {
+      "commit": "6d5f7d39bbe6e29b7e021ff9856a8e34493a84e2",
+      "tree": "e56b28114ff3f27f38b8e37f6d99ed5ae8b8c0f3"
+    },
+    "identity_provider_candidate": {
+      "commit": "b2ba58b3d23cba463dc468efb8bdc3f32e3f86d9",
+      "archive_sha256": "2d9038841817b173968fb6818c8b29f21e7616403e3b14c6b0b3e9dcc8ce4b21"
+    },
+    "student_identity_link_contract": {
+      "source_commit": "d5a65d55cc5449a30833091bc2e836d35b3e0dc1",
+      "archive_sha256": "c90654cfbea9935d601ad932d03764dd62cd19c19421b40a41b57912f1aeeccd",
+      "compiled_module_sha256": "897902d0b902bbce222e4037c857de73d47e22c6724c9e0a794f59899c6bb89d"
+    }
+  },
+  "ancestry": {
+    "merge_base_eduzz_and_combined": "52954d95c4698773c31fdd4576c8591dfe9301dc",
+    "eduzz_commit_is_ancestor": true,
+    "preexisting_worktrees_modified": false
+  },
+  "validation": {
+    "command": "pytest -q tests/test_vivaion_oidc_identity_provider_integration.py tests/test_vivaion_identity_resolution.py tests/test_vivaion_oidc_flow.py tests/test_vivaion_oidc_config.py tests/test_eduzz_api.py tests/test_eduzz_checkout.py tests/test_eduzz_webhook.py tests/test_eduzz_reconciliation.py tests/test_benefits_billing_regressions.py --tb=short",
+    "result": "118 passed, 2 warnings",
+    "environment": "isolated local Python virtualenv; disposable/in-memory test fixtures; no HML or production services/databases"
+  },
+  "limits": [
+    "Student evidence covers canonical issuer-subject persistence contract through the compiled helper, not Student HTTP/JWT/network handoff.",
+    "No public-provider live checkout or real charge was performed.",
+    "No HML or production runtime, database, configuration, or credentials were changed.",
+    "This manifest is a source/test composition record, not an immutable deployment artifact."
+  ]
+}
