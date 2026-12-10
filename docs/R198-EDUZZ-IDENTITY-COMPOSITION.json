@@ -35,9 +35,18 @@
         "validation": "npm ls --omit=dev --depth=0: 20 production dependencies; 30 EJS templates; 81 passed, 1 skipped"
       },
       "schema_files_in_archive": [
-        {"file": "20261201_area_vivaion_identity_links.sql", "sha256": "41bb814052525c8f957681f2d7a1af951d6b8e8e603208205d6c332a5bdb0411"},
-        {"file": "20261202_area_vivaion_logout_events.sql", "sha256": "57fcfaf57b06c3d9c6d729045fdb5d75279e8503d03d4ff2804f118237c0917f"},
-        {"file": "20261204_area_identity_cpf_match_index.sql", "sha256": "1f1c1e2e6a3b459021b59f29b130e34a46dc0405fb4f5cdf0721f563abe14123"}
+        {
+          "file": "20261201_area_vivaion_identity_links.sql",
+          "sha256": "41bb814052525c8f957681f2d7a1af951d6b8e8e603208205d6c332a5bdb0411"
+        },
+        {
+          "file": "20261202_area_vivaion_logout_events.sql",
+          "sha256": "57fcfaf57b06c3d9c6d729045fdb5d75279e8503d03d4ff2804f118237c0917f"
+        },
+        {
+          "file": "20261204_area_identity_cpf_match_index.sql",
+          "sha256": "1f1c1e2e6a3b459021b59f29b130e34a46dc0405fb4f5cdf0721f563abe14123"
+        }
       ],
       "candidate_schema_application": "not performed; active Area migration provenance/revision not proven"
     },
@@ -47,8 +56,14 @@
       "artifact_sha256": "2d9038841817b173968fb6818c8b29f21e7616403e3b14c6b0b3e9dcc8ce4b21",
       "manifest_sha256": "9d649716ee8abcefb3ec660e0ab2a7ed6cc038ce228e5401d76c093c5c49209d",
       "candidate_migrations": [
-        {"id": "0013_pairwise_cpf_match_fingerprints.sql", "sha256": "a1e8a91b6d016b8f232b3ec90d39a72bee4ceeef4b4fd3021127915b2ffd1292"},
-        {"id": "0014_hml_synthetic_test_accounts.sql", "sha256": "ef7b18366cd8dc53d7d4b02360fc82887b171e4f06bf669346ed8afe8c050689"}
+        {
+          "id": "0013_pairwise_cpf_match_fingerprints.sql",
+          "sha256": "a1e8a91b6d016b8f232b3ec90d39a72bee4ceeef4b4fd3021127915b2ffd1292"
+        },
+        {
+          "id": "0014_hml_synthetic_test_accounts.sql",
+          "sha256": "ef7b18366cd8dc53d7d4b02360fc82887b171e4f06bf669346ed8afe8c050689"
+        }
       ],
       "active_identity_db_observation": "HML catalog has objects matching migration changes 0011-0014; alembic_version/migration ledger absent, exact provenance unknown. Do not reapply 0014 blindly.",
       "cpf_index_data_readiness": "unknown; no account/CPF rows queried in this inventory",
@@ -96,6 +111,35 @@
         "new_account_requires_verified_pairwise_cpf_and_ready_index": true,
         "auto_provision_default": "off; explicit configuration required",
         "benefit_or_professional_profile_on_identity_signup": false
+      },
+      "runtime_artifact": {
+        "path": "/nvme/vivaion-conecta-r198-candidate-20261209/runtime-stage-6d5f7d3/product-api-runtime-6d5f7d3.tar.gz",
+        "sha256": "8d8c49f076d9e4c2385b10f0fb7941bf82aea32c5ae7d1b66ab41a3c3cb172a2",
+        "size_bytes": 65932991,
+        "manifest_path": "/nvme/vivaion-conecta-r198-candidate-20261209/runtime-stage-6d5f7d3/runtime-release-6d5f7d3/RUNTIME-MANIFEST.json",
+        "manifest_sha256": "9fb811e4dbe02bf9987e29e6a701f1f97bb958e6fff2f956b117b710e12b33df",
+        "lock_sha256": "0a8cb9eadd144a2e47abb0c3c22f5af4a6e39e2d54920f24e52ee216bd541314",
+        "packaging": "exact source commit plus offline locked Python venv; release archive chmod 0444; candidate-only",
+        "runtime_validation": {
+          "pip_check": "passed",
+          "imports": "passed",
+          "uvicorn": "0.48.0",
+          "alembic": "1.20.1",
+          "database": "disposable PostgreSQL 17.6, unix socket only, database connects_runtime_6d5f7d3; inet_server_addr=NULL",
+          "schema": "0045_eduzz_default_provider",
+          "startup": "passed with APP_ENV=test, APP_ORIGINS=http://127.0.0.1:18976; bind 127.0.0.1 only",
+          "healthz": "200 status=ok",
+          "readyz": "200 status=ready schema_current=true",
+          "cleanup": "database, cluster, API listener removed"
+        },
+        "deployable": false
+      },
+      "runtime_registry_changed": false,
+      "hml_overlay_status": {
+        "area": "not complete: exact HML issuer/client, OIDC_ENABLED, callback host, HML return/start host, rollout and closed allowlist are not pinned in candidate overlay",
+        "product": "not complete: exact HML issuer/client and OIDC_ENABLED are not pinned in candidate overlay",
+        "cpf": "keep matcher/index/auto-provision disabled for non-CPF prelinked pilot; signup client remains non-operational until index readiness is proven",
+        "apply_performed": false
       }
     },
     "product_web": {
@@ -132,15 +176,63 @@
     "vhost": "conecta-hml.vivaion.com.br",
     "apache_config": "/etc/apache2/sites-enabled/conecta-hml-integrated-r180.conf",
     "routes": {
-      "identity_mounted_prefix": {"path": "/identity/", "target": "127.0.0.1:19641", "unit": "vivaion-identity-hml-isolated-r32.service"},
-      "legacy_root_oidc_endpoints": {"path_prefixes": ["/.well-known/openid-configuration", "/authorize", "/token", "/userinfo", "/consent", "/login"], "target": "127.0.0.1:19630", "status": "legacy root issuer kept separate from mounted /identity issuer"},
-      "area": {"path": "/ and /conecta/vivaion/start", "target": "127.0.0.1:19640", "unit": "vivaion-area-hml-cpfmatch-r16.service"},
-      "student_ui": {"path_prefixes": ["/student/", "/student-hml/", "/assets/"], "target": "127.0.0.1:19867", "unit": "vivaion-student-web-hml-candidate-r14.service", "running_code_evidence": "launcher path identifies R182 static server; R198 UI archive not proven active"},
-      "student_api": {"path_prefixes": ["/api/student/", "/api/student-sso/", "/api/auth/"], "target": "127.0.0.1:19636", "unit": "vivaion-student-api-hml-candidate-r14.service"},
-      "product_api": {"path_prefix": "/api/v1/", "target": "127.0.0.1:19637", "unit": "vivaion-conecta-api-hml-cpfmatch-r15.service"},
-      "product_web": {"path_prefix": "/conecta/", "target": "127.0.0.1:19635/conecta/", "unit": "vivaion-conecta-web-hml-candidate-r14.service"}
+      "identity_mounted_prefix": {
+        "path": "/identity/",
+        "target": "127.0.0.1:19641",
+        "unit": "vivaion-identity-hml-isolated-r32.service"
+      },
+      "legacy_root_oidc_endpoints": {
+        "path_prefixes": [
+          "/.well-known/openid-configuration",
+          "/authorize",
+          "/token",
+          "/userinfo",
+          "/consent",
+          "/login"
+        ],
+        "target": "127.0.0.1:19630",
+        "status": "legacy root issuer kept separate from mounted /identity issuer"
+      },
+      "area": {
+        "path": "/ and /conecta/vivaion/start",
+        "target": "127.0.0.1:19640",
+        "unit": "vivaion-area-hml-cpfmatch-r16.service"
+      },
+      "student_ui": {
+        "path_prefixes": [
+          "/student/",
+          "/student-hml/",
+          "/assets/"
+        ],
+        "target": "127.0.0.1:19867",
+        "unit": "vivaion-student-web-hml-candidate-r14.service",
+        "running_code_evidence": "launcher path identifies R182 static server; R198 UI archive not proven active"
+      },
+      "student_api": {
+        "path_prefixes": [
+          "/api/student/",
+          "/api/student-sso/",
+          "/api/auth/"
+        ],
+        "target": "127.0.0.1:19636",
+        "unit": "vivaion-student-api-hml-candidate-r14.service"
+      },
+      "product_api": {
+        "path_prefix": "/api/v1/",
+        "target": "127.0.0.1:19637",
+        "unit": "vivaion-conecta-api-hml-cpfmatch-r15.service"
+      },
+      "product_web": {
+        "path_prefix": "/conecta/",
+        "target": "127.0.0.1:19635/conecta/",
+        "unit": "vivaion-conecta-web-hml-candidate-r14.service"
+      }
     },
-    "active_area_public_domain": {"host": "areadoaluno.vivaion.com.br", "target": "127.0.0.1:5000", "classification": "production path; not candidate HML route"},
+    "active_area_public_domain": {
+      "host": "areadoaluno.vivaion.com.br",
+      "target": "127.0.0.1:5000",
+      "classification": "production path; not candidate HML route"
+    },
     "eduzz_relay": {
       "unit": "vivaion-conecta-eduzz-relay-hml.service",
       "active_pid_observed": true,
@@ -155,10 +247,34 @@
     "observed_ports_are_read_only_inventory_not_authorization_to_switch": true
   },
   "database_targets_readonly": {
-    "product": {"database": "conecta_integration_r82", "host": "127.0.0.1", "port": 55432, "source_path": "/srv/vivaion-dev/hml-releases/conecta-unified-r197-c07a9e4-retry10-20261209/product-api.env", "schema_revision": "0045_eduzz_default_provider"},
-    "identity": {"database": "vivaion_identity_path_hml_r190", "host": "127.0.0.1", "port": 55432, "source_path": "/srv/vivaion-dev/sandboxes/identity-path-hml-r190-isolated/identity.env", "schema_revision": "no ledger; objects matching 0011-0014 present; migration provenance unknown"},
-    "area": {"database": "area_integration_r82", "host": "127.0.0.1", "port": 55432, "source_path": "/srv/vivaion-dev/sandboxes/identity-runtime-r82/area-r164.env", "schema_revision": "no alembic_version; app-specific migration state not verified"},
-    "student": {"database": "student_integration_r82", "host": "127.0.0.1", "port": 55432, "source_path": "/srv/vivaion-dev/sandboxes/identity-runtime-r82/student.env", "schema_revision": "no alembic_version; app-specific migration state not verified"}
+    "product": {
+      "database": "conecta_integration_r82",
+      "host": "127.0.0.1",
+      "port": 55432,
+      "source_path": "/srv/vivaion-dev/hml-releases/conecta-unified-r197-c07a9e4-retry10-20261209/product-api.env",
+      "schema_revision": "0045_eduzz_default_provider"
+    },
+    "identity": {
+      "database": "vivaion_identity_path_hml_r190",
+      "host": "127.0.0.1",
+      "port": 55432,
+      "source_path": "/srv/vivaion-dev/sandboxes/identity-path-hml-r190-isolated/identity.env",
+      "schema_revision": "no ledger; objects matching 0011-0014 present; migration provenance unknown"
+    },
+    "area": {
+      "database": "area_integration_r82",
+      "host": "127.0.0.1",
+      "port": 55432,
+      "source_path": "/srv/vivaion-dev/sandboxes/identity-runtime-r82/area-r164.env",
+      "schema_revision": "no alembic_version; app-specific migration state not verified"
+    },
+    "student": {
+      "database": "student_integration_r82",
+      "host": "127.0.0.1",
+      "port": 55432,
+      "source_path": "/srv/vivaion-dev/sandboxes/identity-runtime-r82/student.env",
+      "schema_revision": "no alembic_version; app-specific migration state not verified"
+    }
   },
   "policy_flags_and_checkout": {
     "candidate_clients_added": 3,
@@ -180,16 +296,17 @@
     "limitations": "these are separate/local evidence; not a composed HML runtime or personal pilot"
   },
   "release_gaps": [
-    "Combined Product artifact is a hash-pinned Git source tar only; still needs a controlled runtime release build with pinned dependencies and startup verification under the target service account. The older Product API R198 archive (e2cf) predates the final no-CPF authenticated-link code and must not be promoted as combined Product API.",
-    "Apache HML mounts /identity/ to 19641; current Product issuer/discovery and synthetic authorization callback have passed read-only/synthetic checks. Root issuer endpoints on 19630 are a separate legacy route. R198 registry runtime and logout callback remain untested.",
+    "Product API Python runtime archive is now built and locally smoke-tested against a disposable PostgreSQL database; this does not validate the composed HML overlay, client registry, DB provenance/readiness, or atomic deployment/rollback.",
+    "Apache HML mounts /identity/ to 19641; the currently active Product issuer/discovery and synthetic authorization callback passed read-only/local checks. The root issuer on 19630 is a separate legacy route. The R198 registry and logout callback have not been exercised.",
     "Identity migration objects matching 0011-0014 exist in the active HML catalog without a migration ledger; exact provenance is unknown. CPF index readiness is unknown. Require exact catalog-vs-DDL comparison, checksum backup, rollback rehearsal, and release-owner decision; never reapply 0014 blindly.",
-    "Active Product issuer configuration uses the mounted /identity issuer; read-only discovery on Identity R32:19641 and synthetic unauthenticated authorization with the Product callback were accepted. The root OIDC endpoints on 19630 remain a separate legacy issuer. R198 candidate registry has not been exercised in runtime, and the logout callback remains untested; /identity root-page 404 is not a discovery/authorization failure.",
     "Area and Student application schema revisions are not proven by alembic_version; compare their exact DDL/migration state against archives and database backups before any schema operation.",
     "No single startup of the exact Area, Identity, Product API/Web, Student UI/API, and relay artifacts has passed. The Student UI route is served by an R182 launcher at inventory time, not the R198 3cb bundle; visual absence of the legacy panel must be verified on the final composed bundle.",
-    "Active relay R197 forwards to API port 19637, but candidate Product receiver HMAC/config alignment and a real Eduzz sandbox offer/webhook cycle are unverified. Candidate shadow port 18094 is not listening. Keep checkout fail-closed and do not perform real charges.",
+    "The Eduzz HMAC/inbox/idempotency/checkout/grant/revocation unit cases passed only in isolated SQLite/TestClient/mocked conditions; they do not prove an Eduzz-signed webhook or real offer reconciliation. Keep CONECTA_EDUZZ_CHECKOUT_HOMOLOGATED=false and checkout closed. External gate: Eduzz must provide a non-charged test invoice/subscription visible to the read API and its corresponding signed webhook; no external event or purchase was run.",
     "Final composed issuer-to-Product flow still needs the live candidate journey for existing account, eligible new account, idempotent benefit grant/revocation/re-consent, and Area legacy link without email matching/duplicate account. Local unit/contract tests do not replace this composed runtime gate.",
     "Personal pilot remains pending: account holder must complete normal email verification and MFA, review the client, and make the consent decision personally.",
-    "Codex1's exact predecessor backups for every affected component/database, atomic switch, post-switch health checks, and automatic rollback rehearsal remain pending."
+    "Codex1's exact predecessor backups for every affected component/database, atomic switch, post-switch health checks, and automatic rollback rehearsal remain pending.",
+    "R198 overlays are not operationally complete: Area must pin the exact HML issuer, OIDC_ENABLED, allowed callback host, HML Conecta start/return host, rollout and a closed account allowlist; Product must pin OIDC_ENABLED and the same exact HML issuer/client contract. No overlay was applied.",
+    "The CPF/signup client remains NO-GO: CPF matcher/index readiness has not been established. Keep CPF match, index writes, and automatic provisioning disabled; the no-CPF pilot is limited to an exact prelinked subject and does not prove first-account signup."
   ],
   "rollback_policy": "No DB downgrade or deletion. Before any future deployment, preserve exact prior service pointers/config and checksummed DB backups; deploy atomically with candidate-specific rollback to the exact predecessor. This document authorizes no apply.",
   "production_state": "not touched"
