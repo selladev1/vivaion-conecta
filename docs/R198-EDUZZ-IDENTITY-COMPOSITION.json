@@ -61,14 +61,19 @@
       },
       "canonical_handoff_overlay": {
         "path": "/nvme/vivaion-conecta-r198-candidate-20261209/qa-operacao-20261210/r198-handoff-delta/area-student-sso-allowlist-overlay.tar.gz",
-        "sha256": "308f4f0be235c3d3ee3406307d533e33bdecb730b166765c871faeb9786e0737",
+        "sha256": "eef16f944f0c1f17bda16c8451fac5cee418b1845c70bdccdaa724d62fa719c7",
         "base_artifact_sha256": "756dd57cb24097254e41eeccb4c1a2ba674070865ec1503728b0b0dc71f26ae4",
         "archive_member": "area/modules/studentSso.js",
-        "base_module_sha256": "7f6627df55d153740d42057849cb76ff8efdc3f96107cb6e1d8e9b83daa9b11e",
-        "output_module_sha256": "bfac03eb3f50c2cae3f14aab47a3a41c6030d474899302fd2d0d0a36ae7ac034",
-        "patch_sha256": "97a51e9f901c187a70620dafb53bb67e301163f8f6501bc0464d2246c7f18988",
+        "base_module_sha256": "701966a2069a0696d3a273fe93207e47adb3a625531dbd6c23c81e240d0acdba",
+        "output_module_sha256": "596c499a91f7545a1c82bb42085cc2c943d41680fd1933ca19fba824f93dae6b",
+        "patch_sha256": "631b2e64802f9d1e28ab5c71d24cfcbdeab989fa3166c00a5124b59a621de5cf",
         "extraction_test": "PASS: exact base plus overlay extraction produced the recorded output hash.",
-        "extraction_contract": "Extract archive member area/modules/studentSso.js to the Area archive root with no path stripping."
+        "extraction_contract": "Extract archive member area/modules/studentSso.js to the Area archive root with no path stripping.",
+        "source_branch": "codex/area-r198-allowlist-hardening-20261211",
+        "source_commit": "36660eab6782d8d3b1890ba2a27cab24c64dc17e",
+        "overlay_manifest_sha256": "ecc680acb738fcd54f4eaa3a8719dee35a53e7c2ac24c55572eea568a5bc976c",
+        "behavior": "Canonical SSO requires strict flag=1, exact rollout=allowlist and a complete nonempty list of valid positive signed-bigint RAs containing the authenticated user RA. Missing, unknown, empty, malformed and unselected cases retain legacy RA SSO. Auto-provision remains off.",
+        "focused_tests": "28 passed, 0 failed"
       }
     },
     "identity": {
@@ -427,7 +432,8 @@
     "The seven-target synthetic pointer rehearsal and the real isolated Product API rollback over schema 0045 passed. The full set of exact predecessor captures and composed runtime recovery remain pending.",
     "The unchanged candidate overlays pin the HML /identity issuer and callbacks with OIDC and provisioning disabled by default. Only separately scoped synthetic overlays were enabled during the isolated runtime rehearsal. Shared HML and personal pilot are pending.",
     "The CPF/signup client remains NO-GO: CPF matcher/index readiness has not been established. Keep CPF match, index writes, and automatic provisioning disabled; the no-CPF pilot is limited to an exact prelinked subject and does not prove first-account signup.",
-    "The production handoff deltas are reconciled into candidate pins and the focused browser handoff passes, but the final composed runtime and Codex1 full failure-triggered rollback operator remain unvalidated; no HML/production apply was performed."
+    "The production handoff deltas are reconciled into candidate pins and the focused browser handoff passes, but the final composed runtime and Codex1 full failure-triggered rollback operator remain unvalidated; no HML/production apply was performed.",
+    "The Area canonical handoff delta is now explicitly gated by a fully valid nonempty RA allowlist. Its focused tests and exact-pin browser smoke passed; this does not clear the independent HML schema, complete rollback or personal pilot gates."
   ],
   "rollback_policy": "No DB downgrade or deletion. Before any future deployment, preserve exact prior service pointers/config and checksummed DB backups; deploy atomically with candidate-specific rollback to the exact predecessor. This document authorizes no apply.",
   "production_state": "not touched",
@@ -442,7 +448,7 @@
   },
   "handoff_delta_receipt": {
     "path": "/nvme/vivaion-conecta-r198-candidate-20261209/R198-HANDOFF-DELTA-RECEIPT.json",
-    "sha256": "bb696a300887516c0c099aea1406efb4f37e768960bf5f0840bdf2edb72e7872",
+    "sha256": "a3164ee215979ccaec701375dcc32db605b8345b835a68cc8dee8c0ae0748c37",
     "status": "candidate inventory only; not a deployment authorization"
   },
   "focused_browser_handoff_validation": {
@@ -451,7 +457,7 @@
     "fixture_sha256": "5c536bd89eabaa18db9e70a2217b53f1cd836f8f9fec0b8f7ba2889532ba0cfb",
     "pins": {
       "area_base_sha256": "756dd57cb24097254e41eeccb4c1a2ba674070865ec1503728b0b0dc71f26ae4",
-      "area_overlay_sha256": "308f4f0be235c3d3ee3406307d533e33bdecb730b166765c871faeb9786e0737",
+      "area_overlay_sha256": "eef16f944f0c1f17bda16c8451fac5cee418b1845c70bdccdaa724d62fa719c7",
       "student_ui_base_sha256": "8b9e98b40e0d7654aea4b9aeaf1d30e3206b95459fe32df8667b0e455e4794c4",
       "student_ui_overlay_sha256": "140487fd1731f43e34bc10c57f6f3ecaf835955767c946fab3131aeae7fef680",
       "student_api_runtime_sha256": "e233aeddff33146a6852e7a7fe05afd72366b15984d8c3c8716f78c835ed0a65",
@@ -466,19 +472,20 @@
       "canonical fragment removed after consume",
       "same synthetic existing Student and exact issuer+subject link",
       "one fetch per handoff",
-      "non-loopback browser traffic blocked"
+      "non-loopback browser traffic blocked",
+      "Area canonical handoff is restricted to the explicit complete valid RA allowlist; invalid and unselected configurations retain legacy RA SSO."
     ],
     "listener": "127.0.0.1 ephemeral",
     "database": "synthetic in-memory fixture; DATABASE_URL absent",
-    "result_summary": "PASS; no real identity, student account, consent, opt-in, external network or service used.",
-    "final_log_path": "/nvme/vivaion-conecta-r198-candidate-20261209/qa-operacao-20261210/pilot-browser-handoff/browser-handoff-final.log",
-    "final_log_sha256": "f06bad8f4c136b99b19dfdf109b42f5ed23ef7977e7b54a396dd4d3ccbe6c386",
+    "result_summary": "PASS with updated Area allowlist-hardening overlay and exact pinned Student UI/API artifacts; synthetic identities, in-memory fixture, loopback only, external network blocked.",
+    "final_log_path": "/nvme/vivaion-conecta-r198-candidate-20261209/qa-operacao-20261210/pilot-browser-handoff-allowlist-20261211/browser-handoff-final.log",
+    "final_log_sha256": "922a4313cb9b8c800e2440de49fbff34f1715e9f302d2c44055ede8f6022d730",
     "exact_overlay_extraction": {
       "area": {
         "archive_member": "area/modules/studentSso.js",
         "extract_to": "Area archive root",
         "strip_components": 0,
-        "verified_output_sha256": "bfac03eb3f50c2cae3f14aab47a3a41c6030d474899302fd2d0d0a36ae7ac034"
+        "verified_output_sha256": "596c499a91f7545a1c82bb42085cc2c943d41680fd1933ca19fba824f93dae6b"
       },
       "student_ui": {
         "archive_member_prefix": "student-ui/dist-student-app/*",
@@ -499,7 +506,8 @@
     "run_history": [
       "An earlier diagnostic run returned 500 because test-only middleware referenced `res` after naming its parameter `_res`; this fixture error was corrected.",
       "An earlier wait poll raced with page navigation; the final harness waits for the exact loopback origin and /student path, then verifies localStorage and both endpoint HTTP 200 responses.",
-      "Final run on exact extracted base archives plus overlays passed; external browser traffic was blocked."
+      "Final run on exact extracted base archives plus overlays passed; external browser traffic was blocked.",
+      "2026-12-11 allowlist hardening: 28 focused Area tests and exact-pin browser smoke passed; no HML, production, DB, account, consent or opt-in was used."
     ]
   }
 }
