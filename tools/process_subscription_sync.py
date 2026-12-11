@@ -368,6 +368,8 @@ def main() -> None:
     engine = create_product_engine()
     try:
         session_factory = create_session_factory(engine)
+        from app.services.eduzz_trial import expire_trials, trial_access_enabled
+        trial_results = {'trials_expired': expire_trials(session_factory)} if trial_access_enabled() else {}
         appmax_enabled = appmax_sync_enabled()
         eduzz_reactivation_enabled = eduzz_api.reactivation_enabled()
         eduzz_cancellation_enabled = eduzz_api.cancellation_processing_enabled()
@@ -377,7 +379,7 @@ def main() -> None:
                 pending = int(db.scalar(select(func.count()).select_from(CommercialSubscriptionOperation).where(
                     CommercialSubscriptionOperation.status.in_(("queued", "retry")),
                 )) or 0)
-            print(json.dumps({"enabled": False, "pending": pending, "processed": 0}, sort_keys=True))
+            print(json.dumps({"enabled": False, "pending": pending, "processed": 0, **trial_results}, sort_keys=True))
             return
         enabled_providers = tuple(
             provider for provider, enabled in (("appmax", appmax_enabled), ("eduzz", eduzz_enabled)) if enabled
@@ -410,7 +412,7 @@ def main() -> None:
         print(json.dumps({"enabled": True, "appmax_enabled": appmax_enabled,
                           "eduzz_reactivation_enabled": eduzz_reactivation_enabled,
                           "eduzz_cancellation_enabled": eduzz_cancellation_enabled,
-                          "accounts_with_benefit": reconciled,
+                          "accounts_with_benefit": reconciled, **trial_results,
                           "processed": len(ids), "outcomes": outcomes}, sort_keys=True))
     finally:
         engine.dispose()

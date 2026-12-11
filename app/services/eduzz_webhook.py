@@ -1,9 +1,9 @@
 """Isolated Eduzz HML event inbox for Vivaion Conecta.
 
 This receiver verifies the original-body HMAC and durably stores only a
-PII-minimized event envelope. It deliberately does not grant subscriptions,
-benefits, or access; those require a verified checkout-to-account mapping and
-provider reconciliation.
+PII-minimized event envelope. Paid access requires administrative reconciliation. Optional trial access
+requires the explicit feature gate, a signed checkout reference and provider
+read verification before the dedicated reconciler grants a bounded entitlement.
 """
 from __future__ import annotations
 
@@ -20,7 +20,15 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
-from app.db.models import CommercialCheckoutAttempt, ProviderEvent
+from app.db.models import CommercialCheckoutAttempt, CommercialSubscription, ProviderEvent
+from app.services.eduzz_trial import reconcile_trial_event, trial_access_enabled
+
+async def apply_verified_trial(factory, event_id):
+    try:
+        return await reconcile_trial_event(factory, event_id)
+    except Exception:
+        raise HTTPException(status_code=503, detail="Verificação do trial Eduzz temporariamente indisponível") from None
+
 
 router = APIRouter()
 EDUZZ_CONECTA_PRODUCT_ID = "3161694"
@@ -212,6 +220,7 @@ async def receive_eduzz_event(request: Request):
             if existing is not None:
                 if not hmac.compare_digest(existing.payload_sha256, event_hash):
                     raise HTTPException(status_code=409, detail="ID de evento Eduzz reutilizado")
+                await apply_verified_trial(session_factory, event_id)
                 return JSONResponse({"ok": True, "duplicate": True}, status_code=200)
 
             contract_id = envelope.get("contract_id")
@@ -241,9 +250,17 @@ async def receive_eduzz_event(request: Request):
                             CommercialCheckoutAttempt.provider_subscription_id == contract_id,
                             CommercialCheckoutAttempt.id != attempt.id,
                         ).limit(1)) if contract_id else None
+                        if conflict is None and contract_id and trial_access_enabled():
+                            conflict = session.scalar(select(CommercialSubscription.id).where(
+                                CommercialSubscription.provider == "eduzz",
+                                CommercialSubscription.provider_subscription_id == contract_id,
+                                CommercialSubscription.account_id != attempt.account_id,
+                            ).limit(1))
                         if conflict is not None:
                             envelope["checkout_reference_status"] = "contract_conflict"
                         else:
+                            if trial_access_enabled() and attempt.status == "payment_pending" and event_name in {"myeduzz.contract_created", "myeduzz.contract_updated"}:
+                                envelope["trial_checkout_eligible"] = True
                             if contract_id:
                                 attempt.provider_subscription_id = contract_id
                             if attempt.status in {"initiating", "payment_pending", "authorized"}:
@@ -291,6 +308,7 @@ async def receive_eduzz_event(request: Request):
                     # A concurrent checkout binding can fail before this event is stored.
                     raise
                 if hmac.compare_digest(existing.payload_sha256, event_hash):
+                    await apply_verified_trial(session_factory, event_id)
                     return JSONResponse({"ok": True, "duplicate": True}, status_code=200)
                 raise HTTPException(status_code=409, detail="Evento Eduzz em conflito") from None
     except HTTPException:
@@ -299,4 +317,5 @@ async def receive_eduzz_event(request: Request):
         # Do not log provider payloads or buyer data. A 503 lets Eduzz retry.
         raise HTTPException(status_code=503, detail="Não foi possível registrar o evento Eduzz") from None
 
-    return JSONResponse({"ok": True, "status": "received", "entitlement_applied": False}, status_code=202)
+    applied = await apply_verified_trial(session_factory, event_id)
+    return JSONResponse({"ok": True, "status": "received", "entitlement_applied": applied}, status_code=202)
