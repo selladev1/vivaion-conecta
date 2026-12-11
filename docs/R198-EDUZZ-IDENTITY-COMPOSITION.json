@@ -5,12 +5,12 @@
   "apply_performed": false,
   "active_services_or_databases_changed": false,
   "secrets_or_env_values_included": false,
-  "generated_utc_date": "2026-12-10",
+  "generated_utc_date": "2026-12-11",
   "product_repository": "VivaionDev1/Plataforma",
   "candidate_worktree": "/home/ubuntu/.codex/worktrees/eduzz-identity-combined-20261210/vivaion-conecta-product",
   "candidate_branch": "codex/eduzz-identity-combined-20261210",
   "candidate_source_commit": "6d5f7d39bbe6e29b7e021ff9856a8e34493a84e2",
-  "manifest_commit_before_this_file": "f764c22b9e419de12298cece0fe3c92161126df4",
+  "manifest_commit_before_this_file": "ef3374868f923e1d8349123f48cb343c0fe794a9",
   "source_relationships": {
     "eduzz_only_commit": "52954d95c4698773c31fdd4576c8591dfe9301dc",
     "eduzz_commit_is_ancestor_of_candidate": true,
@@ -58,6 +58,17 @@
         "validation": "35 focused tests passed from the extracted artifact, including explicit :443 issuer compatibility; 30 templates checked. Seven targets were healthy simultaneously in isolated HTTP/TLS and PostgreSQL; Identity, Area, Product and Student resolved the exact same synthetic issuer and subject. The marked HML synthetic session still receives Identity HTTP 401 for federated logout.",
         "deployable": false,
         "original_artifact_sha256": "794f81826690e2504f50f29c7fb0fbf550a9f1fdf902719b44c85579d9243875"
+      },
+      "canonical_handoff_overlay": {
+        "path": "/nvme/vivaion-conecta-r198-candidate-20261209/qa-operacao-20261210/r198-handoff-delta/area-student-sso-allowlist-overlay.tar.gz",
+        "sha256": "308f4f0be235c3d3ee3406307d533e33bdecb730b166765c871faeb9786e0737",
+        "base_artifact_sha256": "756dd57cb24097254e41eeccb4c1a2ba674070865ec1503728b0b0dc71f26ae4",
+        "archive_member": "area/modules/studentSso.js",
+        "base_module_sha256": "7f6627df55d153740d42057849cb76ff8efdc3f96107cb6e1d8e9b83daa9b11e",
+        "output_module_sha256": "bfac03eb3f50c2cae3f14aab47a3a41c6030d474899302fd2d0d0a36ae7ac034",
+        "patch_sha256": "97a51e9f901c187a70620dafb53bb67e301163f8f6501bc0464d2246c7f18988",
+        "extraction_test": "PASS: exact base plus overlay extraction produced the recorded output hash.",
+        "extraction_contract": "Extract archive member area/modules/studentSso.js to the Area archive root with no path stripping."
       }
     },
     "identity": {
@@ -202,12 +213,21 @@
       "artifact": "/nvme/vivaion-conecta-r198-candidate-20261209/artifacts/student-ui-3cb289c.tar.gz",
       "artifact_sha256": "8b9e98b40e0d7654aea4b9aeaf1d30e3206b95459fe32df8667b0e455e4794c4",
       "build": "offline frozen install and Student app build passed",
-      "legacy_panel_final_composed_visual_gate": "pending"
+      "legacy_panel_final_composed_visual_gate": "pending",
+      "canonical_handoff_overlay": {
+        "path": "/nvme/vivaion-conecta-r198-candidate-20261209/qa-operacao-20261210/r198-handoff-delta/student-ui-canonical-handoff-overlay.tar.gz",
+        "sha256": "140487fd1731f43e34bc10c57f6f3ecaf835955767c946fab3131aeae7fef680",
+        "base_artifact_sha256": "8b9e98b40e0d7654aea4b9aeaf1d30e3206b95459fe32df8667b0e455e4794c4",
+        "source_patch_sha256": "4aacc2db5b24ec7f7bf754c7fb701e2796b3245746ec153ee509d8becaed13e7",
+        "built_student_app_bundle_sha256": "a9eb8ae39b4869fe2ebc154ef25710db2b1e6bcd029e42283abdfc0e62e730c0",
+        "production_bundle_sha256": "a9eb8ae39b4869fe2ebc154ef25710db2b1e6bcd029e42283abdfc0e62e730c0",
+        "extraction_contract": "Extract student-ui/dist-student-app/* with --strip-components=2 into the base archive static root; exclude metadata/patch files."
+      }
     },
     "student_api": {
       "source_commit": "d5a65d55cc5449a30833091bc2e836d35b3e0dc1",
-      "artifact": "/nvme/vivaion-conecta-r196-candidates/student/student-hml-pilot-overlay.tar.gz",
-      "artifact_sha256": "8029e31a1bc1aae4f055211f2c08b230131aded064d1262d4ad5da84fd0eb5bd",
+      "artifact": "/nvme/vivaion-conecta-r198-candidate-20261209/qa-student-20261210/student-api-r198-qa-d5a65d55-8e5733e.tar.gz",
+      "artifact_sha256": "e233aeddff33146a6852e7a7fe05afd72366b15984d8c3c8716f78c835ed0a65",
       "identity_contract_source_archive_sha256": "c90654cfbea9935d601ad932d03764dd62cd19c19421b40a41b57912f1aeeccd",
       "compiled_link_module_sha256": "897902d0b902bbce222e4037c857de73d47e22c6724c9e0a794f59899c6bb89d",
       "runtime_artifact": {
@@ -228,7 +248,41 @@
         "validation": "All 22945 regular file hashes checked after fresh extraction. The compiled Student route passed a loopback smoke with a synthetic in-memory database and IdP fixture: selected-account binding denied, exact prelinked identity accepted, and callback replay denied. The full entrypoint was syntax-checked.",
         "deployable": false
       },
-      "gap": "Student API module and route smoke passed. Full Student API startup on disposable PostgreSQL, the combined R198 runtime and coordinated rollback still need validation."
+      "gap": "The R198 runtime base and canonical handoff overlay pass the focused browser fixture. Full Student API startup on disposable PostgreSQL, final composed R198 runtime and Codex1 coordinated rollback still need validation.",
+      "canonical_handoff_overlay": {
+        "path": "/nvme/vivaion-conecta-r198-candidate-20261209/qa-operacao-20261210/r198-handoff-delta/student-api-canonical-handoff-overlay.tar.gz",
+        "sha256": "68187396f88b4e3526ac64311e4a67f65c3fc21f84d35d89cce687375adffb22",
+        "base_runtime_artifact_sha256": "e233aeddff33146a6852e7a7fe05afd72366b15984d8c3c8716f78c835ed0a65",
+        "base_route_sha256": "f55583e7eca8775110c082ee427cc694d2171bcfff6dab687ee49d23fd258e09",
+        "source_patch_sha256": "6225f955c00a92d7ad03d392f5d091781ef769709735e2756514cbe571d7d8e3",
+        "compiled_route_sha256": "09948273365b6ab688e6faaa53843ffd26f0b63a6e7c67bbde02e1f1f8135077",
+        "legacy_compatibility_default": "false",
+        "isolated_pilot_pin": "true",
+        "auto_provision": "disabled"
+      },
+      "basis": "Effective R198 Student API runtime base; apply the separately pinned canonical handoff overlay to an isolated extraction.",
+      "superseded_baseline": {
+        "artifact": "/nvme/vivaion-conecta-r196-candidates/student/student-hml-pilot-overlay.tar.gz",
+        "sha256": "8029e31a1bc1aae4f055211f2c08b230131aded064d1262d4ad5da84fd0eb5bd",
+        "role": "R196 HML pilot overlay retained for historical pilot provenance; not the effective R198 handoff runtime."
+      },
+      "effective_runtime": {
+        "base_artifact": "/nvme/vivaion-conecta-r198-candidate-20261209/qa-student-20261210/student-api-r198-qa-d5a65d55-8e5733e.tar.gz",
+        "base_sha256": "e233aeddff33146a6852e7a7fe05afd72366b15984d8c3c8716f78c835ed0a65",
+        "handoff_overlay": "/nvme/vivaion-conecta-r198-candidate-20261209/qa-operacao-20261210/r198-handoff-delta/student-api-canonical-handoff-overlay.tar.gz",
+        "handoff_overlay_sha256": "68187396f88b4e3526ac64311e4a67f65c3fc21f84d35d89cce687375adffb22",
+        "compiled_route_sha256": "09948273365b6ab688e6faaa53843ffd26f0b63a6e7c67bbde02e1f1f8135077",
+        "composed_tar_created": false,
+        "composition_note": "Base and handoff overlay are independently pinned immutable archives; the focused test applied the overlay to a disposable extraction of the base.",
+        "overlay_application": {
+          "archive_members": [
+            "student-api/backend/dist/routes/student-sso.js",
+            "student-api/backend/dist/routes/student-sso.js.map"
+          ],
+          "extract_to": "student-api-r198-qa/backend",
+          "strip_components": 2
+        }
+      }
     },
     "eduzz_relay": {
       "source_commit": "ae0549597796f9e24a34de88b72afe3dd7ffb1ee",
@@ -372,8 +426,80 @@
     "Personal pilot remains pending: account holder must complete normal email verification and MFA, review the client, and make the consent decision personally.",
     "The seven-target synthetic pointer rehearsal and the real isolated Product API rollback over schema 0045 passed. The full set of exact predecessor captures and composed runtime recovery remain pending.",
     "The unchanged candidate overlays pin the HML /identity issuer and callbacks with OIDC and provisioning disabled by default. Only separately scoped synthetic overlays were enabled during the isolated runtime rehearsal. Shared HML and personal pilot are pending.",
-    "The CPF/signup client remains NO-GO: CPF matcher/index readiness has not been established. Keep CPF match, index writes, and automatic provisioning disabled; the no-CPF pilot is limited to an exact prelinked subject and does not prove first-account signup."
+    "The CPF/signup client remains NO-GO: CPF matcher/index readiness has not been established. Keep CPF match, index writes, and automatic provisioning disabled; the no-CPF pilot is limited to an exact prelinked subject and does not prove first-account signup.",
+    "The production handoff deltas are reconciled into candidate pins and the focused browser handoff passes, but the final composed runtime and Codex1 full failure-triggered rollback operator remain unvalidated; no HML/production apply was performed."
   ],
   "rollback_policy": "No DB downgrade or deletion. Before any future deployment, preserve exact prior service pointers/config and checksummed DB backups; deploy atomically with candidate-specific rollback to the exact predecessor. This document authorizes no apply.",
-  "production_state": "not touched"
+  "production_state": "not touched",
+  "production_handoff_reconciliation": {
+    "area_active_release": "/var/www/areadoaluno-releases/area-student-canonical-a12acef-1979d417",
+    "area_patch_sha256": "1979d41782b0485f41259fc86cafdc9e672e1c8adf74f934be5247141142f7e8",
+    "student_ui_active_release": "/var/www/app.vivaion.com.br/releases/student-ui-area-handoff-a9eb8ae3",
+    "student_ui_bundle_sha256": "a9eb8ae39b4869fe2ebc154ef25710db2b1e6bcd029e42283abdfc0e62e730c0",
+    "student_sidecar_active_release": "/srv/vivaion-conecta/student-sso-prod/releases/student-vivaion-oidc-7f826dfd-r198-handoff",
+    "student_sidecar_manifest_sha256": "8e255d86930f97a6489e3b6bf59c195d7b130b7a7f095033aeacbbc17a6e8af8",
+    "basis": "Read-only production handoff receipts; no production/HML files or services modified."
+  },
+  "handoff_delta_receipt": {
+    "path": "/nvme/vivaion-conecta-r198-candidate-20261209/R198-HANDOFF-DELTA-RECEIPT.json",
+    "sha256": "bb696a300887516c0c099aea1406efb4f37e768960bf5f0840bdf2edb72e7872",
+    "status": "candidate inventory only; not a deployment authorization"
+  },
+  "focused_browser_handoff_validation": {
+    "result": "PASS",
+    "fixture_path": "/nvme/vivaion-conecta-r198-candidate-20261209/qa-operacao-20261210/pilot-browser-handoff/browser-handoff.cjs",
+    "fixture_sha256": "5c536bd89eabaa18db9e70a2217b53f1cd836f8f9fec0b8f7ba2889532ba0cfb",
+    "pins": {
+      "area_base_sha256": "756dd57cb24097254e41eeccb4c1a2ba674070865ec1503728b0b0dc71f26ae4",
+      "area_overlay_sha256": "308f4f0be235c3d3ee3406307d533e33bdecb730b166765c871faeb9786e0737",
+      "student_ui_base_sha256": "8b9e98b40e0d7654aea4b9aeaf1d30e3206b95459fe32df8667b0e455e4794c4",
+      "student_ui_overlay_sha256": "140487fd1731f43e34bc10c57f6f3ecaf835955767c946fab3131aeae7fef680",
+      "student_api_runtime_sha256": "e233aeddff33146a6852e7a7fe05afd72366b15984d8c3c8716f78c835ed0a65",
+      "student_api_overlay_sha256": "68187396f88b4e3526ac64311e4a67f65c3fc21f84d35d89cce687375adffb22"
+    },
+    "assertions": [
+      "actual Area emitter canonical allowlist fragment",
+      "actual Area emitter legacy query for a non-allowlisted RA",
+      "patched Student browser consumer",
+      "actual candidate Student API canonical endpoint",
+      "legacy endpoint maps by RA only in canonical-required mode",
+      "canonical fragment removed after consume",
+      "same synthetic existing Student and exact issuer+subject link",
+      "one fetch per handoff",
+      "non-loopback browser traffic blocked"
+    ],
+    "listener": "127.0.0.1 ephemeral",
+    "database": "synthetic in-memory fixture; DATABASE_URL absent",
+    "result_summary": "PASS; no real identity, student account, consent, opt-in, external network or service used.",
+    "final_log_path": "/nvme/vivaion-conecta-r198-candidate-20261209/qa-operacao-20261210/pilot-browser-handoff/browser-handoff-final.log",
+    "final_log_sha256": "f06bad8f4c136b99b19dfdf109b42f5ed23ef7977e7b54a396dd4d3ccbe6c386",
+    "exact_overlay_extraction": {
+      "area": {
+        "archive_member": "area/modules/studentSso.js",
+        "extract_to": "Area archive root",
+        "strip_components": 0,
+        "verified_output_sha256": "bfac03eb3f50c2cae3f14aab47a3a41c6030d474899302fd2d0d0a36ae7ac034"
+      },
+      "student_ui": {
+        "archive_member_prefix": "student-ui/dist-student-app/*",
+        "extract_to": "student-ui-3cb289c archive static root",
+        "strip_components": 2,
+        "verified_bundle_sha256": "a9eb8ae39b4869fe2ebc154ef25710db2b1e6bcd029e42283abdfc0e62e730c0"
+      },
+      "student_api": {
+        "archive_members": [
+          "student-api/backend/dist/routes/student-sso.js",
+          "student-api/backend/dist/routes/student-sso.js.map"
+        ],
+        "extract_to": "student-api-r198-qa/backend",
+        "strip_components": 2,
+        "verified_compiled_route_sha256": "09948273365b6ab688e6faaa53843ffd26f0b63a6e7c67bbde02e1f1f8135077"
+      }
+    },
+    "run_history": [
+      "An earlier diagnostic run returned 500 because test-only middleware referenced `res` after naming its parameter `_res`; this fixture error was corrected.",
+      "An earlier wait poll raced with page navigation; the final harness waits for the exact loopback origin and /student path, then verifies localStorage and both endpoint HTTP 200 responses.",
+      "Final run on exact extracted base archives plus overlays passed; external browser traffic was blocked."
+    ]
+  }
 }
