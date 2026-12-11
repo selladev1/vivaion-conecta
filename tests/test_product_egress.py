@@ -13,6 +13,7 @@ def load_helper():
 
 def test_smtp_dns_answers_join_eduzz_allowlist_without_static_addresses(monkeypatch):
     module = load_helper()
+    module.HOSTS = module.PRODUCTION_HOSTS
     calls = []
     def resolve(host, port, *args):
         calls.append(host)
@@ -29,6 +30,7 @@ def test_smtp_dns_answers_join_eduzz_allowlist_without_static_addresses(monkeypa
 
 def test_production_helper_targets_only_production_unit_when_selected(monkeypatch):
     module = load_helper()
+    assert module.HOSTS == ('api.eduzz.com', 'accounts-api.eduzz.com')
     monkeypatch.setattr(module, 'resolve_addresses', lambda: ['8.8.8.8'])
     monkeypatch.setattr(Path, 'exists', lambda self: True)
     monkeypatch.setattr(Path, 'read_text', lambda *args, **kwargs: module.render(['8.8.8.8']))

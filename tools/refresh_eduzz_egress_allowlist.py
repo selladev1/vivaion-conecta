@@ -10,7 +10,8 @@ import subprocess
 import tempfile
 import time
 
-HOSTS = ("api.eduzz.com", "accounts-api.eduzz.com", "smtp.hostinger.com")
+HOSTS = ("api.eduzz.com", "accounts-api.eduzz.com")
+PRODUCTION_HOSTS = (*HOSTS, "smtp.hostinger.com")
 DROPIN = Path("/etc/systemd/system/vivaion-conecta-product-hml-api.service.d/eduzz-api-egress.conf")
 UNIT = "vivaion-conecta-product-hml-api.service"
 HEALTH_URL = "http://127.0.0.1:8089/api/v1/healthz"
@@ -61,8 +62,9 @@ def write_atomically(content: str) -> None:
 
 
 def main(*, production=False) -> int:
-    global UNIT, DROPIN, HEALTH_URL
+    global UNIT, DROPIN, HEALTH_URL, HOSTS
     if production:
+        HOSTS = PRODUCTION_HOSTS
         UNIT = "vivaion-conecta-product-prod-api.service"
         DROPIN = Path("/etc/systemd/system") / (UNIT + ".d/eduzz-api-egress.conf")
         HEALTH_URL = "http://127.0.0.1:8090/api/v1/healthz"
