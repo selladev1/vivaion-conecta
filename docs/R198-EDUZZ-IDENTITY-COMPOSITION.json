@@ -61,18 +61,18 @@
       },
       "canonical_handoff_overlay": {
         "path": "/nvme/vivaion-conecta-r198-candidate-20261209/qa-operacao-20261210/r198-handoff-delta/area-student-sso-allowlist-overlay.tar.gz",
-        "sha256": "567197616c6acc79f32ed2904518338dd851f22b2376dbe693fb51707d064d35",
+        "sha256": "45b7f4f265f05872cd55fb5caae438683bac473f0f3e176d53188ccc9b5c4cb3",
         "base_artifact_sha256": "756dd57cb24097254e41eeccb4c1a2ba674070865ec1503728b0b0dc71f26ae4",
         "archive_member": "area/modules/studentSso.js",
         "base_module_sha256": "701966a2069a0696d3a273fe93207e47adb3a625531dbd6c23c81e240d0acdba",
-        "output_module_sha256": "db8ed3c274724fe174edf53ea5666060a8183129d5ab1fec6b219138248e1cdd",
-        "patch_sha256": "497d920b84a029b6c41f8ee662c6ef054951cea9afba588d34fc44a53abd736d",
+        "output_module_sha256": "0baf88bcc120b39b1f2564d689191b913271dc8a31279bc8b1fa9f69f42d96d4",
+        "patch_sha256": "66ce1fbf100a1530f056ccb6917a4f65055885b15a9e44ea748d598b0abfdaba",
         "extraction_test": "PASS: exact base plus overlay extraction produced the recorded output hash.",
         "extraction_contract": "Extract archive member area/modules/studentSso.js to the Area archive root with no path stripping.",
         "source_branch": "codex/area-r198-allowlist-hardening-20261211",
-        "source_commit": "cc5f35ae743f2d01196c80e33f0a37d582544e16",
-        "overlay_manifest_sha256": "ff218e46e9522e966fc74421a4ac1deb92cf71ccdc0c5bab7bf378160bc89a79",
-        "behavior": "Canonical SSO requires strict flag byte-for-byte equal to 1, rollout byte-for-byte equal to allowlist and a complete nonempty list of valid positive signed-bigint RAs containing the authenticated user RA. Missing, unknown, whitespace-padded, empty or malformed configuration and unselected users retain legacy RA SSO. Auto-provision remains off.",
+        "source_commit": "c3b2fc29fa0abdc595471955a194463d05da7509",
+        "overlay_manifest_sha256": "74e626b30f97433f148d52ec0b35c82540ed793685f764f28b8f7d2c07710489",
+        "behavior": "Canonical SSO requires strict flag byte-for-byte equal to 1, rollout byte-for-byte equal to allowlist, and a complete nonempty comma-separated list of valid positive signed-bigint RAs with no whitespace and containing the authenticated user RA. Missing, unknown, whitespace-padded, empty or malformed configuration and unselected users retain legacy RA SSO. Auto-provision remains off.",
         "focused_tests": "29 passed, 0 failed"
       }
     },
@@ -448,7 +448,7 @@
   },
   "handoff_delta_receipt": {
     "path": "/nvme/vivaion-conecta-r198-candidate-20261209/R198-HANDOFF-DELTA-RECEIPT.json",
-    "sha256": "99f11f654bf72a178691066adf6567f741292db4133420b390e0cf379efdca4c",
+    "sha256": "76243f4d85b98057776ebf6acc8e98e2b65d7e663e0dcb8a9e635b6e007782ca",
     "status": "candidate inventory only; not a deployment authorization"
   },
   "focused_browser_handoff_validation": {
@@ -457,7 +457,7 @@
     "fixture_sha256": "5c536bd89eabaa18db9e70a2217b53f1cd836f8f9fec0b8f7ba2889532ba0cfb",
     "pins": {
       "area_base_sha256": "756dd57cb24097254e41eeccb4c1a2ba674070865ec1503728b0b0dc71f26ae4",
-      "area_overlay_sha256": "567197616c6acc79f32ed2904518338dd851f22b2376dbe693fb51707d064d35",
+      "area_overlay_sha256": "45b7f4f265f05872cd55fb5caae438683bac473f0f3e176d53188ccc9b5c4cb3",
       "student_ui_base_sha256": "8b9e98b40e0d7654aea4b9aeaf1d30e3206b95459fe32df8667b0e455e4794c4",
       "student_ui_overlay_sha256": "140487fd1731f43e34bc10c57f6f3ecaf835955767c946fab3131aeae7fef680",
       "student_api_runtime_sha256": "e233aeddff33146a6852e7a7fe05afd72366b15984d8c3c8716f78c835ed0a65",
@@ -478,14 +478,14 @@
     "listener": "127.0.0.1 ephemeral",
     "database": "synthetic in-memory fixture; DATABASE_URL absent",
     "result_summary": "PASS with exact Area allowlist-hardening, Student UI and Student API pins; synthetic in-memory fixture, loopback only, external network blocked.",
-    "final_log_path": "/nvme/vivaion-conecta-r198-candidate-20261209/qa-operacao-20261210/pilot-browser-handoff-final3-20261211/browser-handoff-final.log",
-    "final_log_sha256": "46d51d495133667ebab59f4c9fb150e681ba7ec5941e06d0281016cf06d8327a",
+    "final_log_path": "/nvme/vivaion-conecta-r198-candidate-20261209/qa-operacao-20261210/pilot-browser-handoff-final4-20261211/browser-handoff-final.log",
+    "final_log_sha256": "f06bad8f4c136b99b19dfdf109b42f5ed23ef7977e7b54a396dd4d3ccbe6c386",
     "exact_overlay_extraction": {
       "area": {
         "archive_member": "area/modules/studentSso.js",
         "extract_to": "Area archive root",
         "strip_components": 0,
-        "verified_output_sha256": "db8ed3c274724fe174edf53ea5666060a8183129d5ab1fec6b219138248e1cdd"
+        "verified_output_sha256": "0baf88bcc120b39b1f2564d689191b913271dc8a31279bc8b1fa9f69f42d96d4"
       },
       "student_ui": {
         "archive_member_prefix": "student-ui/dist-student-app/*",
@@ -509,12 +509,13 @@
       "Final run on exact extracted base archives plus overlays passed; external browser traffic was blocked.",
       "2026-12-11 allowlist hardening: 28 focused Area tests and exact-pin browser smoke passed; no HML, production, DB, account, consent or opt-in was used.",
       "Final 2026-12-11 Area commit 823bc4c: 29 focused tests pass, including invalid rollout/list/strict-flag fallback; exact-pin browser handoff passes.",
-      "Final 2026-12-11 Area commit cc5f35a: 29 focused tests pass, including whitespace-padded strict flag and rollout rejection; exact-pin browser handoff passes."
+      "Final 2026-12-11 Area commit cc5f35a: 29 focused tests pass, including whitespace-padded strict flag and rollout rejection; exact-pin browser handoff passes.",
+      "Final 2026-12-11 Area commit c3b2fc2: 29 focused tests pass, including rejection of whitespace in rollout, allowlist and strict flag; exact-pin browser handoff passes."
     ]
   },
   "focused_area_allowlist_tests": {
     "command": "node --test test/studentSso.test.js",
     "result": "29 passed, 0 failed",
-    "coverage": "selected/unselected RA; exact rollout including whitespace-padded rejection; missing/empty/malformed list; strict flag missing, 0, true and whitespace-padded values; legacy RA fallback with no identity-link query."
+    "coverage": "selected/unselected RA; exact rollout and whitespace-free list formatting; missing/unknown rollout; missing/empty/malformed list; strict flag missing, 0, true and whitespace-padded values; legacy RA fallback with no identity-link query."
   }
 }
