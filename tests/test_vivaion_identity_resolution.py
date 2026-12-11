@@ -167,7 +167,8 @@ def test_checksum_identity_still_requires_explicit_link_for_existing_product_ema
 @pytest.mark.parametrize(
     ("changes", "expected"),
     [
-        ({"vivaion_cpf_verified": False, "vivaion_cpf_match": None}, "IDENTITY_CPF_UNVERIFIED"),
+        ({"vivaion_cpf_verified": False, "cpf_verification_method": "serpro", "vivaion_cpf_match": None}, "IDENTITY_CPF_UNVERIFIED"),
+        ({"cpf_verification_method": None, "vivaion_cpf_match": None}, "IDENTITY_CPF_VERIFICATION_METHOD_UNAVAILABLE"),
         ({"cpf_verification_method": "unknown", "vivaion_cpf_match": None}, "IDENTITY_CPF_VERIFICATION_METHOD_UNAVAILABLE"),
         ({"cpf_verification_method": ["checksum"], "vivaion_cpf_match": None}, "IDENTITY_CPF_VERIFICATION_METHOD_UNAVAILABLE"),
     ],
@@ -458,3 +459,13 @@ def test_wrong_audience_fails_before_lookup_or_writes(session):
         )
     assert session.scalar(select(Account)) is None
     assert session.scalar(select(ExternalIdentity)) is None
+
+
+def test_checksum_claim_with_unverified_flag_provisions_basic_account(session):
+    resolution = resolve_vivaion_identity(
+        session, claims(vivaion_cpf_verified=False, cpf_verification_method="checksum", vivaion_cpf_match=None),
+        expected_issuer=ISSUER, expected_audience=AUDIENCE, auto_provision_enabled=True,
+        verified_cpf_provisioning_enabled=True,
+    )
+    assert resolution.created is True
+    assert resolution.account.cpf_match_fingerprint is None

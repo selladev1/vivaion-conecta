@@ -161,11 +161,13 @@ def resolve_vivaion_identity(
     if not auto_provision_enabled:
         raise IdentityResolutionError("IDENTITY_AUTO_PROVISION_DISABLED")
     if verified_cpf_provisioning_enabled:
-        if claims.get("vivaion_cpf_verified") is not True:
-            raise IdentityResolutionError("IDENTITY_CPF_UNVERIFIED")
         method = claims.get("cpf_verification_method")
         if not isinstance(method, str) or method not in {"checksum", "serpro", "legacy", "manual"}:
             raise IdentityResolutionError("IDENTITY_CPF_VERIFICATION_METHOD_UNAVAILABLE")
+        # Identity reports checksum-only CPF with vivaion_cpf_verified=false;
+        # ownership-verified methods must still carry the verified claim.
+        if method != "checksum" and claims.get("vivaion_cpf_verified") is not True:
+            raise IdentityResolutionError("IDENTITY_CPF_UNVERIFIED")
     else:
         if not cpf_match_enabled:
             raise IdentityResolutionError("IDENTITY_CPF_MATCH_DISABLED")
