@@ -61,3 +61,19 @@ def test_api_promotion_and_compensation_use_only_api_unit(tmp_path, monkeypatch,
     assert json.loads(journal.read_text())['status'] == 'rolled_back'
     assert not op.DROP.exists()
     assert all(command[-1] == op.UNIT for command in calls if command[:2] in [['systemctl', 'restart'], ['systemctl', 'stop']])
+
+
+def test_api_health_retries_initial_process_cwd_race(tmp_path, monkeypatch):
+    op = load_operator()
+    attempts = []
+    original_resolve = Path.resolve
+    def resolve(path, *args, **kwargs):
+        if str(path) == '/proc/9999/cwd':
+            attempts.append(True)
+            return Path('/') if len(attempts) == 1 else tmp_path
+        return original_resolve(path, *args, **kwargs)
+    monkeypatch.setattr(Path, 'resolve', resolve)
+    monkeypatch.setattr(op.time, 'sleep', lambda _: None)
+    monkeypatch.setattr(op, 'run', lambda args: '9999' if 'MainPID' in args else 'active' if args[:2] == ['systemctl', 'is-active'] else '{"status":"ready","schema_current":true}')
+    op.healthy(tmp_path)
+    assert len(attempts) == 2

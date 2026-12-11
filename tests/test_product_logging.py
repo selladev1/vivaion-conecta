@@ -16,6 +16,7 @@ def test_app_info_warning_reach_stderr_without_private_data(monkeypatch):
     except ValueError:
         logging.getLogger('app.future').warning('Payload %s', {'email': 'synthetic@example.test'}, exc_info=True)
     logging.getLogger('app.product_app').info('Vivaion OIDC callback rejected: %s', 'synthetic@example.test')
+    logging.getLogger('app.future').info({'email': 'synthetic@example.test'})
     output = stream.getvalue()
     assert output.count('IDENTITY_AUTO_PROVISION_DISABLED') == 1
     assert 'INFO app.product_app' in output
