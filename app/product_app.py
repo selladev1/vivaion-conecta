@@ -70,6 +70,7 @@ from app.services.auth import (
 )
 
 
+from app.services.eduzz_trial import trial_access_enabled
 from app.logging_config import configure_product_logging
 
 logger = logging.getLogger(__name__)
@@ -2576,7 +2577,11 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 current = dict(event.normalized_data or {})
                 if any(current.get(key) != value for key, value in snapshot.items()):
                     raise HTTPException(409, "Os dados do evento mudaram durante a consulta")
-                if (subscription.status not in {"active", "past_due"}
+                trial_renewal = trial_access_enabled() and (
+                    subscription.status == "trialing"
+                    or (subscription.status == "expired" and subscription.provider_status == "trial")
+                )
+                if ((subscription.status not in {"active", "past_due"} and not trial_renewal)
                         or subscription.professional_id is None
                         or verified_amount_cents != subscription.monthly_price_cents
                         or verified_monthly_cents != subscription.monthly_price_cents):
@@ -2715,7 +2720,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
             attempt.provider_subscription_id = contract_id
             other_active = db.scalar(select(CommercialSubscription.id).where(
                 CommercialSubscription.account_id == attempt.account_id,
-                CommercialSubscription.status.in_(["active", "paused", "past_due"]),
+                CommercialSubscription.status.in_(["active", "trialing", "paused", "past_due"]),
                 CommercialSubscription.provider_subscription_id != contract_id,
             ).limit(1))
             if other_active is not None:
@@ -5077,7 +5082,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 ).limit(1)) is not None
             active_subscription = db.scalar(select(CommercialSubscription.id).where(
                 CommercialSubscription.account_id == account.id,
-                CommercialSubscription.status.in_(["active", "paused", "past_due"]),
+                CommercialSubscription.status.in_(["active", "trialing", "paused", "past_due"]),
             ).limit(1)) is not None
             eduzz_ready, eduzz_reason, _checkout_url = eduzz_checkout_configuration()
             enabled = bool(eduzz_ready and policy and professional and not active_benefit and not active_subscription)
@@ -5141,7 +5146,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 raise HTTPException(409, "Seu benefício Vivaion cobre o período atual; não é necessário iniciar uma cobrança")
             active_subscription = db.scalar(select(CommercialSubscription.id).where(
                 CommercialSubscription.account_id == account.id,
-                CommercialSubscription.status.in_(["active", "paused", "past_due"]),
+                CommercialSubscription.status.in_(["active", "trialing", "paused", "past_due"]),
             ).limit(1))
             if active_subscription is not None:
                 raise HTTPException(409, "Esta conta já possui uma assinatura Conecta")
@@ -6102,6 +6107,7 @@ button.addEventListener('click',async()=>{{button.disabled=true;status.textConte
 
     @app.get("/api/v1/professionals/status")
     def professional_status(request: Request):
+        now = datetime.now(timezone.utc)
         raw_session = request.cookies.get("conecta_session", "")
         with session_factory() as db:
             result = get_session(db, raw_session) if raw_session else None
@@ -6137,8 +6143,15 @@ button.addEventListener('click',async()=>{{button.disabled=true;status.textConte
                 })
             entitlement = db.scalar(select(CommercialEntitlement).where(
                 CommercialEntitlement.professional_id == profile.id,
-                CommercialEntitlement.status.in_(["subscription_active", "exemption_active", "payment_pending"]),
+                CommercialEntitlement.status.in_(["subscription_active", "trialing", "exemption_active", "payment_pending"]),
             ).order_by(CommercialEntitlement.created_at.desc()).limit(1))
+            commercial_status = entitlement.status if entitlement else "unconfigured"
+            if entitlement and entitlement.status == "trialing":
+                expires = entitlement.expires_at
+                if not trial_access_enabled():
+                    commercial_status = "revoked"
+                elif expires is None or (expires.replace(tzinfo=timezone.utc) if expires.tzinfo is None else expires) <= now:
+                    commercial_status = "expired"
             course_completions = db.scalars(
                 select(StudentCourseCompletion).where(
                     StudentCourseCompletion.account_id == account.id,
@@ -6169,7 +6182,7 @@ button.addEventListener('click',async()=>{{button.disabled=true;status.textConte
                     "completed_at": item.completed_at.isoformat(),
                 } for item in course_completions],
                 "suspended": profile.suspended,
-                "commercial_status": entitlement.status if entitlement else "unconfigured",
+                "commercial_status": commercial_status,
                 "commercial_expires_at": entitlement.expires_at.isoformat() if entitlement and entitlement.expires_at else None,
                 "versions": version_items,
             }

@@ -4,11 +4,20 @@ from datetime import datetime, timedelta
 from sqlalchemy import and_, or_
 
 from app.db.models import CommercialEntitlement
+from app.services.eduzz_trial import trial_access_enabled
 
 
 def commercial_entitlement_accessible(now: datetime):
-    """An active subscription remains visible through the approved 60-day grace."""
+    """Apply existing paid grace and strict API-verified trial deadlines."""
     return or_(
+        and_(
+            trial_access_enabled(),
+            CommercialEntitlement.status == "trialing",
+            CommercialEntitlement.source == "subscription",
+            CommercialEntitlement.starts_at <= now,
+            CommercialEntitlement.expires_at.is_not(None),
+            CommercialEntitlement.expires_at > now,
+        ),
         and_(
             CommercialEntitlement.status.in_(("subscription_active", "exemption_active")),
             CommercialEntitlement.starts_at <= now,

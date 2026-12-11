@@ -511,7 +511,7 @@ class CommercialEntitlement(Base):
 
     professional: Mapped[ProfessionalProfile] = relationship(back_populates="entitlements")
     __table_args__ = (
-        CheckConstraint("status IN ('subscription_active','exemption_active','payment_pending','expired','revoked')", name="ck_entitlement_status"),
+        CheckConstraint("status IN ('subscription_active','trialing','exemption_active','payment_pending','expired','revoked')", name="ck_entitlement_status"),
         CheckConstraint("source IN ('subscription','student_link','purchase','manual')", name="ck_entitlement_source"),
         Index("ix_entitlement_active_window", "professional_id", "status", "starts_at", "expires_at"),
     )
@@ -567,7 +567,7 @@ class CommercialSubscription(Base):
     __table_args__ = (
         UniqueConstraint("provider", "provider_subscription_id", name="uq_commercial_subscription_provider_id"),
         CheckConstraint("provider IN ('appmax','eduzz')", name="ck_commercial_subscription_provider"),
-        CheckConstraint("status IN ('pending','active','paused','past_due','canceled','suspended','expired','review')", name="ck_commercial_subscription_status"),
+        CheckConstraint("status IN ('pending','active','trialing','paused','past_due','canceled','suspended','expired','review')", name="ck_commercial_subscription_status"),
         CheckConstraint("monthly_price_cents BETWEEN 100 AND 1000000", name="ck_commercial_subscription_price"),
         CheckConstraint("policy_version > 0", name="ck_commercial_subscription_policy_version"),
         CheckConstraint("current_period_ends_at IS NULL OR current_period_starts_at IS NULL OR current_period_ends_at > current_period_starts_at", name="ck_commercial_subscription_period"),
