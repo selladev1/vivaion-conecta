@@ -4,14 +4,16 @@ from datetime import datetime, timedelta
 from sqlalchemy import and_, or_
 
 from app.db.models import CommercialEntitlement
-from app.services.eduzz_trial import trial_access_enabled
 
 
 def commercial_entitlement_accessible(now: datetime):
-    """Apply existing paid grace and strict API-verified trial deadlines."""
+    """Apply existing paid grace and strict API-verified trial deadlines.
+
+    The trial gate controls only new grants; an already granted trial stays
+    bounded by its own verified expires_at.
+    """
     return or_(
         and_(
-            trial_access_enabled(),
             CommercialEntitlement.status == "trialing",
             CommercialEntitlement.source == "subscription",
             CommercialEntitlement.starts_at <= now,

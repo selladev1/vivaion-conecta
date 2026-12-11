@@ -368,8 +368,9 @@ def main() -> None:
     engine = create_product_engine()
     try:
         session_factory = create_session_factory(engine)
-        from app.services.eduzz_trial import expire_trials, trial_access_enabled
-        trial_results = {'trials_expired': expire_trials(session_factory)} if trial_access_enabled() else {}
+        from app.services.eduzz_trial import expire_trials
+        # Expiry of existing trials always runs; the gate only controls new grants.
+        trial_results = {'trials_expired': expire_trials(session_factory)}
         appmax_enabled = appmax_sync_enabled()
         eduzz_reactivation_enabled = eduzz_api.reactivation_enabled()
         eduzz_cancellation_enabled = eduzz_api.cancellation_processing_enabled()

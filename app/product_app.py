@@ -70,7 +70,7 @@ from app.services.auth import (
 )
 
 
-from app.services.eduzz_trial import trial_access_enabled
+from app.services.eduzz_trial import trial_conversion_allowed
 from app.logging_config import configure_product_logging
 
 logger = logging.getLogger(__name__)
@@ -2577,10 +2577,8 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                 current = dict(event.normalized_data or {})
                 if any(current.get(key) != value for key, value in snapshot.items()):
                     raise HTTPException(409, "Os dados do evento mudaram durante a consulta")
-                trial_renewal = trial_access_enabled() and (
-                    subscription.status == "trialing"
-                    or (subscription.status == "expired" and subscription.provider_status == "trial")
-                )
+                # Converting an existing trial never depends on the grant gate.
+                trial_renewal = trial_conversion_allowed(db, subscription)
                 if ((subscription.status not in {"active", "past_due"} and not trial_renewal)
                         or subscription.professional_id is None
                         or verified_amount_cents != subscription.monthly_price_cents
@@ -6148,9 +6146,7 @@ button.addEventListener('click',async()=>{{button.disabled=true;status.textConte
             commercial_status = entitlement.status if entitlement else "unconfigured"
             if entitlement and entitlement.status == "trialing":
                 expires = entitlement.expires_at
-                if not trial_access_enabled():
-                    commercial_status = "revoked"
-                elif expires is None or (expires.replace(tzinfo=timezone.utc) if expires.tzinfo is None else expires) <= now:
+                if expires is None or (expires.replace(tzinfo=timezone.utc) if expires.tzinfo is None else expires) <= now:
                     commercial_status = "expired"
             course_completions = db.scalars(
                 select(StudentCourseCompletion).where(

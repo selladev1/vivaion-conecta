@@ -21,6 +21,7 @@ from sqlalchemy import (
     UniqueConstraint,
     Uuid,
     func,
+    text,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -560,6 +561,9 @@ class CommercialSubscription(Base):
     benefit_pause_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     canceled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Durable marker set once when an Eduzz trial is granted and never cleared,
+    # so one-trial-per-account survives the paid conversion.
+    trial_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
@@ -573,6 +577,9 @@ class CommercialSubscription(Base):
         CheckConstraint("current_period_ends_at IS NULL OR current_period_starts_at IS NULL OR current_period_ends_at > current_period_starts_at", name="ck_commercial_subscription_period"),
         Index("ix_commercial_subscription_account_status", "account_id", "status", "updated_at"),
         Index("ix_commercial_subscription_due", "status", "next_billing_at"),
+        Index("uq_commercial_subscription_one_trial_per_account", "account_id", unique=True,
+              postgresql_where=text("trial_started_at IS NOT NULL"),
+              sqlite_where=text("trial_started_at IS NOT NULL")),
     )
 
 
