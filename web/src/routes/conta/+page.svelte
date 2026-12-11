@@ -91,9 +91,11 @@
     {#if mode === 'register'}
       {#if !vivaionStatusResolved}
         <p class="privacy" role="status">Verificando disponibilidade do cadastro Vivaion…</p>
-      {:else if vivaionOidcEnabled}
+      {:else if vivaionOidcEnabled && vivaionSignupAvailable}
         <a class="vivaion-login" href="/api/v1/auth/vivaion/start">Criar com a identidade Vivaion <span aria-hidden="true">→</span></a>
         <p class="privacy">Sua identidade verificada será usada para entrar no Conecta. Se ainda não houver uma conta Conecta vinculada, criaremos uma conta básica e vazia. A senha não é compartilhada.</p>
+      {:else if vivaionOidcEnabled}
+        <p class="alert" role="alert">O cadastro com a identidade Vivaion está temporariamente indisponível. Nenhuma conta será criada agora.</p>
       {:else if vivaionSignupAvailable}
         <form onsubmit={submit}>
           <label>E-mail<input bind:value={email} type="email" autocomplete="email" required maxlength="320" /></label>

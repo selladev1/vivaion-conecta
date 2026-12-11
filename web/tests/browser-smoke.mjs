@@ -73,7 +73,7 @@ async function localPage(responder) {
 }
 test('new Conecta accounts use Vivaion identity when OIDC is enabled',async()=>{
   const page=await localPage(path=>{
-    if(path==='/api/v1/auth/vivaion/status')return json({enabled:true});
+    if(path==='/api/v1/auth/vivaion/status')return json({enabled:true,signup_available:true});
     if(path==='/api/v1/auth/me')return json({detail:'Autenticação necessária'},401);
   });
   await page.goto(origin+'/conta?mode=register');
@@ -83,6 +83,19 @@ test('new Conecta accounts use Vivaion identity when OIDC is enabled',async()=>{
   assert.equal(await signup.getAttribute('href'),'/api/v1/auth/vivaion/start');
   assert.equal(await page.locator('form').count(),0,'local email/password registration is hidden for canonical signup');
   assert.equal(await page.getByRole('textbox',{name:'E-mail'}).count(),0);
+  await page.context().close();
+});
+
+test('new Conecta accounts do not start Identity signup before Product enables provisioning',async()=>{
+  const page=await localPage(path=>{
+    if(path==='/api/v1/auth/vivaion/status')return json({enabled:true,signup_available:false});
+    if(path==='/api/v1/auth/me')return json({detail:'Autenticação necessária'},401);
+  });
+  await page.goto(origin+'/conta?mode=register');
+  await page.getByRole('heading',{name:'Comece seu cadastro.'}).waitFor();
+  await page.getByRole('alert').getByText('O cadastro com a identidade Vivaion está temporariamente indisponível.').waitFor();
+  assert.equal(await page.getByRole('link',{name:/Criar com a identidade Vivaion/}).count(),0);
+  assert.equal(await page.locator('form').count(),0);
   await page.context().close();
 });
 

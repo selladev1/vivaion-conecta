@@ -5811,6 +5811,7 @@ button.addEventListener('click',async()=>{{button.disabled=true;status.textConte
                         auto_provision_enabled=settings.auto_provision_enabled,
                         cpf_match_enabled=settings.cpf_match_enabled,
                         cpf_match_index_ready=settings.cpf_match_index_ready,
+                        verified_cpf_provisioning_enabled=settings.verified_cpf_provisioning_enabled,
                     )
                     raw_session, raw_csrf, _row = create_session(db, resolution.account.id)
                 response = RedirectResponse(web_redirect_path("/"), status_code=303)

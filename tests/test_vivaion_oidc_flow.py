@@ -38,6 +38,7 @@ class FakeOidcClient:
             "email": "verified@example.test",
             "email_verified": True,
             "vivaion_cpf_verified": True,
+            "cpf_verification_method": "checksum",
             "vivaion_cpf_match": "a" * 64,
         }}
 
@@ -45,6 +46,7 @@ class FakeOidcClient:
 def setup_link_client(
     monkeypatch, *, seed_existing_account=True,
     cpf_match_enabled=True, auto_provision_enabled=True, cpf_match_index_ready=True,
+    verified_cpf_provisioning_enabled=False,
 ):
     monkeypatch.setenv("VIVAION_OIDC_ENABLED", "1")
     monkeypatch.setenv("VIVAION_IDENTITY_ISSUER", "https://identity.example.test")
@@ -55,6 +57,10 @@ def setup_link_client(
     monkeypatch.setenv("VIVAION_OIDC_FLOW_SECRET", "f" * 40)
     monkeypatch.setenv("VIVAION_OIDC_CPF_MATCH_ENABLED", "1" if cpf_match_enabled else "0")
     monkeypatch.setenv("VIVAION_IDENTITY_CPF_MATCH_INDEX_READY", "1" if cpf_match_index_ready else "0")
+    monkeypatch.setenv(
+        "VIVAION_OIDC_VERIFIED_CPF_PROVISIONING_ENABLED",
+        "1" if verified_cpf_provisioning_enabled else "0",
+    )
     monkeypatch.setenv("VIVAION_OIDC_AUTO_PROVISION_ENABLED", "1" if auto_provision_enabled else "0")
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(engine)
@@ -304,6 +310,43 @@ def test_new_account_callback_without_verified_cpf_is_blocked_without_writes(mon
         with Session(engine) as db:
             assert db.query(Account).count() == 0
             assert db.query(ExternalIdentity).count() == 0
+    finally:
+        engine.dispose()
+
+
+def test_signup_status_and_callback_provision_checksum_identity_without_matcher(monkeypatch):
+    engine, app, _raw_session, _raw_csrf = setup_link_client(
+        monkeypatch, seed_existing_account=False,
+        cpf_match_enabled=False, auto_provision_enabled=True,
+        cpf_match_index_ready=False, verified_cpf_provisioning_enabled=True,
+    )
+    try:
+        with TestClient(app, base_url=ORIGIN) as client:
+            status = client.get("/api/v1/auth/vivaion/status")
+            assert status.status_code == 200
+            assert status.json() == {"enabled": True, "signup_available": True}
+            page = client.get("/api/v1/auth/vivaion/start")
+            consent_token = re.search(r"consent_token:'([A-Za-z0-9_-]+)'", page.text).group(1)
+            headers = {"Origin": ORIGIN, "X-Conecta-Request": "product", "Content-Type": "application/json"}
+            accepted = client.post(
+                "/api/v1/auth/vivaion/consent", json={"consent_token": consent_token}, headers=headers,
+            )
+            assert accepted.status_code == 200
+            callback = client.get(
+                "/api/v1/auth/vivaion/callback?code=synthetic&state=signed-test-state", follow_redirects=False,
+            )
+            assert callback.status_code == 303
+            assert callback.headers["location"] == "/"
+            assert callback.cookies.get("conecta_session")
+        with Session(engine) as db:
+            assert db.query(Account).count() == 1
+            account = db.query(Account).one()
+            assert account.status == "active"
+            assert account.cpf_match_fingerprint is None
+            assert db.query(ExternalIdentity).count() == 1
+            assert db.query(AccountCredential).count() == 0
+            assert db.query(ProfessionalProfile).count() == 0
+            assert db.query(CommercialSubscription).count() == 0
     finally:
         engine.dispose()
 
