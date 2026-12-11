@@ -59,7 +59,7 @@ def test_unsafe_or_partial_configuration_fails_closed(key, value, message):
 def test_auto_provision_requires_explicit_cpf_match_flag():
     config = dict(BASE)
     config["VIVAION_OIDC_AUTO_PROVISION_ENABLED"] = "1"
-    with pytest.raises(RuntimeError, match="requires CPF matching"):
+    with pytest.raises(RuntimeError, match="requires verified CPF provisioning or a ready CPF match index"):
         load_vivaion_oidc_settings(config, environment="staging", allowed_origins=ORIGINS)
 
 
@@ -67,7 +67,7 @@ def test_auto_provision_defaults_off_and_requires_verified_cpf_scope_when_enable
     config = load_vivaion_oidc_settings(BASE, environment="staging", allowed_origins=ORIGINS)
     assert config is not None and config.auto_provision_enabled is False
     enabled = dict(BASE, VIVAION_OIDC_CPF_MATCH_ENABLED="1", VIVAION_OIDC_AUTO_PROVISION_ENABLED="1")
-    with pytest.raises(RuntimeError, match="requires CPF match index readiness"):
+    with pytest.raises(RuntimeError, match="requires verified CPF provisioning or a ready CPF match index"):
         load_vivaion_oidc_settings(enabled, environment="staging", allowed_origins=ORIGINS)
     enabled["VIVAION_IDENTITY_CPF_MATCH_INDEX_READY"] = "1"
     config = load_vivaion_oidc_settings(enabled, environment="staging", allowed_origins=ORIGINS)
@@ -96,3 +96,14 @@ def test_loopback_http_is_allowed_only_for_local_development():
         load_vivaion_oidc_settings(
             config, environment="production", allowed_origins={"http://127.0.0.1:8000"},
         )
+
+
+def test_auto_provision_accepts_verified_cpf_provisioning_without_matcher():
+    config = dict(BASE)
+    config["VIVAION_OIDC_AUTO_PROVISION_ENABLED"] = "1"
+    config["VIVAION_OIDC_VERIFIED_CPF_PROVISIONING_ENABLED"] = "1"
+    settings = load_vivaion_oidc_settings(config, environment="staging", allowed_origins=ORIGINS)
+    assert settings is not None
+    assert settings.auto_provision_enabled is True
+    assert settings.verified_cpf_provisioning_enabled is True
+    assert settings.cpf_match_enabled is False
