@@ -1,6 +1,7 @@
 <script lang="ts">
   import { appPath } from '../../../lib/app-path.js';
   import { apiErrorMessage } from '../../../lib/api-error.js';
+  import { vivaionLogoutDestination } from '../../../lib/vivaion-session.js';
   import { onMount, tick } from 'svelte';
 
   type Document = { document_id: string; scan_status: string; media_type: string; size_bytes: number; document_type: string; reused_from_approved_version?: boolean };
@@ -110,7 +111,7 @@
         body: JSON.stringify({})
       });
       if (!response.ok) throw new Error('Não foi possível encerrar a sessão. Tente novamente.');
-      window.location.assign('/');
+      window.location.assign(await vivaionLogoutDestination(response, appPath('/')));
     } catch (cause) {
       logoutError = cause instanceof Error ? cause.message : 'Serviço indisponível.';
     }

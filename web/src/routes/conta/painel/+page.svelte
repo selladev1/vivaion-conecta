@@ -1,6 +1,7 @@
 <script lang="ts">
   import { appPath } from '../../../lib/app-path.js';
   import { apiErrorMessage } from '../../../lib/api-error.js';
+  import { vivaionLogoutDestination, readVivaionIdentity } from '../../../lib/vivaion-session.js';
   import { onMount } from 'svelte';
   type Overview = {
     account: { email: string; status: string };
@@ -16,30 +17,28 @@
   let error = $state('');
   let message = $state('');
   let loggingOut = $state(false);
-  let vivaionIdentityEnabled = $state(false);
-  let vivaionIdentityLinked = $state(false);
+  let identityStatus = $state<Awaited<ReturnType<typeof readVivaionIdentity>> | 'loading'>('loading');
   let vivaionConsent = $state(false);
   let linkingVivaion = $state(false);
   let identityError = $state('');
-  let accountNotice = $state('');
   function csrfToken() { const token = document.cookie.split('; ').find((part) => part.startsWith('conecta_csrf='))?.split('=').slice(1).join('='); return token ? decodeURIComponent(token) : ''; }
   function nature(value: string) { return ({ pos_graduacao: 'Pós-graduação', formacao: 'Formação', curso_livre: 'Curso livre', mentoria: 'Mentoria', evento: 'Evento', imersao: 'Imersão', seminario: 'Seminário', outro: 'Outro produto' } as Record<string, string>)[value] ?? 'Produto Vivaion'; }
   function date(value: string | null) { return value ? new Intl.DateTimeFormat('pt-BR', { timeZone: 'America/Sao_Paulo' }).format(new Date(value)) : '—'; }
+  const loginPath = () => appPath('/conta?next=/conta/painel');
+  async function refreshIdentity() {
+    identityStatus = 'loading';
+    identityStatus = await readVivaionIdentity();
+    if (identityStatus === 'signed-out') window.location.replace(loginPath());
+  }
   onMount(async () => {
     try {
       const response = await fetch('/api/v1/account/overview', { credentials: 'same-origin' });
-      if (response.status === 401) { window.location.replace('/conta?next=/conta/painel'); return; }
+      if (response.status === 401) { window.location.replace(loginPath()); return; }
       const result = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(apiErrorMessage(result, 'Não foi possível carregar sua conta.'));
       data = result;
-      const authResponse = await fetch('/api/v1/auth/me', { credentials: 'same-origin' });
-      if (authResponse.ok) {
-        const auth = await authResponse.json();
-        vivaionIdentityEnabled = auth.vivaion_identity?.enabled === true;
-        vivaionIdentityLinked = auth.vivaion_identity?.linked === true;
-      }
-      const params = new URLSearchParams(window.location.search);
-      if (params.get('auth') === 'linked') accountNotice = 'Sua identidade Vivaion foi conectada com sucesso.';
+      await refreshIdentity();
+      if (identityStatus === 'signed-out') return;
       const referral = await fetch('/api/v1/referrals/code', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-Conecta-Request': 'product', 'X-CSRF-Token': csrfToken() }, body: JSON.stringify({}) });
       if (referral.ok) referralUrl = (await referral.json()).referral_url ?? '';
     } catch (cause) { error = cause instanceof Error ? cause.message : 'Serviço indisponível.'; }
@@ -47,7 +46,7 @@
   });
   async function copyReferral() { try { await navigator.clipboard.writeText(referralUrl); message = 'Link de indicação copiado.'; } catch { message = 'Copie o link exibido e compartilhe.'; } }
   async function connectVivaion() {
-    if (linkingVivaion || !vivaionConsent) return;
+    if (identityStatus !== 'available' || linkingVivaion || !vivaionConsent) return;
     linkingVivaion = true;
     identityError = '';
     try {
@@ -71,7 +70,7 @@
     try {
       const response = await fetch('/api/v1/auth/logout', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-Conecta-Request': 'product', 'X-CSRF-Token': csrfToken() }, body: JSON.stringify({}) });
       if (!response.ok) throw new Error('Não foi possível encerrar a sessão. Tente novamente.');
-      window.location.assign('/');
+      window.location.assign(await vivaionLogoutDestination(response, appPath('/')));
     } catch (cause) {
       error = cause instanceof Error ? cause.message : 'Não foi possível encerrar a sessão. Tente novamente.';
     } finally { loggingOut = false; }
@@ -82,7 +81,24 @@
 <div class="top-line"></div><header><a class="brand" href={appPath('/')} aria-label="Vivaion Conecta início"><img src={appPath('/vivaion-mark.svg')} alt="" width="40" height="40"/><span><small>VIVAION</small><strong>conecta<span>.</span></strong></span></a><nav><a href={appPath('/profissional/rascunho')}>Perfil profissional</a><a href={appPath('/conta/avisos')}>Avisos</a><a href={appPath('/conta/cobranca')}>Cobrança</a><button class="logout" onclick={logout} disabled={loggingOut}>{loggingOut ? 'Saindo…' : 'Sair'}</button></nav></header>
 <main><p class="eyebrow">SUA CONTA CONECTA</p><h1>Seu espaço.</h1>{#if busy}<p>Carregando sua conta…</p>{:else if error}<p class="alert" role="alert">{error}</p>{:else if data}
   <p class="lead">{data.account.email}</p>
-  <section id="vivaion-identity" class="panel identity-panel"><h2>Identidade Vivaion</h2>{#if !vivaionIdentityEnabled}<p class="muted">A conexão com a Identidade Vivaion ainda não está disponível.</p>{:else if vivaionIdentityLinked}<p class="success" role="status">Sua conta Conecta está conectada à sua identidade Vivaion.</p>{:else}<p class="muted">Conecte sua conta existente usando a identidade Vivaion. O CPF é confirmado pela própria Vivaion; você não precisa digitá-lo novamente. A senha não será compartilhada.</p><label class="identity-consent"><input type="checkbox" bind:checked={vivaionConsent} />Autorizo associar minha identidade Vivaion a esta conta Conecta.</label><button onclick={connectVivaion} disabled={!vivaionConsent || linkingVivaion}>{linkingVivaion ? 'Conectando…' : 'Conectar identidade Vivaion'}</button>{#if identityError}<p class="alert" role="alert">{identityError}</p>{/if}{/if}{#if accountNotice}<p class="success" role="status">{accountNotice}</p>{/if}</section>
+  <section id="vivaion-identity" class="panel identity-panel">
+    <h2>Identidade Vivaion</h2>
+    {#if identityStatus === 'disabled'}
+      <p class="muted">A conexão com a Identidade Vivaion ainda não está disponível.</p>
+    {:else if identityStatus === 'linked'}
+      <p class="success" role="status">Sua conta Conecta está conectada à sua identidade Vivaion.</p>
+    {:else if identityStatus === 'available'}
+      <p class="muted">Conecte sua conta existente usando a identidade Vivaion. O CPF é confirmado pela própria Vivaion; você não precisa digitá-lo novamente. A senha não será compartilhada.</p>
+      <label class="identity-consent"><input type="checkbox" bind:checked={vivaionConsent} />Autorizo associar minha identidade Vivaion a esta conta Conecta.</label>
+      <button onclick={connectVivaion} disabled={!vivaionConsent || linkingVivaion}>{linkingVivaion ? 'Conectando…' : 'Conectar identidade Vivaion'}</button>
+      {#if identityError}<p class="alert" role="alert">{identityError}</p>{/if}
+    {:else if identityStatus === 'unavailable'}
+      <p class="alert" role="alert">Não foi possível verificar a conexão com a Identidade Vivaion.</p>
+      <button onclick={refreshIdentity}>Tentar novamente</button>
+    {:else if identityStatus === 'loading'}
+      <p class="muted" role="status">Verificando a conexão com a Identidade Vivaion…</p>
+    {/if}
+  </section>
   <section class="cards"><article class="card feature"><span>BENEFÍCIO VIVAION</span><h2>{data.student.benefit_status === 'scheduled' ? `Começa em ${data.student.benefit_days_until_start} dias` : data.student.benefit_status === 'active' ? `${data.student.benefit_days_remaining ?? 0} dias` : data.student.benefit_status === 'expired' ? 'Período encerrado' : data.student.linked ? 'Sem período ativo' : 'Conta não vinculada'}</h2>{#if data.student.benefit_expires_at}{#if data.student.benefit_status === 'scheduled'}<p>Seu período gratuito começa em <strong>{date(data.student.benefit_starts_at)}</strong> e vai até <strong>{date(data.student.benefit_expires_at)}</strong>. Cursos liberados antes do lançamento começam a contar nessa data.</p>{:else}<p>Seu período gratuito vai até <strong>{date(data.student.benefit_expires_at)}</strong>. Acesso e conclusão acadêmica são exibidos separadamente.</p>{/if}{:else}<p>{data.student.linked ? 'Não há benefício de produto ativo neste momento.' : 'Vincule sua conta Vivaion pelo cadastro profissional para sincronizar produtos e benefícios.'}</p>{/if}<a href={appPath('/profissional/rascunho')}>Ver vínculo Vivaion e perfil</a></article>
   <article class="card score"><span>PONTOS</span><strong>{data.gamification.points_total}</strong><p>{data.gamification.verified_referrals} indicações verificadas</p></article></section>
   {#if data.paid_balance?.length}
