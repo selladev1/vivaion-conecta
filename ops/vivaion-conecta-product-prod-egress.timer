@@ -1,0 +1,11 @@
+[Unit]
+Description=Refresh Conecta production Eduzz API and SMTP egress addresses
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+Persistent=true
+Unit=vivaion-conecta-product-prod-egress.service
+
+[Install]
+WantedBy=timers.target

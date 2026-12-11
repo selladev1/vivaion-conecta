@@ -1,0 +1,24 @@
+[Unit]
+Description=Refresh the Conecta production Eduzz API and SMTP egress allowlist
+After=network-online.target systemd-resolved.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+UMask=0022
+ExecStart=/usr/bin/python3 /srv/vivaion-conecta/product-prod/current/tools/refresh_eduzz_egress_allowlist.py --production
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ReadWritePaths=/etc/systemd/system/vivaion-conecta-product-prod-api.service.d

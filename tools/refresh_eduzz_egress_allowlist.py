@@ -10,9 +10,10 @@ import subprocess
 import tempfile
 import time
 
-HOSTS = ("api.eduzz.com", "accounts-api.eduzz.com")
+HOSTS = ("api.eduzz.com", "accounts-api.eduzz.com", "smtp.hostinger.com")
 DROPIN = Path("/etc/systemd/system/vivaion-conecta-product-hml-api.service.d/eduzz-api-egress.conf")
 UNIT = "vivaion-conecta-product-hml-api.service"
+HEALTH_URL = "http://127.0.0.1:8089/api/v1/healthz"
 
 
 def resolve_addresses() -> list[str]:
@@ -59,7 +60,12 @@ def write_atomically(content: str) -> None:
         raise
 
 
-def main() -> int:
+def main(*, production=False) -> int:
+    global UNIT, DROPIN, HEALTH_URL
+    if production:
+        UNIT = "vivaion-conecta-product-prod-api.service"
+        DROPIN = Path("/etc/systemd/system") / (UNIT + ".d/eduzz-api-egress.conf")
+        HEALTH_URL = "http://127.0.0.1:8090/api/v1/healthz"
     addresses = resolve_addresses()
     desired = render(addresses)
     if DROPIN.exists() and DROPIN.read_text(encoding="utf-8") == desired:
@@ -72,7 +78,7 @@ def main() -> int:
     healthy = False
     if reload_result.returncode == 0 and restart_result.returncode == 0:
         for _ in range(15):
-            result = subprocess.run(["curl", "--max-time", "2", "-fsS", "http://127.0.0.1:8089/api/v1/healthz"], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            result = subprocess.run(["curl", "--max-time", "2", "-fsS", HEALTH_URL], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             if result.returncode == 0:
                 healthy = True
                 break
@@ -91,7 +97,11 @@ def main() -> int:
 
 if __name__ == "__main__":
     try:
-        raise SystemExit(main())
+        import argparse
+        parser = argparse.ArgumentParser(description=__doc__)
+        parser.add_argument("--production", action="store_true")
+        args = parser.parse_args()
+        raise SystemExit(main(production=args.production))
     except Exception as exc:
         print(str(exc), file=__import__("sys").stderr)
         raise SystemExit(1)

@@ -1,0 +1,45 @@
+[Unit]
+Description=Vivaion Conecta product API (isolated production)
+After=network.target postgresql.service clamav-daemon.service
+Wants=clamav-daemon.service
+
+[Service]
+Type=simple
+User=vivaion-conecta-prod
+Group=vivaion-conecta-prod
+StateDirectory=vivaion-conecta-product-prod
+StateDirectoryMode=0700
+WorkingDirectory=/srv/vivaion-conecta/product-prod/current
+EnvironmentFile=/etc/vivaion-conecta-product-prod.env
+Environment=APP_ENV=production
+Environment=APP_ORIGINS=https://conecta.vivaion.com.br
+Environment=CONECTA_DOCUMENT_STORAGE=/var/lib/vivaion-conecta-product-prod/documents
+ExecStart=/srv/vivaion-conecta/product-prod/current/venv/bin/python -m uvicorn app.product_entrypoint:app --host 127.0.0.1 --port 8090 --workers 1 --no-access-log --limit-concurrency 64 --backlog 128 --timeout-keep-alive 5 --proxy-headers --forwarded-allow-ips 127.0.0.1
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=20
+MemoryHigh=512M
+MemoryMax=1G
+CPUQuota=200%
+TasksMax=128
+LimitNOFILE=4096
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=any
+IPAddressAllow=localhost 127.0.0.0/8 ::1/128
+ReadWritePaths=/var/lib/vivaion-conecta-product-prod
+
+[Install]
+WantedBy=multi-user.target

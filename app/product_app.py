@@ -70,6 +70,8 @@ from app.services.auth import (
 )
 
 
+from app.logging_config import configure_product_logging
+
 logger = logging.getLogger(__name__)
 
 
@@ -937,6 +939,7 @@ def create_product_app(*, engine: Engine | None = None, mailer: VerificationMail
                        allowed_origins: set[str] | list[str] | tuple[str, ...] | None = None,
                        environment: str | None = None, secure_cookies: bool | None = None) -> FastAPI:
     """Create the product API; migrations are operator-run and tables are never auto-created."""
+    configure_product_logging()
     import os
     env = environment or os.getenv("APP_ENV", "development")
     if env not in {"development", "test", "staging", "production"}:
@@ -5812,6 +5815,7 @@ button.addEventListener('click',async()=>{{button.disabled=true;status.textConte
             logger.info("Vivaion OIDC callback rejected: %s", exc.code)
             safe_code = "account_link_required" if exc.code in {
                 "IDENTITY_ACCOUNT_LINK_REQUIRED", "IDENTITY_CPF_COVERAGE_INDETERMINATE",
+                "IDENTITY_AUTO_PROVISION_DISABLED", "IDENTITY_CPF_MATCH_DISABLED",
             } else "unavailable"
             response = RedirectResponse(web_redirect_path(f"/conta?auth={safe_code}"), status_code=303)
         except Exception as exc:

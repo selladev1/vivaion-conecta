@@ -299,7 +299,7 @@ def test_new_account_callback_without_verified_cpf_is_blocked_without_writes(mon
                 "/api/v1/auth/vivaion/callback?code=synthetic&state=signed-test-state", follow_redirects=False,
             )
             assert callback.status_code == 303
-            assert callback.headers["location"] == "/conta?auth=unavailable"
+            assert callback.headers["location"] == "/conta?auth=account_link_required"
             assert "conecta_session" not in callback.cookies
         with Session(engine) as db:
             assert db.query(Account).count() == 0
@@ -673,6 +673,31 @@ def test_oidc_unverified_identity_claims_never_provision(monkeypatch, claim, val
             assert "conecta_session" not in response.cookies
         with Session(engine) as db:
             assert db.query(Account).count() == 1
+            assert db.query(ExternalIdentity).count() == 0
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.parametrize('code', ['IDENTITY_AUTO_PROVISION_DISABLED', 'IDENTITY_CPF_MATCH_DISABLED'])
+def test_disabled_identity_resolution_requests_account_link(monkeypatch, code):
+    from app.services.vivaion_identity import IdentityResolutionError
+
+    engine, app, _, _ = setup_link_client(monkeypatch, seed_existing_account=False)
+    def reject_resolution(*args, **kwargs):
+        raise IdentityResolutionError(code)
+    monkeypatch.setattr('app.product_app.resolve_vivaion_identity', reject_resolution)
+    try:
+        with TestClient(app, base_url=ORIGIN) as client:
+            page = client.get('/api/v1/auth/vivaion/start')
+            token = re.search(r"consent_token:'([A-Za-z0-9_-]+)'", page.text).group(1)
+            client.post('/api/v1/auth/vivaion/consent', json={'consent_token': token}, headers={
+                'Origin': ORIGIN, 'X-Conecta-Request': 'product', 'Content-Type': 'application/json',
+            })
+            response = client.get('/api/v1/auth/vivaion/callback?code=synthetic&state=signed-test-state', follow_redirects=False)
+            assert response.headers['location'] == '/conta?auth=account_link_required'
+            assert 'conecta_session' not in response.cookies
+        with Session(engine) as db:
+            assert db.query(Account).count() == 0
             assert db.query(ExternalIdentity).count() == 0
     finally:
         engine.dispose()
