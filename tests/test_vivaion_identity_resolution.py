@@ -29,6 +29,7 @@ def claims(**overrides):
         "email": "Aluno@Example.Test",
         "email_verified": True,
         "vivaion_cpf_verified": True,
+        "cpf_verification_method": "checksum",
         "vivaion_cpf_match": "a" * 64,
     }
     value.update(overrides)
@@ -116,6 +117,70 @@ def test_existing_email_is_not_linked_automatically(session):
 
     assert session.scalar(select(ExternalIdentity)) is None
     assert len(session.scalars(select(Account)).all()) == 1
+
+
+def test_checksum_identity_provisions_basic_account_without_cross_app_match(session):
+    value = claims(vivaion_cpf_match=None)
+    result = resolve_vivaion_identity(
+        session, value, expected_issuer=ISSUER, expected_audience=AUDIENCE,
+        auto_provision_enabled=True, verified_cpf_provisioning_enabled=True,
+        cpf_match_enabled=False, cpf_match_index_ready=False,
+    )
+    session.commit()
+
+    assert result.created is True
+    assert result.account.status == "active"
+    assert result.account.cpf_fingerprint is None
+    assert result.account.cpf_match_fingerprint is None
+    assert result.account.email_normalized == "aluno@example.test"
+    assert session.scalar(select(AccountCredential)) is None
+    identity = session.scalar(select(ExternalIdentity))
+    assert identity and identity.issuer == ISSUER and identity.subject == value["sub"]
+
+
+def test_checksum_identity_provisioning_keeps_auto_provision_as_separate_gate(session):
+    with pytest.raises(IdentityResolutionError, match="IDENTITY_AUTO_PROVISION_DISABLED"):
+        resolve_vivaion_identity(
+            session, claims(vivaion_cpf_match=None), expected_issuer=ISSUER,
+            expected_audience=AUDIENCE, auto_provision_enabled=False,
+            verified_cpf_provisioning_enabled=True,
+        )
+    assert session.scalar(select(Account)) is None
+    assert session.scalar(select(ExternalIdentity)) is None
+
+
+def test_checksum_identity_still_requires_explicit_link_for_existing_product_email(session):
+    existing = Account(id=uuid.uuid4(), email_normalized="aluno@example.test", status="active")
+    session.add(existing)
+    session.commit()
+
+    with pytest.raises(IdentityResolutionError, match="IDENTITY_ACCOUNT_LINK_REQUIRED"):
+        resolve_vivaion_identity(
+            session, claims(vivaion_cpf_match=None), expected_issuer=ISSUER,
+            expected_audience=AUDIENCE, auto_provision_enabled=True,
+            verified_cpf_provisioning_enabled=True,
+        )
+    assert session.scalar(select(ExternalIdentity)) is None
+    assert len(session.scalars(select(Account)).all()) == 1
+
+
+@pytest.mark.parametrize(
+    ("changes", "expected"),
+    [
+        ({"vivaion_cpf_verified": False, "vivaion_cpf_match": None}, "IDENTITY_CPF_UNVERIFIED"),
+        ({"cpf_verification_method": "unknown", "vivaion_cpf_match": None}, "IDENTITY_CPF_VERIFICATION_METHOD_UNAVAILABLE"),
+        ({"cpf_verification_method": ["checksum"], "vivaion_cpf_match": None}, "IDENTITY_CPF_VERIFICATION_METHOD_UNAVAILABLE"),
+    ],
+)
+def test_checksum_provisioning_requires_signed_verified_cpf_method(session, changes, expected):
+    with pytest.raises(IdentityResolutionError, match=expected):
+        resolve_vivaion_identity(
+            session, claims(**changes), expected_issuer=ISSUER,
+            expected_audience=AUDIENCE, auto_provision_enabled=True,
+            verified_cpf_provisioning_enabled=True,
+        )
+    assert session.scalar(select(Account)) is None
+    assert session.scalar(select(ExternalIdentity)) is None
 
 
 def test_new_account_is_suspended_until_active_legacy_coverage_is_resolved(session):
